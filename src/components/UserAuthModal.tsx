@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
-  X, ArrowRight, LogIn,
-  Eye, EyeOff, Check, Loader2,
+  X, ArrowRight, LogIn, ArrowLeft,
+  Eye, EyeOff, Check, Loader2, ShieldCheck, KeyRound,
 } from 'lucide-react';
 import { UserAccount } from '../types';
 import {
@@ -14,6 +14,7 @@ import {
   findUserInDatabase,
   isEmailRegistered,
   registerUserWithEmail,
+  resetUserPasswordByIdentity,
   saveUserToFirestore,
 } from '../services/phoneAuthService';
 import {
@@ -21,7 +22,11 @@ import {
   isHashedPassword,
   verifyPassword,
 } from '../utils/passwordHash';
-import { loginSuperadmin } from '../services/adminService';
+import {
+  claimSuperadminPassword,
+  getSuperadminStatus,
+  loginSuperadmin,
+} from '../services/adminService';
 import { recordAuthTelemetryLog } from '../services/telemetryService';
 import { useConfirm } from './ConfirmDialogContext';
 import {
@@ -29,6 +34,7 @@ import {
   AROOS_MODAL_TRANSITION,
   AROOS_MODAL_VARIANTS,
 } from '../utils/motionPresets';
+import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 
 interface UserAuthModalProps {
   isOpen: boolean;
@@ -39,24 +45,6 @@ interface UserAuthModalProps {
   onGoHome?: () => void;
 }
 
-const INDONESIAN_CITIES = [
-  'Jakarta Selatan',
-  'Jakarta Pusat',
-  'Jakarta Barat',
-  'Bandung',
-  'Surabaya',
-  'Medan',
-  'Semarang',
-  'Makassar',
-  'Tangerang',
-  'Bekasi',
-  'Bogor',
-  'Yogyakarta',
-  'Solo (Surakarta)',
-  'Denpasar',
-  'Malang',
-];
-
 export const UserAuthModal: React.FC<UserAuthModalProps> = ({
   isOpen,
   onClose,
@@ -66,7 +54,8 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
   onGoHome,
 }) => {
   const confirm = useConfirm();
-  const [mode, setMode] = useState<'login' | 'register'>(initialMode);
+  useBodyScrollLock(isOpen);
+  const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'adminClaim'>(initialMode);
   const [successState, setSuccessState] = useState<'idle' | 'processing' | 'success'>('idle');
   const [pendingAccount, setPendingAccount] = useState<UserAccount | null>(null);
 
@@ -76,6 +65,21 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
   const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [loginError, setLoginError] = useState('');
   const [isCheckingLogin, setIsCheckingLogin] = useState(false);
+
+  // Forgot password state
+  const [forgotIdentifier, setForgotIdentifier] = useState('');
+  const [forgotPhone, setForgotPhone] = useState('');
+  const [forgotNewPassword, setForgotNewPassword] = useState('');
+  const [showForgotPassword, setShowForgotPassword] = useState(false);
+  const [forgotError, setForgotError] = useState('');
+  const [forgotSuccess, setForgotSuccess] = useState('');
+  const [isResettingPassword, setIsResettingPassword] = useState(false);
+
+  // First-run Superadmin claim state
+  const [claimPassword, setClaimPassword] = useState('');
+  const [claimConfirmPassword, setClaimConfirmPassword] = useState('');
+  const [claimError, setClaimError] = useState('');
+  const [isClaimingAdmin, setIsClaimingAdmin] = useState(false);
 
   // Register form state
   const [name, setName] = useState('');
@@ -96,6 +100,14 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
       setPendingAccount(null);
       setLoginError('');
       setRegisterError('');
+      setForgotError('');
+      setForgotSuccess('');
+      setClaimError('');
+      setForgotIdentifier('');
+      setForgotPhone('');
+      setForgotNewPassword('');
+      setClaimPassword('');
+      setClaimConfirmPassword('');
       setName('');
       setEmail('');
       setPhone('');
@@ -142,6 +154,24 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
     try {
       // Server-side verified Superadmin login (never stores secret in client)
       if (trimmedInput.toLowerCase() === 'admin' && onAdminSuccess) {
+        const status = await getSuperadminStatus();
+        if (!status.configured) {
+          setIsCheckingLogin(false);
+          setClaimPassword(loginPassword);
+          setClaimConfirmPassword('');
+          setClaimError('');
+          setMode('adminClaim');
+          return;
+        }
+        const okAdmin = await confirm({
+          title: 'Masuk Superadmin',
+          message: 'Masuk ke Panel Superadmin sekarang?',
+          confirmLabel: 'Masuk',
+        });
+        if (!okAdmin) {
+          setIsCheckingLogin(false);
+          return;
+        }
         const session = await loginSuperadmin(trimmedInput, loginPassword);
         setIsCheckingLogin(false);
         onAdminSuccess({
@@ -156,13 +186,16 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
       const existingUser = await findUserInDatabase(trimmedInput, loginPassword);
 
       if (existingUser) {
-        if (existingUser.password) {
-          const passwordMatches = await verifyPassword(loginPassword, existingUser.password);
-          if (!passwordMatches) {
-            setLoginError('Kata sandi yang Anda masukkan salah.');
-            setIsCheckingLogin(false);
-            return;
-          }
+        if (!existingUser.password) {
+          setLoginError('Akun belum memiliki kata sandi. Gunakan Lupa Kata Sandi untuk mengatur ulang.');
+          setIsCheckingLogin(false);
+          return;
+        }
+        const passwordMatches = await verifyPassword(loginPassword, existingUser.password);
+        if (!passwordMatches) {
+          setLoginError('Kata sandi yang Anda masukkan salah.');
+          setIsCheckingLogin(false);
+          return;
         }
         if (existingUser.accountStatus === 'blocked') {
           setLoginError(
@@ -182,8 +215,19 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
           setIsCheckingLogin(false);
           return;
         }
+
+        const okLogin = await confirm({
+          title: 'Masuk ke Akun',
+          message: `Lanjut masuk sebagai ${existingUser.name}?`,
+          confirmLabel: 'Masuk',
+        });
+        if (!okLogin) {
+          setIsCheckingLogin(false);
+          return;
+        }
+
         let loggedInAccount = existingUser;
-        if (!existingUser.password || !isHashedPassword(existingUser.password)) {
+        if (!isHashedPassword(existingUser.password)) {
           const hashed = await hashPassword(loginPassword);
           loggedInAccount = { ...existingUser, password: hashed };
           void saveUserToFirestore(loggedInAccount).catch(() => {});
@@ -210,6 +254,97 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
       setLoginError(msg || 'Terjadi kesalahan saat memeriksa akun. Silakan coba lagi.');
     } finally {
       setIsCheckingLogin(false);
+    }
+  };
+
+  const handleAdminClaimSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setClaimError('');
+
+    if (claimPassword.trim().length < 8) {
+      setClaimError('Kata sandi Superadmin minimal 8 karakter.');
+      return;
+    }
+    if (claimPassword !== claimConfirmPassword) {
+      setClaimError('Konfirmasi kata sandi tidak cocok.');
+      return;
+    }
+
+    const ok = await confirm({
+      title: 'Aktifkan Kata Sandi Superadmin',
+      message: 'Tetapkan kata sandi Superadmin baru dan masuk ke Panel Superadmin?',
+      confirmLabel: 'Tetapkan & Masuk',
+    });
+    if (!ok) return;
+
+    setIsClaimingAdmin(true);
+    try {
+      const session = await claimSuperadminPassword(claimPassword);
+      onAdminSuccess?.({
+        token: session.token,
+        expiresAt: session.expiresAt,
+        name: session.admin?.name || 'Superadmin AROOS',
+      });
+      onClose();
+    } catch (err: unknown) {
+      setClaimError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Gagal mengatur kata sandi Superadmin.'
+      );
+    } finally {
+      setIsClaimingAdmin(false);
+    }
+  };
+
+  const handleForgotSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setForgotError('');
+    setForgotSuccess('');
+
+    if (!forgotIdentifier.trim()) {
+      setForgotError('Masukkan email atau nama lengkap akun Anda.');
+      return;
+    }
+    if (forgotPhone.replace(/\D/g, '').length < 8) {
+      setForgotError('Masukkan nomor HP terdaftar dengan benar.');
+      return;
+    }
+    if (forgotNewPassword.trim().length < 6) {
+      setForgotError('Kata sandi baru minimal 6 karakter.');
+      return;
+    }
+
+    const ok = await confirm({
+      title: 'Atur Ulang Kata Sandi',
+      message: `Perbarui kata sandi untuk akun ${forgotIdentifier.trim()}?`,
+      confirmLabel: 'Perbarui',
+      tone: 'warning',
+    });
+    if (!ok) return;
+
+    setIsResettingPassword(true);
+    try {
+      const updated = await resetUserPasswordByIdentity(
+        forgotIdentifier,
+        forgotPhone,
+        forgotNewPassword
+      );
+      setForgotSuccess('Kata sandi berhasil diperbarui. Silakan masuk dengan sandi baru.');
+      setLoginIdentifier(updated.email || forgotIdentifier.trim());
+      setLoginPassword('');
+      setTimeout(() => {
+        setForgotSuccess('');
+        setMode('login');
+      }, 1100);
+    } catch (err: unknown) {
+      setForgotError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Gagal mengatur ulang kata sandi.'
+      );
+    } finally {
+      setIsResettingPassword(false);
     }
   };
 
@@ -302,7 +437,9 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
         createdAt: today,
       };
 
-      const registeredAccount = await registerUserWithEmail(accountDraft);
+      const registeredAccount = await registerUserWithEmail(accountDraft, {
+        skipEmailCheck: true,
+      });
       setCurrentUserAccount(registeredAccount);
       void recordAuthTelemetryLog({
         userId: registeredAccount.id,
@@ -507,9 +644,24 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                       </div>
 
                       <div>
-                        <label className="font-semibold text-neutral-700 block mb-1">
-                          Kata Sandi
-                        </label>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="font-semibold text-neutral-700">
+                            Kata Sandi
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setLoginError('');
+                              setForgotError('');
+                              setForgotSuccess('');
+                              setForgotIdentifier(loginIdentifier);
+                              setMode('forgot');
+                            }}
+                            className="text-[11px] font-semibold text-neutral-600 hover:text-neutral-950 hover:underline cursor-pointer"
+                          >
+                            Lupa Kata Sandi?
+                          </button>
+                        </div>
                         <div className="relative">
                           <input
                             type={showLoginPassword ? 'text' : 'password'}
@@ -566,6 +718,189 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                         Daftar Sekarang
                       </button>
                     </div>
+                  </div>
+                ) : mode === 'forgot' ? (
+                  <div className="space-y-4 pt-4">
+                    <div className="flex items-start gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setForgotError('');
+                          setMode('login');
+                        }}
+                        className="p-1.5 text-neutral-500 hover:text-neutral-900 hover:bg-neutral-100 rounded-full transition-colors cursor-pointer shrink-0 mt-0.5"
+                        aria-label="Kembali ke masuk"
+                      >
+                        <ArrowLeft className="w-4 h-4" />
+                      </button>
+                      <div>
+                        <h3 className="text-base font-bold text-neutral-900 tracking-tight">
+                          Atur Ulang Kata Sandi
+                        </h3>
+                        <p className="text-xs text-neutral-500 mt-0.5">
+                          Cocokkan email/nama lengkap dengan nomor HP terdaftar Anda.
+                        </p>
+                      </div>
+                    </div>
+
+                    {forgotError && (
+                      <div className="p-2.5 bg-red-50 border border-red-200 rounded-2xl text-xs text-red-600">
+                        {forgotError}
+                      </div>
+                    )}
+                    {forgotSuccess && (
+                      <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-2xl text-xs text-emerald-700 flex items-center gap-1.5">
+                        <Check className="w-3.5 h-3.5 shrink-0" />
+                        <span>{forgotSuccess}</span>
+                      </div>
+                    )}
+
+                    <form onSubmit={handleForgotSubmit} className="space-y-3 text-xs">
+                      <div>
+                        <label className="font-semibold text-neutral-700 block mb-1">
+                          Email atau Nama Lengkap
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          placeholder="Contoh: anindya@gmail.com"
+                          value={forgotIdentifier}
+                          onChange={(e) => setForgotIdentifier(e.target.value)}
+                          className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-400/40"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="font-semibold text-neutral-700 block mb-1">
+                          Nomor HP / WhatsApp Terdaftar
+                        </label>
+                        <input
+                          type="tel"
+                          required
+                          placeholder="Contoh: 081298765432"
+                          value={forgotPhone}
+                          onChange={(e) => setForgotPhone(e.target.value)}
+                          className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-400/40"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="font-semibold text-neutral-700 block mb-1">
+                          Kata Sandi Baru
+                        </label>
+                        <div className="relative">
+                          <input
+                            type={showForgotPassword ? 'text' : 'password'}
+                            required
+                            placeholder="Minimal 6 karakter"
+                            value={forgotNewPassword}
+                            onChange={(e) => setForgotNewPassword(e.target.value)}
+                            className="w-full pl-3.5 pr-10 py-2.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-400/40"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowForgotPassword((p) => !p)}
+                            className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-600 p-1 cursor-pointer"
+                            aria-label="Tampilkan sandi baru"
+                          >
+                            {showForgotPassword ? (
+                              <EyeOff className="w-4 h-4" />
+                            ) : (
+                              <Eye className="w-4 h-4" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={isResettingPassword}
+                        className="w-full py-3 bg-neutral-900 hover:bg-black text-white font-semibold text-xs rounded-2xl shadow-xs transition-all active:scale-[0.98] flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+                      >
+                        {isResettingPassword ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <KeyRound className="w-4 h-4" />
+                        )}
+                        <span>{isResettingPassword ? 'Memperbarui...' : 'Simpan Sandi Baru'}</span>
+                      </button>
+                    </form>
+                  </div>
+                ) : mode === 'adminClaim' ? (
+                  <div className="space-y-4 pt-4">
+                    <div className="flex items-start gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setClaimError('');
+                          setMode('login');
+                        }}
+                        className="p-1.5 text-neutral-500 hover:text-neutral-900 hover:bg-neutral-100 rounded-full transition-colors cursor-pointer shrink-0 mt-0.5"
+                        aria-label="Kembali ke masuk"
+                      >
+                        <ArrowLeft className="w-4 h-4" />
+                      </button>
+                      <div>
+                        <h3 className="text-base font-bold text-neutral-900 tracking-tight flex items-center gap-1.5">
+                          <ShieldCheck className="w-4 h-4 text-neutral-900" />
+                          <span>Atur Sandi Superadmin</span>
+                        </h3>
+                        <p className="text-xs text-neutral-500 mt-0.5">
+                          Sandi admin belum ditetapkan di server. Buat kata sandi minimal 8 karakter untuk aktivasi pertama kali.
+                        </p>
+                      </div>
+                    </div>
+
+                    {claimError && (
+                      <div className="p-2.5 bg-red-50 border border-red-200 rounded-2xl text-xs text-red-600">
+                        {claimError}
+                      </div>
+                    )}
+
+                    <form onSubmit={handleAdminClaimSubmit} className="space-y-3 text-xs">
+                      <div>
+                        <label className="font-semibold text-neutral-700 block mb-1">
+                          Kata Sandi Superadmin Baru
+                        </label>
+                        <input
+                          type="password"
+                          required
+                          minLength={8}
+                          placeholder="Minimal 8 karakter"
+                          value={claimPassword}
+                          onChange={(e) => setClaimPassword(e.target.value)}
+                          className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-400/40"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="font-semibold text-neutral-700 block mb-1">
+                          Konfirmasi Kata Sandi
+                        </label>
+                        <input
+                          type="password"
+                          required
+                          minLength={8}
+                          placeholder="Ulangi kata sandi admin"
+                          value={claimConfirmPassword}
+                          onChange={(e) => setClaimConfirmPassword(e.target.value)}
+                          className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-400/40"
+                        />
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={isClaimingAdmin}
+                        className="w-full py-3 bg-neutral-900 hover:bg-black text-white font-semibold text-xs rounded-2xl shadow-xs transition-all active:scale-[0.98] flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+                      >
+                        {isClaimingAdmin ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <ShieldCheck className="w-4 h-4" />
+                        )}
+                        <span>{isClaimingAdmin ? 'Mengaktifkan...' : 'Aktifkan & Masuk'}</span>
+                      </button>
+                    </form>
                   </div>
                 ) : (
                   /* REGISTRATION VIEW (NAME + REQUIRED UNIQUE EMAIL + CITY + PASSWORD + CONFIRM) */

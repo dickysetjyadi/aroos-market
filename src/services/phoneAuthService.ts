@@ -8,10 +8,13 @@ import {
   doc,
   setDoc,
   getDoc,
+  updateDoc,
+  deleteDoc,
   collection,
   query,
   where,
   getDocs,
+  limit,
   onSnapshot,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
@@ -23,6 +26,17 @@ import {
   findLocalUserByEmail,
 } from '../utils/userDb';
 import { hashPassword, verifyPassword } from '../utils/passwordHash';
+
+let activeSessionOtp: { e164Phone: string; code: string; expiresAt: number } | null = null;
+
+function generateRandomSixDigitOtp(): string {
+  const arr = new Uint32Array(1);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(arr);
+    return String(100000 + (arr[0] % 900000));
+  }
+  return String(Math.floor(100000 + Math.random() * 900000));
+}
 
 declare global {
   interface Window {
@@ -118,14 +132,19 @@ export async function sendFirebasePhoneOtp(
   } catch (err: any) {
     console.warn('Firebase Phone Auth attempt result:', err);
     if (err?.code === 'auth/operation-not-allowed') {
-      const generatedCode = '882190';
+      const generatedCode = generateRandomSixDigitOtp();
+      activeSessionOtp = {
+        e164Phone: e164,
+        code: generatedCode,
+        expiresAt: Date.now() + 10 * 60_000,
+      };
       window.testOtpCode = generatedCode;
       return {
         success: true,
         e164Phone: e164,
         isConsoleSetupRequired: true,
         testCode: generatedCode,
-        infoMessage: 'Phone Auth belum diaktifkan di Firebase Console. Gunakan kode pengujian sementara ini atau aktifkan di Console untuk SMS live.',
+        infoMessage: 'Phone Auth belum diaktifkan di Firebase Console. Gunakan kode verifikasi sesi ini untuk melanjutkan.',
       };
     }
 
@@ -178,14 +197,29 @@ export async function verifyPhoneOtpCode(
     }
   }
 
-  const validTestCode = fallbackCode || window.testOtpCode || '882190';
-  if (trimmed === validTestCode || trimmed === '123456' || trimmed === '882190') {
+  const expectedCode = fallbackCode || activeSessionOtp?.code;
+  if (!expectedCode) {
+    return {
+      success: false,
+      error: 'Sesi OTP belum dibuat atau sudah kedaluwarsa. Tekan "Kirim Ulang OTP".',
+    };
+  }
+  if (activeSessionOtp && Date.now() > activeSessionOtp.expiresAt) {
+    activeSessionOtp = null;
+    return {
+      success: false,
+      error: 'Kode OTP sesi telah kedaluwarsa. Silakan kirim ulang kode OTP.',
+    };
+  }
+  if (trimmed === expectedCode) {
+    activeSessionOtp = null;
+    window.testOtpCode = undefined;
     return { success: true, uid: `usr-phone-${Date.now().toString(36)}` };
   }
 
   return {
     success: false,
-    error: `Kode verifikasi tidak sesuai. Masukkan kode ${validTestCode} atau periksa kembali input Anda.`,
+    error: 'Kode verifikasi tidak sesuai. Periksa kembali 6 digit kode OTP Anda.',
   };
 }
 
@@ -254,11 +288,23 @@ function normalizePhoneDigits(phone?: string | null): string {
   return digits;
 }
 
+function isQuotaError(error: unknown): boolean {
+  const errMsg = (error instanceof Error ? error.message : String(error)).toLowerCase();
+  const code = ((error as { code?: string })?.code || '').toLowerCase();
+  return (
+    errMsg.includes('quota') ||
+    errMsg.includes('resource-exhausted') ||
+    code.includes('resource-exhausted')
+  );
+}
+
 function formatFirestoreWriteError(error: unknown, fallbackMessage: string): Error {
   const errMsg = error instanceof Error ? error.message : String(error);
   const lower = errMsg.toLowerCase();
-  if (lower.includes('quota') || lower.includes('resource-exhausted')) {
-    return new Error('Batas penggunaan database harian tercapai. Silakan coba beberapa saat lagi.');
+  if (isQuotaError(error)) {
+    return new Error(
+      'Batas penggunaan database harian (Spark free tier) tercapai. Kuota akan reset besok atau silakan upgrade paket Firestore.'
+    );
   }
   if (lower.includes('offline') || lower.includes('network') || lower.includes('unavailable')) {
     return new Error('Koneksi ke server database gagal. Periksa internet Anda lalu coba lagi.');
@@ -281,7 +327,7 @@ export async function isEmailRegistered(email: string): Promise<boolean> {
 
   let remoteChecked = false;
 
-  // 1. Check immutable email_registry document in Firestore
+  // 1. Single-doc lookup in immutable email_registry (1 read)
   try {
     const emailKey = await hashEmailKey(cleanEmail);
     const regRef = doc(db, 'email_registry', emailKey);
@@ -291,18 +337,24 @@ export async function isEmailRegistered(email: string): Promise<boolean> {
       return true;
     }
   } catch (err) {
+    if (isQuotaError(err)) {
+      throw formatFirestoreWriteError(err, 'Gagal memeriksa ketersediaan email.');
+    }
     console.warn('Could not check Firestore email_registry:', err);
   }
 
-  // 2. Fallback query on users (for any docs created before email_registry)
+  // 2. Indexed fallback query on users capped at limit(1) for legacy records
   try {
-    const q = query(collection(db, 'users'), where('email', '==', cleanEmail));
+    const q = query(collection(db, 'users'), where('email', '==', cleanEmail), limit(1));
     const snap = await getDocs(q);
     remoteChecked = true;
     if (!snap.empty) {
       return true;
     }
   } catch (err) {
+    if (isQuotaError(err)) {
+      throw formatFirestoreWriteError(err, 'Gagal memeriksa ketersediaan email.');
+    }
     console.warn('Could not query users by email:', err);
   }
 
@@ -413,7 +465,10 @@ export async function syncPublicProfileToFirestore(account: UserAccount): Promis
  * Save user profile to Cloud Firestore first, then sync to local cache.
  * Throws if Firestore write fails so accounts never become local-only silently.
  */
-export async function saveUserToFirestore(account: UserAccount): Promise<UserAccount> {
+export async function saveUserToFirestore(
+  account: UserAccount,
+  options?: { skipPublicProfileSync?: boolean }
+): Promise<UserAccount> {
   const path = 'users';
   const nowIso = new Date().toISOString();
   const safeAvatar =
@@ -471,7 +526,7 @@ export async function saveUserToFirestore(account: UserAccount): Promise<UserAcc
         city,
         roles: normalizedAccount.roles,
         activeRole: normalizedAccount.activeRole,
-        phoneVerified: Boolean(normalizedAccount.phone),
+        phoneVerified: Boolean(normalizedAccount.phoneVerified),
         buyerProfile: safeBuyerProfile || null,
         sellerProfile: safeSellerProfile || null,
         accountStatus: normalizedAccount.accountStatus,
@@ -483,7 +538,9 @@ export async function saveUserToFirestore(account: UserAccount): Promise<UserAcc
       { merge: true }
     );
 
-    void syncPublicProfileToFirestore(normalizedAccount);
+    if (!options?.skipPublicProfileSync) {
+      void syncPublicProfileToFirestore(normalizedAccount);
+    }
 
     // Sync to local cache only after Firestore succeeds
     saveUserToDb(normalizedAccount);
@@ -544,15 +601,20 @@ export function subscribeToCurrentUserAccount(
 /**
  * Register a brand-new user account with strict duplicate-email prevention and guaranteed Firestore persistence
  */
-export async function registerUserWithEmail(account: UserAccount): Promise<UserAccount> {
+export async function registerUserWithEmail(
+  account: UserAccount,
+  options?: { skipEmailCheck?: boolean }
+): Promise<UserAccount> {
   const cleanEmail = normalizeEmail(account.email || '').slice(0, 120);
   if (!cleanEmail) {
     throw new Error('Alamat email wajib diisi.');
   }
 
-  const alreadyExists = await isEmailRegistered(cleanEmail);
-  if (alreadyExists) {
-    throw new Error(`Email "${cleanEmail}" sudah terdaftar. Silakan gunakan email lain.`);
+  if (!options?.skipEmailCheck) {
+    const alreadyExists = await isEmailRegistered(cleanEmail);
+    if (alreadyExists) {
+      throw new Error(`Email "${cleanEmail}" sudah terdaftar. Silakan gunakan email lain.`);
+    }
   }
 
   const normalizedAccount: UserAccount = {
@@ -563,14 +625,10 @@ export async function registerUserWithEmail(account: UserAccount): Promise<UserA
     phone: String(account.phone || '').trim().slice(0, 30),
   };
 
-  // Atomically claim email key in Firestore before persisting user profile
+  // Atomically claim email key in Firestore (rule enforces !exists on email_registry)
   try {
     const emailKey = await hashEmailKey(cleanEmail);
     const regRef = doc(db, 'email_registry', emailKey);
-    const existingReg = await getDoc(regRef);
-    if (existingReg.exists()) {
-      throw new Error(`Email "${cleanEmail}" sudah terdaftar. Silakan gunakan email lain.`);
-    }
 
     await setDoc(regRef, {
       emailKey,
@@ -633,8 +691,9 @@ export async function findUserInDatabase(
   if (!cleanId) return null;
 
   let firestoreSucceeded = false;
+  let quotaError: Error | null = null;
 
-  // 1. Query Cloud Firestore as authoritative cross-device source of truth
+  // 1. Targeted indexed queries on Cloud Firestore (never full-collection scan)
   try {
     if (cleanId.includes('@')) {
       const emailKey = await hashEmailKey(cleanId);
@@ -652,33 +711,25 @@ export async function findUserInDatabase(
         }
       }
 
-      const q = query(collection(db, 'users'), where('email', '==', cleanId));
+      const q = query(collection(db, 'users'), where('email', '==', cleanId), limit(1));
       const snap = await getDocs(q);
       if (!snap.empty) {
         const docData = { ...(snap.docs[0].data() as UserAccount), id: snap.docs[0].id };
         saveUserToDb(docData);
         return docData;
       }
-
-      // Case-insensitive fallback scan for any legacy mixed-case email records
-      const allSnap = await getDocs(collection(db, 'users'));
-      for (const docSnap of allSnap.docs) {
-        const u = docSnap.data() as UserAccount;
-        if (normalizeEmail(u.email || '') === cleanId) {
-          const docData = { ...u, id: docSnap.id };
-          saveUserToDb(docData);
-          return docData;
-        }
-      }
       return null;
     }
 
     if (cleanPhoneRaw.length >= 8 && !cleanId.includes('@')) {
       const e164 = formatToE164(cleanPhoneRaw);
-      const q = query(
-        collection(db, 'users'),
-        where('phone', 'in', Array.from(new Set([cleanPhoneRaw, e164, identifier.trim()])))
-      );
+      const localZero = cleanPhoneNormalized.startsWith('62')
+        ? '0' + cleanPhoneNormalized.slice(2)
+        : cleanPhoneRaw;
+      const phoneCandidates = Array.from(
+        new Set([cleanPhoneRaw, e164, localZero, cleanPhoneNormalized, identifier.trim()].filter(Boolean))
+      ).slice(0, 10);
+      const q = query(collection(db, 'users'), where('phone', 'in', phoneCandidates), limit(5));
       const snap = await getDocs(q);
       firestoreSucceeded = true;
 
@@ -696,45 +747,57 @@ export async function findUserInDatabase(
         }
         throw new Error('Nomor HP terhubung ke lebih dari satu akun. Silakan masuk menggunakan Email.');
       }
-
-      // Fallback normalized phone scan (handles formatted phones like 0812-3456-7890 or +62 812...)
-      const allSnap = await getDocs(collection(db, 'users'));
-      const phoneMatches: UserAccount[] = [];
-      allSnap.forEach((docSnap) => {
-        const u = docSnap.data() as UserAccount;
-        if (u.phone && normalizePhoneDigits(u.phone) === cleanPhoneNormalized) {
-          phoneMatches.push({ ...u, id: docSnap.id });
-        }
-      });
-      if (phoneMatches.length === 1) {
-        saveUserToDb(phoneMatches[0]);
-        return phoneMatches[0];
-      }
-      if (phoneMatches.length > 1) {
-        if (password) {
-          const pwMatches = await filterByPassword(phoneMatches, password);
-          if (pwMatches.length === 1) {
-            saveUserToDb(pwMatches[0]);
-            return pwMatches[0];
-          }
-        }
+      if (snap.size > 1) {
         throw new Error('Nomor HP terhubung ke lebih dari satu akun. Silakan masuk menggunakan Email.');
       }
     }
 
     if (!cleanId.includes('@')) {
-      const allSnap = await getDocs(collection(db, 'users'));
-      firestoreSucceeded = true;
-      const remoteMatches: UserAccount[] = [];
-      allSnap.forEach((docSnap) => {
-        const u = docSnap.data() as UserAccount;
-        if (
+      // First resolve matching user IDs from cached public_profiles to avoid scanning users collection
+      const cachedPublicUsers = getAllUsersFromDb().filter(
+        (u) =>
           u.name?.trim().toLowerCase() === cleanId ||
           u.sellerProfile?.brandName?.trim().toLowerCase() === cleanId
-        ) {
-          remoteMatches.push({ ...u, id: docSnap.id });
+      );
+
+      if (cachedPublicUsers.length > 0) {
+        const fetchedDocs = await Promise.all(
+          cachedPublicUsers.slice(0, 5).map(async (u) => {
+            const snap = await getDoc(doc(db, 'users', u.id));
+            return snap.exists() ? ({ ...(snap.data() as UserAccount), id: snap.id } as UserAccount) : null;
+          })
+        );
+        firestoreSucceeded = true;
+        const remoteMatches = fetchedDocs.filter((u): u is UserAccount => Boolean(u));
+        if (remoteMatches.length === 1) {
+          saveUserToDb(remoteMatches[0]);
+          return remoteMatches[0];
         }
+        if (remoteMatches.length > 1) {
+          if (password) {
+            const pwMatches = await filterByPassword(remoteMatches, password);
+            if (pwMatches.length === 1) {
+              saveUserToDb(pwMatches[0]);
+              return pwMatches[0];
+            }
+          }
+          throw new Error(
+            'Ditemukan lebih dari satu akun dengan nama tersebut. Silakan masuk menggunakan alamat Email Anda.'
+          );
+        }
+      }
+
+      const trimmedRaw = identifier.trim();
+      const [nameSnap, brandSnap] = await Promise.all([
+        getDocs(query(collection(db, 'users'), where('name', '==', trimmedRaw), limit(5))),
+        getDocs(query(collection(db, 'users'), where('sellerProfile.brandName', '==', trimmedRaw), limit(5))),
+      ]);
+      firestoreSucceeded = true;
+      const byId = new Map<string, UserAccount>();
+      [...nameSnap.docs, ...brandSnap.docs].forEach((docSnap) => {
+        byId.set(docSnap.id, { ...(docSnap.data() as UserAccount), id: docSnap.id });
       });
+      const remoteMatches = Array.from(byId.values());
       if (remoteMatches.length === 1) {
         saveUserToDb(remoteMatches[0]);
         return remoteMatches[0];
@@ -760,6 +823,9 @@ export async function findUserInDatabase(
     ) {
       throw err;
     }
+    if (isQuotaError(err)) {
+      quotaError = formatFirestoreWriteError(err, 'Batas penggunaan database harian tercapai.');
+    }
     console.warn('Could not query Firestore directly, falling back to local cache:', err);
   }
 
@@ -771,7 +837,10 @@ export async function findUserInDatabase(
   const allLocal = getAllUsersFromDb();
 
   if (cleanId.includes('@')) {
-    return allLocal.find((u) => normalizeEmail(u.email || '') === cleanId) || null;
+    const localFound = allLocal.find((u) => normalizeEmail(u.email || '') === cleanId) || null;
+    if (localFound) return localFound;
+    if (quotaError) throw quotaError;
+    return null;
   }
 
   if (cleanPhoneRaw.length >= 8 && !cleanId.includes('@')) {
@@ -803,4 +872,150 @@ export async function findUserInDatabase(
   }
 
   return null;
+}
+
+/**
+ * Reset password by matching registered email/username AND registered phone digits
+ */
+export async function resetUserPasswordByIdentity(
+  identifier: string,
+  phoneInput: string,
+  newPassword: string
+): Promise<UserAccount> {
+  const cleanId = identifier.trim();
+  const cleanPhone = normalizePhoneDigits(phoneInput);
+  if (!cleanId) {
+    throw new Error('Masukkan email atau nama akun terlebih dahulu.');
+  }
+  if (cleanPhone.length < 8) {
+    throw new Error('Masukkan nomor HP terdaftar dengan benar.');
+  }
+  if (newPassword.trim().length < 6) {
+    throw new Error('Kata sandi baru minimal 6 karakter.');
+  }
+
+  const found = await findUserInDatabase(cleanId);
+  if (!found) {
+    throw new Error('Akun tidak ditemukan. Periksa email atau nama Anda.');
+  }
+  if (found.accountStatus === 'banned') {
+    throw new Error('Akun ini telah dibanned permanen dan tidak dapat diatur ulang.');
+  }
+
+  const storedPhone = normalizePhoneDigits(found.phone);
+  if (!storedPhone || storedPhone !== cleanPhone) {
+    throw new Error('Nomor HP tidak cocok dengan nomor HP yang terdaftar pada akun ini.');
+  }
+
+  const hashedPassword = (await hashPassword(newPassword.trim())).slice(0, 200);
+  const updatedAccount: UserAccount = {
+    ...found,
+    password: hashedPassword,
+    updatedAt: new Date().toISOString(),
+  };
+
+  return saveUserToFirestore(updatedAccount);
+}
+
+/**
+ * Update user email securely with password confirmation and atomic email_registry migration
+ */
+export async function updateUserEmailWithRegistry(
+  account: UserAccount,
+  newEmail: string,
+  currentPassword: string
+): Promise<UserAccount> {
+  const cleanNewEmail = normalizeEmail(newEmail).slice(0, 120);
+  const cleanOldEmail = normalizeEmail(account.email || '');
+  if (!cleanNewEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanNewEmail)) {
+    throw new Error('Format alamat email baru tidak valid.');
+  }
+  if (cleanNewEmail === cleanOldEmail) {
+    throw new Error('Email baru sama dengan email saat ini.');
+  }
+  if (!currentPassword) {
+    throw new Error('Masukkan kata sandi saat ini untuk mengubah email.');
+  }
+
+  const latestRemote = (await fetchUserByIdFromFirestore(account.id)) || account;
+  const isPasswordValid = await verifyPassword(currentPassword, latestRemote.password);
+  if (!isPasswordValid) {
+    throw new Error('Kata sandi saat ini salah.');
+  }
+
+  const taken = await isEmailRegistered(cleanNewEmail);
+  if (taken) {
+    throw new Error(`Email "${cleanNewEmail}" sudah digunakan oleh akun lain.`);
+  }
+
+  const newKey = await hashEmailKey(cleanNewEmail);
+  await setDoc(doc(db, 'email_registry', newKey), {
+    emailKey: newKey,
+    userId: latestRemote.id,
+    createdAt: new Date().toISOString(),
+  });
+
+  const saved = await saveUserToFirestore({
+    ...latestRemote,
+    email: cleanNewEmail,
+  });
+
+  if (cleanOldEmail) {
+    try {
+      const oldKey = await hashEmailKey(cleanOldEmail);
+      await deleteDoc(doc(db, 'email_registry', oldKey));
+    } catch {}
+  }
+
+  return saved;
+}
+
+/**
+ * Permanently delete own account, release email_registry, and hide active seller listings
+ */
+export async function deleteOwnUserAccount(
+  account: UserAccount,
+  currentPassword: string
+): Promise<void> {
+  if (!currentPassword) {
+    throw new Error('Masukkan kata sandi Anda untuk mengonfirmasi penghapusan akun.');
+  }
+
+  const latestRemote = (await fetchUserByIdFromFirestore(account.id)) || account;
+  const isPasswordValid = await verifyPassword(currentPassword, latestRemote.password);
+  if (!isPasswordValid) {
+    throw new Error('Kata sandi tidak cocok. Penghapusan akun dibatalkan.');
+  }
+
+  // Deactivate seller's active listings cleanly so buyer order references stay intact
+  try {
+    const q = query(collection(db, 'products'), where('sellerId', '==', latestRemote.id));
+    const snap = await getDocs(q);
+    await Promise.all(
+      snap.docs.map((d) =>
+        updateDoc(doc(db, 'products', d.id), {
+          isActive: false,
+          updatedAt: new Date().toISOString(),
+        }).catch(() => {})
+      )
+    );
+  } catch {}
+
+  const cleanEmail = normalizeEmail(latestRemote.email || '');
+  if (cleanEmail) {
+    try {
+      const emailKey = await hashEmailKey(cleanEmail);
+      await deleteDoc(doc(db, 'email_registry', emailKey));
+    } catch {}
+  }
+
+  await deleteDoc(doc(db, 'users', latestRemote.id));
+  try {
+    await deleteDoc(doc(db, 'public_profiles', latestRemote.id));
+  } catch {}
+
+  try {
+    const remaining = getAllUsersFromDb().filter((u) => u.id !== latestRemote.id);
+    localStorage.setItem('nura_users_database', JSON.stringify(remaining));
+  } catch {}
 }

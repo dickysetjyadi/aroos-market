@@ -7,15 +7,78 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 const EPHEMERAL_ADMIN_SECRET = crypto.randomBytes(32).toString('hex');
 
-function getAdminPasswordExpected(): string {
+interface ClaimedAdminCredentials {
+  saltHex: string;
+  hashHex: string;
+}
+
+let claimedAdminCredentials: ClaimedAdminCredentials | null = null;
+
+function getEnvAdminPassword(): string | null {
   const envPass = process.env.SUPERADMIN_PASSWORD?.trim();
-  return envPass && envPass.length > 0 ? envPass : 'password123';
+  return envPass && envPass.length > 0 ? envPass : null;
+}
+
+function isAdminConfigured(): boolean {
+  return Boolean(getEnvAdminPassword() || claimedAdminCredentials);
+}
+
+function hashSecretScrypt(password: string, saltHex: string): string {
+  return crypto.scryptSync(password, saltHex, 64).toString('hex');
+}
+
+function verifyClaimedAdminPassword(password: string): boolean {
+  if (!claimedAdminCredentials) return false;
+  const candidateHex = hashSecretScrypt(password, claimedAdminCredentials.saltHex);
+  return timingSafeEqualsText(candidateHex, claimedAdminCredentials.hashHex);
 }
 
 function getAdminSigningSecret(): string {
   const envSecret = process.env.SUPERADMIN_SESSION_SECRET?.trim();
   return envSecret && envSecret.length >= 16 ? envSecret : EPHEMERAL_ADMIN_SECRET;
 }
+
+function createRateLimiter(options: { windowMs: number; maxRequests: number; message: string }) {
+  const buckets = new Map<string, number[]>();
+  return (req: Request, res: Response, next: NextFunction) => {
+    const ip =
+      (typeof req.headers['x-forwarded-for'] === 'string'
+        ? req.headers['x-forwarded-for'].split(',')[0]?.trim()
+        : undefined) ||
+      req.ip ||
+      req.socket.remoteAddress ||
+      'unknown';
+    const now = Date.now();
+    const cutoff = now - options.windowMs;
+    const recent = (buckets.get(ip) || []).filter((ts) => ts > cutoff);
+    if (recent.length >= options.maxRequests) {
+      res.status(429).json({ error: options.message });
+      return;
+    }
+    recent.push(now);
+    buckets.set(ip, recent);
+    if (buckets.size > 500) {
+      for (const [key, timestamps] of buckets.entries()) {
+        if (timestamps.every((t) => t <= cutoff)) {
+          buckets.delete(key);
+        }
+      }
+    }
+    next();
+  };
+}
+
+const adminAuthLimiter = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 10,
+  message: 'Terlalu banyak percobaan login Superadmin. Coba lagi dalam 1 menit.',
+});
+
+const aiEndpointLimiter = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 20,
+  message: 'Terlalu banyak permintaan AI dalam 1 menit. Silakan tunggu sebentar.',
+});
 
 function timingSafeEqualsText(a: string, b: string): boolean {
   const hashA = crypto.createHash('sha256').update(a).digest();
@@ -85,8 +148,49 @@ interface AiSearchResponsePayload {
   matchedProductIds: string[];
 }
 
+interface DetectCategoryResponsePayload {
+  category: string;
+  subCategory?: string;
+  confidence: 'high' | 'medium' | 'low';
+}
+
+const VALID_PRODUCT_CATEGORIES = [
+  'Atasan',
+  'Outerwear',
+  'Bawahan',
+  'Batik & Etnik',
+  'Sepatu',
+  'Aksesoris',
+  'Elektronik & Gadget',
+  'Komputer & Laptop',
+  'Buku & Majalah',
+  'Sepeda & Olahraga',
+  'Perlengkapan Rumah',
+  'Hobi & Koleksi',
+  'Kecantikan & Perawatan',
+  'Otomotif & Aksesori',
+] as const;
+
+const SUBCATEGORY_MAP: Record<string, string[]> = {
+  Atasan: ['Kemeja & Workshirt', 'Kaos / Tee', 'Hoodie & Sweatshirt', 'Polo Shirt', 'Blus / Tunik'],
+  Outerwear: ['Jaket Denim', 'Jaket / Parka', 'Blazer', 'Cardigan / Knitwear', 'Vest / Rompi'],
+  Bawahan: ['Celana Panjang / Trouser', 'Jeans / Denim', 'Chino', 'Kulot / Wide-Leg', 'Celana Pendek', 'Rok'],
+  'Batik & Etnik': ['Kimono Outer', 'Kemeja Batik', 'Blus / Kebaya Modern', 'Kain / Sarung Tenun', 'Setelan Etnik'],
+  Sepatu: ['Sneakers', 'Loafers & Pantofel', 'Boots', 'Sandal & Slip-on', 'Sepatu Olahraga'],
+  Aksesoris: ['Topi / Cap', 'Tas & Slingbag', 'Ikat Pinggang', 'Kacamata', 'Jam Tangan & Dompet'],
+  'Elektronik & Gadget': ['Smartphone & Tablet', 'Kamera & Lensa', 'Audio & Headphone', 'Smartwatch & Wearable', 'Konsol & Gaming', 'Aksesori Gadget'],
+  'Komputer & Laptop': ['Laptop & MacBook', 'PC Desktop & Komponen', 'Monitor & Layar', 'Keyboard & Mouse', 'Printer & Jaringan'],
+  'Buku & Majalah': ['Novel & Sastra', 'Komik & Manga', 'Bisnis & Pengembangan Diri', 'Buku Kuliah & Sekolah', 'Majalah & Zine'],
+  'Sepeda & Olahraga': ['Sepeda Lipat & Roadbike', 'MTB & Sepeda Harian', 'Aksesori & Helm Sepeda', 'Alat Fitness & Yoga', 'Raket & Bola'],
+  'Perlengkapan Rumah': ['Furnitur & Meja Kursi', 'Alat Masak & Kopi', 'Dekorasi & Lampu', 'Elektronik Rumah Tangga', 'Organizer & Penyimpanan'],
+  'Hobi & Koleksi': ['Action Figure & Gunpla', 'Alat Musik', 'Piringan Hitam & Kaset', 'Board Game & Kartu', 'Kamera Analog & Film'],
+  'Kecantikan & Perawatan': ['Parfum & Fragrance', 'Skincare', 'Makeup & Kosmetik', 'Perawatan Rambut', 'Alat Styling & Grooming'],
+  'Otomotif & Aksesori': ['Helm & Apparel Riding', 'Aksesori Motor', 'Aksesori Mobil', 'Sparepart & Ban', 'Perawatan Kendaraan'],
+};
+
 const AI_CACHE_TTL_MS = 60_000;
 const aiSearchCache = new Map<string, { expiresAt: number; payload: AiSearchResponsePayload }>();
+const detectCategoryCache = new Map<string, { expiresAt: number; payload: DetectCategoryResponsePayload }>();
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -106,11 +210,15 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
-async function withTimeout<T>(promise: Promise<T>, timeoutMs = 25000): Promise<T> {
+async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs = 25000,
+  timeoutMessage = 'Pencarian AI melebihi batas waktu respons. Silakan coba lagi.'
+): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      const err = new Error('Pencarian AI melebihi batas waktu respons. Silakan coba lagi.');
+      const err = new Error(timeoutMessage);
       (err as Error & { statusCode?: number }).statusCode = 504;
       reject(err);
     }, timeoutMs);
@@ -128,15 +236,29 @@ const AI_SEARCH_MODELS: Array<{ model: string; thinkingLevel: ThinkingLevel }> =
   { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
 ];
 
+const DETECT_CATEGORY_MODELS: Array<{ model: string; thinkingLevel: ThinkingLevel }> = [
+  { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
+  { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
+];
+
 async function generateWithRetry<T>(
-  runForModel: (cfg: { model: string; thinkingLevel: ThinkingLevel }) => Promise<T>
+  runForModel: (cfg: { model: string; thinkingLevel: ThinkingLevel }) => Promise<T>,
+  options?: {
+    models?: Array<{ model: string; thinkingLevel: ThinkingLevel }>;
+    timeoutMs?: number;
+    timeoutMessage?: string;
+  }
 ): Promise<T> {
+  const models = options?.models ?? AI_SEARCH_MODELS;
+  const timeoutMs = options?.timeoutMs ?? 15000;
+  const timeoutMessage =
+    options?.timeoutMessage ?? 'Pencarian AI melebihi batas waktu respons. Silakan coba lagi.';
   let lastError: unknown;
 
-  for (let i = 0; i < AI_SEARCH_MODELS.length; i++) {
-    const modelCfg = AI_SEARCH_MODELS[i];
+  for (let i = 0; i < models.length; i++) {
+    const modelCfg = models[i];
     try {
-      return await withTimeout(runForModel(modelCfg), 12000);
+      return await withTimeout(runForModel(modelCfg), timeoutMs, timeoutMessage);
     } catch (error: unknown) {
       lastError = error;
       const parsedErr = parseGeminiError(error);
@@ -144,7 +266,7 @@ async function generateWithRetry<T>(
       if (!isTransient) {
         throw error;
       }
-      if (i < AI_SEARCH_MODELS.length - 1) {
+      if (i < models.length - 1) {
         await new Promise((resolve) => setTimeout(resolve, 250));
       }
     }
@@ -210,7 +332,7 @@ function parseGeminiError(error: unknown): { status: number; message: string } {
   if (status === 504) {
     return {
       status: 504,
-      message: 'Pencarian AI melebihi batas waktu respons. Silakan coba lagi.',
+      message: rawMessage || 'Layanan AI melebihi batas waktu respons. Silakan coba lagi.',
     };
   }
 
@@ -220,7 +342,7 @@ function parseGeminiError(error: unknown): { status: number; message: string } {
   };
 }
 
-function extractJsonObject(rawText: string): Partial<AiSearchResponsePayload> {
+function extractJsonObject<T = Partial<AiSearchResponsePayload>>(rawText: string): T {
   const cleaned = rawText
     .replace(/^```json\s*/i, '')
     .replace(/^```\s*/i, '')
@@ -228,12 +350,12 @@ function extractJsonObject(rawText: string): Partial<AiSearchResponsePayload> {
     .trim();
 
   try {
-    return JSON.parse(cleaned) as Partial<AiSearchResponsePayload>;
+    return JSON.parse(cleaned) as T;
   } catch {
     const start = cleaned.indexOf('{');
     const end = cleaned.lastIndexOf('}');
     if (start !== -1 && end > start) {
-      return JSON.parse(cleaned.slice(start, end + 1)) as Partial<AiSearchResponsePayload>;
+      return JSON.parse(cleaned.slice(start, end + 1)) as T;
     }
     throw new Error('Format respons AI tidak valid.');
   }
@@ -245,7 +367,7 @@ async function startServer() {
 
   app.use(express.json({ limit: '5mb' }));
 
-  app.post('/api/ai-search', async (req: Request, res: Response) => {
+  app.post('/api/ai-search', aiEndpointLimiter, async (req: Request, res: Response) => {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
 
     try {
@@ -369,26 +491,26 @@ async function startServer() {
           )
         : [];
 
-      // Graceful fallback: if random query yields 0 AI matches, match products containing query tokens or show popular items
+      // Exact token fallback only if AI returns 0 matches (never return unrelated products)
       if (matchedProductIds.length === 0 && candidateCatalog.length > 0) {
         const queryTokens = trimmedQuery.toLowerCase().split(/\s+/).filter(t => t.length > 1);
-        const tokenMatched = candidateCatalog.filter(p => {
-          const text = `${p.name} ${p.brand} ${p.category} ${p.subCategory || ''} ${p.material || ''}`.toLowerCase();
-          return queryTokens.some(token => text.includes(token));
-        });
-        if (tokenMatched.length > 0) {
-          matchedProductIds = tokenMatched.slice(0, 8).map(p => p.id);
-        } else {
-          matchedProductIds = candidateCatalog.slice(0, 6).map(p => p.id);
+        if (queryTokens.length > 0) {
+          const tokenMatched = candidateCatalog.filter(p => {
+            const text = `${p.name} ${p.brand} ${p.category} ${p.subCategory || ''} ${p.material || ''} ${p.brandCity || ''} ${(p.colors || []).join(' ')}`.toLowerCase();
+            return queryTokens.every(token => text.includes(token));
+          });
+          if (tokenMatched.length > 0) {
+            matchedProductIds = tokenMatched.slice(0, 12).map(p => p.id);
+          }
         }
       }
 
       const summary =
-        typeof parsed.summary === 'string' && parsed.summary.trim()
-          ? parsed.summary.trim()
-          : matchedProductIds.length > 0
-            ? `Ditemukan ${matchedProductIds.length} produk yang sesuai dengan pencarian "${trimmedQuery}".`
-            : `Tidak ditemukan produk yang cocok dengan kriteria "${trimmedQuery}".`;
+        matchedProductIds.length > 0
+          ? (typeof parsed.summary === 'string' && parsed.summary.trim()
+              ? parsed.summary.trim()
+              : `Ditemukan ${matchedProductIds.length} produk yang sesuai dengan pencarian "${trimmedQuery}".`)
+          : `Tidak ditemukan produk yang cocok dengan kriteria "${trimmedQuery}".`;
 
       const payload: AiSearchResponsePayload = { summary, matchedProductIds };
       aiSearchCache.set(cacheKey, { expiresAt: Date.now() + AI_CACHE_TTL_MS, payload });
@@ -405,8 +527,186 @@ async function startServer() {
     }
   });
 
+  app.post('/api/detect-category', aiEndpointLimiter, async (req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+
+    try {
+      const { imageDataUrl } = (req.body || {}) as { imageDataUrl?: unknown };
+      if (typeof imageDataUrl !== 'string' || !imageDataUrl.trim()) {
+        res.status(400).json({ error: 'Data foto tidak valid.' });
+        return;
+      }
+
+      const match = imageDataUrl.trim().match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/i);
+      if (!match) {
+        res.status(400).json({ error: 'Format gambar harus JPEG, PNG, atau WEBP.' });
+        return;
+      }
+
+      const rawMime = match[1].toLowerCase();
+      const mimeType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+      const base64Data = match[2];
+      if (base64Data.length > 2_000_000) {
+        res.status(413).json({ error: 'Ukuran gambar terlalu besar untuk dideteksi.' });
+        return;
+      }
+
+      const imgHash = crypto.createHash('sha256').update(base64Data).digest('hex');
+      const cached = detectCategoryCache.get(imgHash);
+      if (cached && cached.expiresAt > Date.now()) {
+        res.json(cached.payload);
+        return;
+      }
+
+      const ai = getGeminiClient();
+
+      const categoryGuide = Object.entries(SUBCATEGORY_MAP)
+        .map(([cat, subs]) => `${cat}: ${subs.join(', ')}`)
+        .join('\n');
+
+      const response = await generateWithRetry(
+        ({ model, thinkingLevel }) =>
+          ai.models.generateContent({
+            model,
+            contents: {
+              parts: [
+                {
+                  inlineData: {
+                    mimeType,
+                    data: base64Data,
+                  },
+                },
+                {
+                  text: [
+                    'Pilih tepat 1 category dan 1 subCategory yang paling cocok untuk barang utama pada foto dari daftar ini:',
+                    categoryGuide,
+                    'Catatan: sneakers/boots/sandal/loafers=Sepatu; kaos/kemeja/polo/hoodie=Atasan; jaket/parka/blazer/cardigan=Outerwear; celana/jeans/chino/kulot/rok=Bawahan; tas/topi/ikat pinggang/kacamata/jam=Aksesoris.',
+                  ].join('\n'),
+                },
+              ],
+            },
+            config: {
+              thinkingConfig: { thinkingLevel },
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  category: {
+                    type: Type.STRING,
+                    enum: [...VALID_PRODUCT_CATEGORIES],
+                    description: 'Kategori utama barang pada foto.',
+                  },
+                  subCategory: {
+                    type: Type.STRING,
+                    description: 'Sub-kategori paling sesuai dari kategori terpilih.',
+                  },
+                  confidence: {
+                    type: Type.STRING,
+                    enum: ['high', 'medium', 'low'],
+                    description: 'Tingkat keyakinan deteksi visual.',
+                  },
+                },
+                required: ['category', 'subCategory', 'confidence'],
+              },
+            },
+          }),
+        {
+          models: DETECT_CATEGORY_MODELS,
+          timeoutMs: 22000,
+          timeoutMessage: 'Deteksi kategori foto melebihi batas waktu respons. Silakan pilih kategori secara manual.',
+        }
+      );
+
+      const rawText = response.text;
+      if (!rawText) {
+        throw new Error('AI tidak mengembalikan hasil deteksi kategori.');
+      }
+
+      const parsed = extractJsonObject(rawText) as {
+        category?: string;
+        subCategory?: string;
+        confidence?: string;
+      };
+
+      const matchedCategory = VALID_PRODUCT_CATEGORIES.find(
+        (c) => c.toLowerCase() === String(parsed.category || '').trim().toLowerCase()
+      );
+      if (!matchedCategory) {
+        throw new Error('Kategori hasil deteksi tidak dikenali.');
+      }
+
+      const validSubs = SUBCATEGORY_MAP[matchedCategory] || [];
+      const rawSub = String(parsed.subCategory || '').trim().toLowerCase();
+      const matchedSub =
+        validSubs.find((s) => s.toLowerCase() === rawSub) ||
+        validSubs.find((s) => s.toLowerCase().includes(rawSub) || rawSub.includes(s.toLowerCase())) ||
+        validSubs[0];
+
+      const confidence: 'high' | 'medium' | 'low' =
+        parsed.confidence === 'high' || parsed.confidence === 'low' ? parsed.confidence : 'medium';
+
+      const payload: DetectCategoryResponsePayload = {
+        category: matchedCategory,
+        subCategory: matchedSub,
+        confidence,
+      };
+
+      detectCategoryCache.set(imgHash, { expiresAt: Date.now() + 5 * 60_000, payload });
+      if (detectCategoryCache.size > 100) {
+        const firstKey = detectCategoryCache.keys().next().value;
+        if (firstKey) detectCategoryCache.delete(firstKey);
+      }
+
+      res.json(payload);
+    } catch (error: unknown) {
+      const formatted = parseGeminiError(error);
+      console.error('[/api/detect-category] error:', error);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  // Superadmin status & first-run claim endpoints (no hardcoded default password)
+  app.get('/api/admin/status', (_req: Request, res: Response) => {
+    const envManaged = Boolean(getEnvAdminPassword());
+    res.json({
+      configured: isAdminConfigured(),
+      envManaged,
+    });
+  });
+
+  app.post('/api/admin/claim', adminAuthLimiter, (req: Request, res: Response) => {
+    if (getEnvAdminPassword()) {
+      res.status(403).json({ error: 'Kata sandi Superadmin sudah dikelola melalui variabel lingkungan server.' });
+      return;
+    }
+    if (claimedAdminCredentials) {
+      res.status(409).json({ error: 'Kata sandi Superadmin sudah pernah diatur pada sesi server ini.' });
+      return;
+    }
+    const body = (req.body || {}) as { password?: unknown };
+    const password = typeof body.password === 'string' ? body.password.trim() : '';
+    if (password.length < 8) {
+      res.status(400).json({ error: 'Kata sandi Superadmin minimal 8 karakter.' });
+      return;
+    }
+    const saltHex = crypto.randomBytes(16).toString('hex');
+    const hashHex = hashSecretScrypt(password, saltHex);
+    claimedAdminCredentials = { saltHex, hashHex };
+
+    const { token, expiresAt } = signAdminToken('admin');
+    res.json({
+      token,
+      expiresAt,
+      admin: {
+        id: 'superadmin-root',
+        name: 'Superadmin AROOS',
+        username: 'admin',
+      },
+    });
+  });
+
   // Superadmin authentication endpoint (server-verified, no client secrets)
-  app.post('/api/admin/login', (req: Request, res: Response) => {
+  app.post('/api/admin/login', adminAuthLimiter, (req: Request, res: Response) => {
     const body = (req.body || {}) as { identifier?: unknown; password?: unknown };
     const identifier = typeof body.identifier === 'string' ? body.identifier.trim().toLowerCase() : '';
     const password = typeof body.password === 'string' ? body.password : '';
@@ -416,7 +716,17 @@ async function startServer() {
       return;
     }
 
-    if (identifier !== 'admin' || !timingSafeEqualsText(password, getAdminPasswordExpected())) {
+    if (!isAdminConfigured()) {
+      res.status(403).json({ error: 'Superadmin belum dikonfigurasi. Atur kata sandi Superadmin terlebih dahulu.' });
+      return;
+    }
+
+    const envPass = getEnvAdminPassword();
+    const isPasswordValid = envPass
+      ? timingSafeEqualsText(password, envPass)
+      : verifyClaimedAdminPassword(password);
+
+    if (identifier !== 'admin' || !isPasswordValid) {
       res.status(401).json({ error: 'Kredensial Superadmin tidak valid.' });
       return;
     }

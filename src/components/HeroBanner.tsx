@@ -52,7 +52,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
 
   return (
     <section className="bg-transparent">
-      <div className="w-full max-w-[1840px] mx-auto px-3.5 sm:px-6 lg:px-8 xl:px-10 pt-3 sm:pt-7 pb-1">
+      <div className="w-full max-w-[1840px] mx-auto px-3.5 sm:px-6 lg:px-8 xl:px-10 pt-0 pb-1">
         <div className="max-w-3xl lg:max-w-4xl mx-auto space-y-2.5 sm:space-y-3">
           <div className="space-y-0.5">
             <h1 className="text-lg sm:text-2xl font-semibold tracking-tight text-neutral-900">

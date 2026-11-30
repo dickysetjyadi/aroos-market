@@ -225,6 +225,7 @@ export function buildSellerDirectory(
   currentProfile: UserProfile
 ): SellerDirectoryEntry[] {
   const map = new Map<string, SellerDirectoryEntry>();
+  const ratingStatsBySeller = new Map<string, { weightedSum: number; totalReviews: number }>();
   const currentUserBrandKey = currentProfile.isRegistered
     ? normalizeStoreKey(currentProfile.brandName || currentProfile.name || '')
     : '';
@@ -270,6 +271,19 @@ export function buildSellerDirectory(
     const key = getStoreUniqueKey(displayBrand, resolvedSellerId);
     if (!key) return;
 
+    const hasRealRating = (p.reviewsCount || 0) > 0 && p.rating > 0;
+    const prevStats = ratingStatsBySeller.get(key) || { weightedSum: 0, totalReviews: 0 };
+    if (hasRealRating) {
+      const weight = Math.max(1, p.reviewsCount || 1);
+      prevStats.weightedSum += p.rating * weight;
+      prevStats.totalReviews += weight;
+      ratingStatsBySeller.set(key, prevStats);
+    }
+    const nextRating =
+      prevStats.totalReviews > 0
+        ? Number((prevStats.weightedSum / prevStats.totalReviews).toFixed(1))
+        : 0;
+
     const existing = map.get(key);
     if (!existing) {
       map.set(key, {
@@ -280,14 +294,12 @@ export function buildSellerDirectory(
         avatarUrl: p.sellerAvatar,
         verified: Boolean(p.verifiedBrand),
         activeListingsCount: 1,
-        rating: p.rating || 4.9,
+        rating: nextRating,
         isCurrentUser: isSameAccount(displayBrand, resolvedSellerId),
         previewImages: p.image ? [p.image] : [],
       });
     } else {
       const nextCount = existing.activeListingsCount + 1;
-      const nextAvg =
-        (existing.rating * existing.activeListingsCount + (p.rating || 4.9)) / nextCount;
       const nextPreviews =
         p.image && existing.previewImages.length < 3 && !existing.previewImages.includes(p.image)
           ? [...existing.previewImages, p.image]
@@ -299,7 +311,7 @@ export function buildSellerDirectory(
         avatarUrl: existing.avatarUrl || p.sellerAvatar,
         verified: existing.verified || Boolean(p.verifiedBrand),
         activeListingsCount: nextCount,
-        rating: Number(nextAvg.toFixed(1)),
+        rating: nextRating,
         previewImages: nextPreviews,
       });
     }
@@ -332,7 +344,7 @@ export function buildSellerDirectory(
             : existing.ownerName,
         city: existing.city !== 'Indonesia' ? existing.city : acc.city || existing.city,
         description: existing.description || acc.description,
-        avatarUrl: existing.avatarUrl || acc.avatarUrl,
+        avatarUrl: acc.avatarUrl || existing.avatarUrl,
         verified: existing.verified || Boolean(acc.verified),
         isCurrentUser: isMe,
       });
@@ -350,7 +362,7 @@ export function buildSellerDirectory(
         avatarUrl: acc.avatarUrl,
         verified: Boolean(acc.verified),
         activeListingsCount: 0,
-        rating: 4.9,
+        rating: 0,
         isCurrentUser: isMe,
         previewImages: [],
       });

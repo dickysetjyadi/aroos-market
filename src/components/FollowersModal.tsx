@@ -9,6 +9,7 @@ import {
   AROOS_MODAL_TRANSITION,
   AROOS_MODAL_VARIANTS,
 } from '../utils/motionPresets';
+import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 
 interface FollowersModalProps {
   isOpen: boolean;
@@ -38,6 +39,7 @@ export const FollowersModal: React.FC<FollowersModalProps> = ({
   const [activeTab, setActiveTab] = useState<'followers' | 'following'>(initialTab);
   const [query, setQuery] = useState('');
   const [failedAvatars, setFailedAvatars] = useState<Record<string, boolean>>({});
+  useBodyScrollLock(isOpen && Boolean(brandName));
 
   useEffect(() => {
     if (isOpen) {

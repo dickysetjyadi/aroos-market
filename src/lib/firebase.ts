@@ -3,6 +3,8 @@ import { getAuth } from 'firebase/auth';
 import {
   getFirestore,
   initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   doc,
   getDocFromServer,
   type Firestore,
@@ -15,11 +17,24 @@ let dbInstance: Firestore;
 try {
   dbInstance = initializeFirestore(
     app,
-    { experimentalAutoDetectLongPolling: true },
+    {
+      localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager(),
+      }),
+      experimentalAutoDetectLongPolling: true,
+    },
     firebaseConfig.firestoreDatabaseId
   );
 } catch {
-  dbInstance = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  try {
+    dbInstance = initializeFirestore(
+      app,
+      { experimentalAutoDetectLongPolling: true },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    dbInstance = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
 }
 
 export const db = dbInstance; /* CRITICAL: The app will break without this line */
@@ -80,10 +95,16 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   throw new Error(JSON.stringify(errInfo));
 }
 
-// MANDATORY connection test
+// MANDATORY connection test (once per browser session to avoid redundant server reads on reload)
 async function testConnection() {
   try {
+    if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('aroos_fs_conn_ok') === '1') {
+      return;
+    }
     await getDocFromServer(doc(db, 'test', 'connection'));
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem('aroos_fs_conn_ok', '1');
+    }
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error("Please check your Firebase configuration.");

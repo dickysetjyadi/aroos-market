@@ -8,7 +8,9 @@ import {
   getDocs,
   query,
   where,
+  or,
   runTransaction,
+  type QueryFieldFilterConstraint,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { NotificationItem, Order, Product, UserAccount, UserProfile } from '../types';
@@ -343,43 +345,80 @@ export async function createOrderAndDecrementStockTransaction(
   order: Order,
   productId?: string,
   qty: number = 1
-): Promise<{ nextStock?: number; nextStatus?: 'available' | 'reserved' | 'sold' }> {
+): Promise<{
+  nextStock?: number;
+  nextStatus?: 'available' | 'reserved' | 'sold';
+  updatedProducts?: { productId: string; nextStock: number; nextStatus: 'available' | 'reserved' | 'sold' }[];
+}> {
   const payload = sanitizeOrderForFirestore(order);
   const nextOrder = payload as unknown as Order;
   const safeQty = Math.max(1, Number(qty) || 1);
 
+  const itemQtyMap = new Map<string, number>();
+  for (const item of order.items || []) {
+    if (!item.productId || item.productId.startsWith('manual-')) continue;
+    itemQtyMap.set(
+      item.productId,
+      (itemQtyMap.get(item.productId) || 0) + Math.max(1, Number(item.quantity) || 1)
+    );
+  }
+  if (productId && !productId.startsWith('manual-') && !itemQtyMap.has(productId)) {
+    itemQtyMap.set(productId, safeQty);
+  }
+
   try {
     const result = await runTransaction(db, async (tx) => {
       const orderRef = doc(db, 'orders', order.id);
-      let nextStock: number | undefined;
-      let nextStatus: 'available' | 'reserved' | 'sold' | undefined;
+      const updatedProducts: {
+        productId: string;
+        nextStock: number;
+        nextStatus: 'available' | 'reserved' | 'sold';
+      }[] = [];
 
-      if (productId) {
-        const prodRef = doc(db, 'products', productId);
-        const prodSnap = await tx.get(prodRef);
-        if (prodSnap.exists()) {
-          const prodData = prodSnap.data() as Product;
-          const currentStock = Math.max(0, Number(prodData.stock) || 0);
-          if (prodData.listingStatus === 'sold' || currentStock <= 0) {
-            throw new Error('Produk ini sudah terjual atau stok habis.');
-          }
-          nextStock = Math.max(0, currentStock - safeQty);
-          nextStatus = nextStock === 0 ? 'sold' : prodData.listingStatus || 'available';
-          const stockUpdates: Record<string, unknown> = {
-            stock: nextStock,
-            listingStatus: nextStatus,
-            updatedAt: new Date().toISOString(),
-          };
-          if (nextStock === 0) {
-            stockUpdates.reservedByUserId = '';
-            stockUpdates.reservedByUserName = '';
-          }
-          tx.update(prodRef, stockUpdates);
+      const entries = await Promise.all(
+        Array.from(itemQtyMap.entries()).map(async ([pid, requestedQty]) => {
+          const ref = doc(db, 'products', pid);
+          const snap = await tx.get(ref);
+          return { pid, requestedQty, ref, snap };
+        })
+      );
+
+      for (const { pid, requestedQty, ref, snap } of entries) {
+        if (!snap.exists()) continue;
+        const prodData = snap.data() as Product;
+        const currentStock = Math.max(0, Number(prodData.stock) || 0);
+        if (prodData.listingStatus === 'sold' || currentStock < requestedQty) {
+          throw new Error(
+            currentStock <= 0
+              ? `Produk "${prodData.name || pid}" sudah terjual atau stok habis.`
+              : `Stok "${prodData.name || pid}" hanya tersisa ${currentStock}.`
+          );
         }
+        const nextStock = Math.max(0, currentStock - requestedQty);
+        const nextStatus: 'available' | 'reserved' | 'sold' =
+          nextStock === 0 ? 'sold' : prodData.listingStatus || 'available';
+        const stockUpdates: Record<string, unknown> = {
+          stock: nextStock,
+          listingStatus: nextStatus,
+          updatedAt: new Date().toISOString(),
+        };
+        if (nextStock === 0) {
+          stockUpdates.reservedByUserId = '';
+          stockUpdates.reservedByUserName = '';
+        }
+        tx.update(ref, stockUpdates);
+        updatedProducts.push({ productId: pid, nextStock, nextStatus });
       }
 
       tx.set(orderRef, payload);
-      return { nextStock, nextStatus };
+      const primary = productId
+        ? updatedProducts.find((p) => p.productId === productId)
+        : updatedProducts[0];
+      return {
+        nextStock: primary?.nextStock,
+        nextStatus: primary?.nextStatus,
+        updatedProducts,
+      };
     });
 
     saveLocalSharedOrders(mergeOrders([nextOrder], getLocalSharedOrders()));
@@ -500,13 +539,50 @@ export async function cancelOrderAndRestoreStockTransaction(
   }
 }
 
+export interface LiveOrderSubscriptionScope {
+  isAdmin?: boolean;
+  userId?: string;
+  userEmail?: string;
+  brandNames?: string[];
+}
+
 export function subscribeToLiveOrders(
-  onUpdate: (orders: Order[]) => void
+  onUpdate: (orders: Order[]) => void,
+  scope?: LiveOrderSubscriptionScope
 ): () => void {
   try {
     const ordersCol = collection(db, 'orders');
+    let targetQuery: ReturnType<typeof query> | typeof ordersCol = ordersCol;
+
+    if (!scope?.isAdmin) {
+      const filters: QueryFieldFilterConstraint[] = [];
+      if (scope?.userId) {
+        filters.push(where('buyerId', '==', scope.userId));
+        filters.push(where('sellerId', '==', scope.userId));
+      }
+      if (scope?.userEmail) {
+        filters.push(where('buyerEmail', '==', scope.userEmail.trim().toLowerCase()));
+      }
+      const uniqueBrands = Array.from(
+        new Set((scope?.brandNames || []).map((b) => b.trim()).filter(Boolean))
+      ).slice(0, 3);
+      uniqueBrands.forEach((b) => {
+        filters.push(where('sellerBrandName', '==', b));
+      });
+
+      if (filters.length === 0) {
+        onUpdate(getLocalSharedOrders());
+        return () => {};
+      }
+
+      targetQuery =
+        filters.length === 1
+          ? query(ordersCol, filters[0])
+          : query(ordersCol, or(...filters));
+    }
+
     return onSnapshot(
-      ordersCol,
+      targetQuery,
       (snapshot) => {
         const firestoreList: Order[] = [];
         snapshot.forEach((docSnap) => {
@@ -580,12 +656,38 @@ export async function markNotificationReadInFirestore(
 }
 
 export function subscribeToLiveNotifications(
-  onUpdate: (notifications: NotificationItem[]) => void
+  onUpdate: (notifications: NotificationItem[]) => void,
+  scope?: LiveOrderSubscriptionScope
 ): () => void {
   try {
     const notifsCol = collection(db, 'notifications');
+    let targetQuery: ReturnType<typeof query> | typeof notifsCol = notifsCol;
+
+    if (!scope?.isAdmin) {
+      const filters: QueryFieldFilterConstraint[] = [];
+      if (scope?.userId) {
+        filters.push(where('recipientUserId', '==', scope.userId));
+      }
+      const uniqueBrands = Array.from(
+        new Set((scope?.brandNames || []).map((b) => b.trim()).filter(Boolean))
+      ).slice(0, 3);
+      uniqueBrands.forEach((b) => {
+        filters.push(where('recipientBrandName', '==', b));
+      });
+
+      if (filters.length === 0) {
+        onUpdate(getLocalSharedNotifications());
+        return () => {};
+      }
+
+      targetQuery =
+        filters.length === 1
+          ? query(notifsCol, filters[0])
+          : query(notifsCol, or(...filters));
+    }
+
     return onSnapshot(
-      notifsCol,
+      targetQuery,
       (snapshot) => {
         const firestoreList: NotificationItem[] = [];
         snapshot.forEach((docSnap) => {

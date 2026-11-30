@@ -123,6 +123,7 @@ export const userAccountToProfile = (account: UserAccount | null): UserProfile =
     name: account.name,
     avatarUrl: account.avatarUrl || '',
     phone: account.phone || '',
+    phoneVerified: Boolean(account.phoneVerified),
     email: account.email,
     isSeller: true,
     brandName: account.sellerProfile?.brandName || account.name,

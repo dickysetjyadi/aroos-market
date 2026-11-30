@@ -76,6 +76,10 @@ export async function createReviewInFirestore(review: Review): Promise<Review> {
     buyerId: review.buyerId ? String(review.buyerId).slice(0, 128) : undefined,
     orderId: review.orderId ? String(review.orderId).slice(0, 128) : undefined,
     author: String(review.author || 'Pembeli').slice(0, 100),
+    authorAvatar:
+      typeof review.authorAvatar === 'string' && review.authorAvatar.length > 0 && review.authorAvatar.length <= 300000
+        ? review.authorAvatar
+        : undefined,
     city: String(review.city || 'Indonesia').slice(0, 80),
     rating: Math.min(5, Math.max(1, Number(review.rating) || 5)),
     comment: String(review.comment || '').slice(0, 1500),

@@ -8,10 +8,13 @@ import {
   AROOS_MODAL_TRANSITION,
   AROOS_MODAL_VARIANTS,
 } from '../utils/motionPresets';
+import { useBodyScrollLock } from '../utils/useBodyScrollLock';
+import { useConfirm } from './ConfirmDialogContext';
 
 interface PostOrderReviewModalProps {
   isOpen: boolean;
   order: Order | null;
+  initialProductId?: string | null;
   onClose: () => void;
   onSubmitReview: (review: Omit<Review, 'id' | 'date' | 'helpfulCount'>) => Promise<void> | void;
   reviewerName: string;
@@ -22,18 +25,19 @@ interface PostOrderReviewModalProps {
 export const PostOrderReviewModal: React.FC<PostOrderReviewModalProps> = ({
   isOpen,
   order,
+  initialProductId = null,
   onClose,
   onSubmitReview,
   reviewerName,
   reviewerCity,
   reviewedOrderItemKeys = [],
 }) => {
+  const confirm = useConfirm();
   const [stage, setStage] = useState<'prompt' | 'form'>('prompt');
   const [selectedItemIndex, setSelectedItemIndex] = useState(0);
   const [rating, setRating] = useState(5);
   const [fitFeedback, setFitFeedback] = useState<'Pas' | 'Agak Kecil' | 'Agak Longgar'>('Pas');
   const [comment, setComment] = useState('');
-  const [userStats, setUserStats] = useState('');
   const [photos, setPhotos] = useState<string[]>([]);
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -44,29 +48,35 @@ export const PostOrderReviewModal: React.FC<PostOrderReviewModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       const orderItems = order?.items || [];
+      const targetIdx =
+        initialProductId && order
+          ? orderItems.findIndex((item) => item.productId === initialProductId)
+          : -1;
       const firstUnreviewedIdx = order
         ? orderItems.findIndex(
             (item) => !reviewedOrderItemKeys.includes(`${order.id}__${item.productId}`)
           )
         : 0;
-      setStage('prompt');
-      setSelectedItemIndex(firstUnreviewedIdx >= 0 ? firstUnreviewedIdx : 0);
+      setStage(targetIdx >= 0 ? 'form' : 'prompt');
+      setSelectedItemIndex(
+        targetIdx >= 0 ? targetIdx : firstUnreviewedIdx >= 0 ? firstUnreviewedIdx : 0
+      );
       setRating(5);
       setFitFeedback('Pas');
       setComment('');
-      setUserStats('');
       setPhotos([]);
       setPhotoError(null);
       setFormError(null);
       setIsSubmitting(false);
     }
-  }, [isOpen, order?.id]);
+  }, [isOpen, order?.id, initialProductId]);
 
   const items = order?.items || [];
   const targetItem = items[selectedItemIndex] || items[0] || null;
   const isTargetItemReviewed = Boolean(
     order && targetItem && reviewedOrderItemKeys.includes(`${order.id}__${targetItem.productId}`)
   );
+  useBodyScrollLock(Boolean(isOpen && order && targetItem));
 
   const handlePhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
@@ -114,6 +124,13 @@ export const PostOrderReviewModal: React.FC<PostOrderReviewModalProps> = ({
     }
 
     setFormError(null);
+    const ok = await confirm({
+      title: 'Kirim Ulasan',
+      message: `Kirim ulasan ${rating}/5 untuk "${targetItem.productName}"?`,
+      confirmLabel: 'Kirim',
+    });
+    if (!ok) return;
+
     setIsSubmitting(true);
     try {
       await onSubmitReview({
@@ -126,7 +143,6 @@ export const PostOrderReviewModal: React.FC<PostOrderReviewModalProps> = ({
         fitFeedback,
         verifiedPurchase: true,
         images: photos.length > 0 ? photos : undefined,
-        userStats: userStats.trim() || undefined,
       });
       onClose();
     } catch {
@@ -339,15 +355,8 @@ export const PostOrderReviewModal: React.FC<PostOrderReviewModalProps> = ({
                   />
                 </div>
 
-                {/* Optional stats + photo */}
-                <div className="space-y-2">
-                  <input
-                    type="text"
-                    value={userStats}
-                    onChange={(e) => setUserStats(e.target.value)}
-                    placeholder="Opsional: TB/BB, misal 170cm / 64kg"
-                    className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs text-neutral-900 focus:bg-white focus:border-neutral-900 focus:outline-none"
-                  />
+                {/* Photo upload */}
+                <div>
 
                   <div className="flex items-center gap-2 flex-wrap">
                     <input

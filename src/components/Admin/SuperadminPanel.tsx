@@ -25,6 +25,7 @@ import {
 import { updateUserReportStatus } from '../../services/reportService';
 import { formatPresenceLabel } from '../../services/presenceService';
 import { useConfirm } from '../ConfirmDialogContext';
+import { useBodyScrollLock } from '../../utils/useBodyScrollLock';
 
 interface SuperadminPanelProps {
   onLogout: () => void;
@@ -109,6 +110,12 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
     nextStatus: AccountStatus;
   } | null>(null);
   const [statusReasonInput, setStatusReasonInput] = useState('');
+  useBodyScrollLock(
+    isAddUserOpen ||
+      Boolean(editingUser) ||
+      Boolean(resetTargetUser) ||
+      Boolean(statusModalTarget)
+  );
 
   // Inline Delete Confirm
   const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);

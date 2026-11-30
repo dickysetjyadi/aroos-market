@@ -1,7 +1,7 @@
 import React, { useState, useRef, useMemo, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
-  Camera, Edit3, Eye, EyeOff, MapPin, Plus,
+  Camera, Edit3, ExternalLink, Eye, EyeOff, Loader2, MapPin, Plus,
   Search, Star, Tag, Trash2, TrendingUp, X
 } from 'lucide-react';
 import { ChatConversation, GarmentMeasurements, Product, ProductCategory, ProductGender, UserProfile } from '../../types';
@@ -12,6 +12,7 @@ import {
   getMeasurementType,
 } from '../../data/categorySpecs';
 import { isProductOwnedByUser } from '../../utils/ownership';
+import { validateMarketplaceUrl } from '../../utils/safeExternalUrl';
 import { useConfirm } from '../ConfirmDialogContext';
 import { ReservedBuyerModal } from '../ReservedBuyerModal';
 import { compressImageForUpload } from '../../utils/imageCompression';
@@ -20,6 +21,7 @@ import {
   AROOS_MODAL_TRANSITION,
   AROOS_MODAL_VARIANTS,
 } from '../../utils/motionPresets';
+import { useBodyScrollLock } from '../../utils/useBodyScrollLock';
 
 interface InventoryManagerProps {
   activeSection: 'sell' | 'listings';
@@ -46,6 +48,39 @@ const FASHION_CATEGORIES = CATEGORY_LIST.filter(
 const GENERAL_CATEGORIES = CATEGORY_LIST.filter(
   (c) => getCategorySpec(c).group === 'Elektronik, Hobi & Umum'
 );
+
+const BENCHMARK_STOPWORDS = new Set([
+  'dan', 'yang', 'di', 'ke', 'dari', 'untuk', 'dengan', 'ini', 'itu', 'atau',
+  'original', 'ori', 'preloved', 'baru', 'bnwt', 'size', 'ukuran', 'warna',
+  'kondisi', 'mulus', 'like', 'new', 'bekas', 'pria', 'wanita', 'unisex',
+]);
+
+function extractBenchmarkTokens(text: string): string[] {
+  return Array.from(
+    new Set(
+      text
+        .toLowerCase()
+        .split(/[^a-z0-9]+/i)
+        .map((t) => t.trim())
+        .filter((t) => t.length >= 2 && !BENCHMARK_STOPWORDS.has(t))
+    )
+  );
+}
+
+function getPercentile(sorted: number[], pct: number): number {
+  if (sorted.length === 0) return 0;
+  if (sorted.length === 1) return sorted[0];
+  const idx = (sorted.length - 1) * pct;
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  if (lo === hi) return sorted[lo];
+  const weight = idx - lo;
+  return Math.round(sorted[lo] * (1 - weight) + sorted[hi] * weight);
+}
+
+function roundTo5k(value: number): number {
+  return Math.round(value / 5000) * 5000;
+}
 
 export const InventoryManager: React.FC<InventoryManagerProps> = ({
   activeSection,
@@ -77,18 +112,20 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
   const [gender, setGender] = useState<ProductGender>('Unisex');
   const [sizes, setSizes] = useState<string[]>([initialSpec.defaultSize]);
   const [customSizeInput, setCustomSizeInput] = useState('');
-  const [fit, setFit] = useState<string>(initialSpec.fitOptions[0] || '');
-  const [colors, setColors] = useState<string[]>([initialSpec.colorSuggestions[0]]);
+  const [colors, setColors] = useState<string[]>([]);
   const [customColorInput, setCustomColorInput] = useState('');
-  const [stock, setStock] = useState<number>(1);
   const [price, setPrice] = useState<string>('250000');
   const [city, setCity] = useState(sellerBrandCity);
   const [allowMeetup, setAllowMeetup] = useState(true);
   const [meetupArea, setMeetupArea] = useState('');
+  const [shopeeLink, setShopeeLink] = useState('');
+  const [tokopediaLink, setTokopediaLink] = useState('');
+  const [marketplaceLinkError, setMarketplaceLinkError] = useState<string | null>(null);
   const [description, setDescription] = useState('');
   const [uploadedImages, setUploadedImages] = useState<string[]>([]);
   const [photoFormError, setPhotoFormError] = useState<string | null>(null);
   const [isProcessingPhoto, setIsProcessingPhoto] = useState(false);
+  const [isDetectingCategory, setIsDetectingCategory] = useState(false);
   const [isProcessingEditPhoto, setIsProcessingEditPhoto] = useState(false);
   const [isSubmittingListing, setIsSubmittingListing] = useState(false);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
@@ -101,6 +138,8 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
   const [lebarPinggang, setLebarPinggang] = useState('');
   const [openLeg, setOpenLeg] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const hasManuallyPickedCategoryRef = useRef(false);
+  const detectRequestSeqRef = useRef(0);
 
   // "Listing Saya" filter & search state
   const [search, setSearch] = useState('');
@@ -108,6 +147,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
 
   // Edit listing modal state
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  useBodyScrollLock(Boolean(editingProduct));
   const [editName, setEditName] = useState('');
   const [editCategory, setEditCategory] = useState<ProductCategory>('Atasan');
   const [editSubCategory, setEditSubCategory] = useState('');
@@ -127,6 +167,9 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
     source: 'card' | 'edit';
   } | null>(null);
   const [editDescription, setEditDescription] = useState('');
+  const [editShopeeLink, setEditShopeeLink] = useState('');
+  const [editTokopediaLink, setEditTokopediaLink] = useState('');
+  const [editMarketplaceLinkError, setEditMarketplaceLinkError] = useState<string | null>(null);
   const [editImages, setEditImages] = useState<string[]>([]);
   const [editPhotoError, setEditPhotoError] = useState<string | null>(null);
   const [editPanjangBaju, setEditPanjangBaju] = useState('');
@@ -143,32 +186,41 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
   const editMeasurementType = getMeasurementType(editCategory, editSubCategory);
 
   const priceBenchmark = useMemo(() => {
-    const exactMatches = products.filter(
-      (p) =>
-        p.price > 0 &&
-        p.category === category &&
-        p.subCategory === subCategory &&
-        (p.condition || 'Baru') === condition
-    );
-    const subMatches = products.filter(
-      (p) => p.price > 0 && p.category === category && p.subCategory === subCategory
-    );
-    const catCondMatches = products.filter(
-      (p) =>
-        p.price > 0 &&
-        p.category === category &&
-        (p.condition || 'Baru') === condition
-    );
-    const catMatches = products.filter((p) => p.price > 0 && p.category === category);
+    const queryTokens = extractBenchmarkTokens(title);
 
-    const pool =
-      exactMatches.length >= 2
-        ? exactMatches
-        : subMatches.length >= 2
-          ? subMatches
-          : catCondMatches.length >= 2
-            ? catCondMatches
-            : catMatches;
+    const scoredLocalPool = products
+      .filter((p) => p.price > 0 && p.category === category)
+      .map((p) => {
+        const haystack = `${p.name} ${p.itemBrand || ''} ${p.brand} ${p.material || ''} ${p.description || ''}`.toLowerCase();
+        let tokenHits = 0;
+        for (const tok of queryTokens) {
+          if (haystack.includes(tok)) tokenHits += 1;
+        }
+        const sameSub = p.subCategory === subCategory;
+        const sameCond = (p.condition || 'Baru') === condition;
+        return { product: p, tokenHits, sameSub, sameCond };
+      });
+
+    const keywordMatches =
+      queryTokens.length > 0
+        ? scoredLocalPool.filter((entry) => entry.tokenHits > 0)
+        : [];
+    const exactMatches = scoredLocalPool.filter((entry) => entry.sameSub && entry.sameCond);
+    const subMatches = scoredLocalPool.filter((entry) => entry.sameSub);
+    const catCondMatches = scoredLocalPool.filter((entry) => entry.sameCond);
+
+    const selectedEntries =
+      keywordMatches.length >= 2
+        ? keywordMatches
+        : exactMatches.length >= 2
+          ? exactMatches
+          : subMatches.length >= 2
+            ? subMatches
+            : catCondMatches.length >= 2
+              ? catCondMatches
+              : scoredLocalPool;
+
+    const pool = selectedEntries.map((entry) => entry.product);
 
     let minSuggested: number;
     let maxSuggested: number;
@@ -176,26 +228,22 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
 
     if (pool.length >= 2) {
       const sorted = pool.map((p) => p.price).sort((a, b) => a - b);
-      const rawMin = sorted[0];
-      const rawMax = sorted[sorted.length - 1];
-      const midIdx = Math.floor(sorted.length / 2);
-      const rawMedian =
-        sorted.length % 2 === 1
-          ? sorted[midIdx]
-          : Math.round((sorted[midIdx - 1] + sorted[midIdx]) / 2);
+      const rawMin = sorted.length >= 4 ? getPercentile(sorted, 0.2) : sorted[0];
+      const rawMax = sorted.length >= 4 ? getPercentile(sorted, 0.8) : sorted[sorted.length - 1];
+      const rawMedian = getPercentile(sorted, 0.5);
 
       const poolHasSameCondition = pool.some((p) => (p.condition || 'Baru') === condition);
       const factor = poolHasSameCondition ? 1 : condition === 'Pre-loved' ? 0.72 : 1.15;
 
-      minSuggested = Math.max(15000, Math.round((rawMin * factor) / 5000) * 5000);
-      maxSuggested = Math.max(minSuggested + 25000, Math.round((rawMax * factor) / 5000) * 5000);
-      medianSuggested = Math.round((rawMedian * factor) / 5000) * 5000;
+      minSuggested = Math.max(15000, roundTo5k(rawMin * factor));
+      maxSuggested = Math.max(minSuggested + 20000, roundTo5k(rawMax * factor));
+      medianSuggested = Math.min(maxSuggested, Math.max(minSuggested, roundTo5k(rawMedian * factor)));
     } else {
       const [baseMin, baseMax] = activeSpec.priceRange;
       const factor = condition === 'Pre-loved' ? 0.65 : 1;
-      minSuggested = Math.max(15000, Math.round((baseMin * factor) / 5000) * 5000);
-      maxSuggested = Math.max(minSuggested + 25000, Math.round((baseMax * factor) / 5000) * 5000);
-      medianSuggested = Math.round(((minSuggested + maxSuggested) / 2) / 5000) * 5000;
+      minSuggested = Math.max(15000, roundTo5k(baseMin * factor));
+      maxSuggested = Math.max(minSuggested + 25000, roundTo5k(baseMax * factor));
+      medianSuggested = roundTo5k((minSuggested + maxSuggested) / 2);
     }
 
     const currentPrice = Number(price) || 0;
@@ -210,7 +258,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
         positionLabel = 'Sesuai harga pasar';
         positionTone = 'neutral';
       } else {
-        positionLabel = 'Di atas pasar · Jelaskan nilai lebihnya';
+        positionLabel = 'Di atas pasar';
         positionTone = 'high';
       }
     }
@@ -233,7 +281,15 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
       medianPct: clampPct(medianSuggested),
       markerPct: currentPrice > 0 ? clampPct(currentPrice) : null,
     };
-  }, [products, category, subCategory, condition, price, activeSpec.priceRange]);
+  }, [
+    products,
+    category,
+    subCategory,
+    condition,
+    title,
+    price,
+    activeSpec.priceRange,
+  ]);
 
   const buildMeasurementsPayload = (
     mType: 'top' | 'bottom' | null,
@@ -269,16 +325,16 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
     return Object.keys(obj).length > 0 ? obj : undefined;
   };
 
-  const handleCategoryChange = (nextCategory: ProductCategory) => {
+  const handleCategoryChange = (nextCategory: ProductCategory, preferredSubCategory?: string) => {
     setCategory(nextCategory);
     const nextSpec = getCategorySpec(nextCategory);
-    const nextSub = nextSpec.subCategories[0] || '';
+    const nextSub =
+      preferredSubCategory && nextSpec.subCategories.includes(preferredSubCategory)
+        ? preferredSubCategory
+        : nextSpec.subCategories[0] || '';
     setSubCategory(nextSub);
     setSizes(nextSpec.supportsSize && nextSpec.defaultSize ? [nextSpec.defaultSize] : []);
-    setFit(nextSpec.supportsFit && nextSpec.fitOptions[0] ? nextSpec.fitOptions[0] : '');
-    setColors(nextSpec.colorSuggestions[0] ? [nextSpec.colorSuggestions[0]] : []);
     setCustomSizeInput('');
-    setCustomColorInput('');
     const nextMType = getMeasurementType(nextCategory, nextSub);
     if (nextMType !== 'top') {
       setPanjangBaju('');
@@ -292,42 +348,50 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
     }
   };
 
-  const handleToggleSize = (sizeVal: string) => {
-    setSizes((prev) => {
-      if (prev.includes(sizeVal)) {
-        if (prev.length === 1) return prev;
-        return prev.filter((s) => s !== sizeVal);
+  const detectCategoryFromImage = async (imageDataUrl: string) => {
+    if (!imageDataUrl.startsWith('data:image/')) return;
+    const seq = ++detectRequestSeqRef.current;
+    setIsDetectingCategory(true);
+    try {
+      const compactThumb = await recompressDataUrl(imageDataUrl, 320, 0.6);
+      if (seq !== detectRequestSeqRef.current || hasManuallyPickedCategoryRef.current) {
+        return;
       }
-      return [...prev, sizeVal];
-    });
+      const res = await fetch('/api/detect-category', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageDataUrl: compactThumb }),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        category?: ProductCategory;
+        subCategory?: string;
+        confidence?: 'high' | 'medium' | 'low';
+      };
+      if (seq !== detectRequestSeqRef.current || hasManuallyPickedCategoryRef.current) {
+        return;
+      }
+      if (data.category && CATEGORY_LIST.includes(data.category)) {
+        handleCategoryChange(data.category, data.subCategory);
+      }
+    } catch {
+      // Silently ignore so user can still pick category manually
+    } finally {
+      if (seq === detectRequestSeqRef.current) {
+        setIsDetectingCategory(false);
+      }
+    }
+  };
+
+  const handleToggleSize = (sizeVal: string) => {
+    setSizes([sizeVal]);
   };
 
   const handleAddCustomSize = () => {
     const clean = customSizeInput.trim();
     if (!clean) return;
-    if (!sizes.includes(clean)) {
-      setSizes((prev) => [...prev, clean]);
-    }
+    setSizes([clean]);
     setCustomSizeInput('');
-  };
-
-  const handleToggleColor = (colorVal: string) => {
-    setColors((prev) => {
-      if (prev.includes(colorVal)) {
-        if (prev.length === 1) return prev;
-        return prev.filter((c) => c !== colorVal);
-      }
-      return [...prev, colorVal];
-    });
-  };
-
-  const handleAddCustomColor = () => {
-    const clean = customColorInput.trim();
-    if (!clean) return;
-    if (!colors.includes(clean)) {
-      setColors((prev) => [...prev, clean]);
-    }
-    setCustomColorInput('');
   };
 
   const recompressDataUrl = (
@@ -388,20 +452,23 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
-    const remainingSlots = Math.max(0, 5 - uploadedImages.length);
+    const remainingSlots = Math.max(0, 10 - uploadedImages.length);
     const selectedFiles = Array.from(files).slice(0, remainingSlots);
     e.target.value = '';
     if (remainingSlots <= 0) {
-      setPhotoFormError('Maksimal 5 foto per produk.');
+      setPhotoFormError('Maksimal 10 foto per produk.');
       return;
     }
+
+    const hadNoImagesBefore = uploadedImages.length === 0;
+    let firstCompressedImage: string | null = null;
 
     setPhotoFormError(null);
     setIsProcessingPhoto(true);
     try {
       for (const file of selectedFiles) {
-        if (file.size > 25 * 1024 * 1024) {
-          setPhotoFormError('Ukuran setiap foto maksimal 25MB.');
+        if (file.size > 5 * 1024 * 1024) {
+          setPhotoFormError('Ukuran setiap foto maksimal 5MB.');
           continue;
         }
         try {
@@ -410,7 +477,10 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
             quality: 0.72,
             maxDataUrlLength: 280_000,
           });
-          setUploadedImages((prev) => [...prev, compressed].slice(0, 5));
+          if (!firstCompressedImage) {
+            firstCompressedImage = compressed;
+          }
+          setUploadedImages((prev) => [...prev, compressed].slice(0, 10));
         } catch (err) {
           setPhotoFormError(
             err instanceof Error
@@ -422,30 +492,46 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
     } finally {
       setIsProcessingPhoto(false);
     }
+
+    if (hadNoImagesBefore && firstCompressedImage && !hasManuallyPickedCategoryRef.current) {
+      void detectCategoryFromImage(firstCompressedImage);
+    }
   };
 
   const handleRemoveUploadedPhoto = (idx: number) => {
-    setUploadedImages((prev) => prev.filter((_, i) => i !== idx));
+    setUploadedImages((prev) => {
+      const next = prev.filter((_, i) => i !== idx);
+      if (next.length === 0) {
+        detectRequestSeqRef.current += 1;
+        hasManuallyPickedCategoryRef.current = false;
+        setIsDetectingCategory(false);
+      }
+      return next;
+    });
   };
 
   const handlePromoteUploadedPhoto = (idx: number) => {
     if (idx <= 0) return;
+    const promoted = uploadedImages[idx];
     setUploadedImages((prev) => {
       const copy = [...prev];
       const [picked] = copy.splice(idx, 1);
       return [picked, ...copy];
     });
+    if (promoted && !hasManuallyPickedCategoryRef.current) {
+      void detectCategoryFromImage(promoted);
+    }
   };
 
   const handleEditPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
-    const remainingSlots = Math.max(0, 5 - editImages.length);
+    const remainingSlots = Math.max(0, 10 - editImages.length);
     const selectedFiles = Array.from(files).slice(0, remainingSlots);
     e.target.value = '';
     if (remainingSlots <= 0) {
-      setEditPhotoError('Maksimal 5 foto per produk.');
+      setEditPhotoError('Maksimal 10 foto per produk.');
       return;
     }
 
@@ -453,8 +539,8 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
     setIsProcessingEditPhoto(true);
     try {
       for (const file of selectedFiles) {
-        if (file.size > 25 * 1024 * 1024) {
-          setEditPhotoError('Ukuran setiap foto maksimal 25MB.');
+        if (file.size > 5 * 1024 * 1024) {
+          setEditPhotoError('Ukuran setiap foto maksimal 5MB.');
           continue;
         }
         try {
@@ -463,7 +549,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
             quality: 0.72,
             maxDataUrlLength: 280_000,
           });
-          setEditImages((prev) => [...prev, compressed].slice(0, 5));
+          setEditImages((prev) => [...prev, compressed].slice(0, 10));
         } catch (err) {
           setEditPhotoError(
             err instanceof Error
@@ -505,13 +591,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
         ? sizes
         : [activeSpec.defaultSize]
       : [];
-    const finalColors =
-      colors.length > 0
-        ? colors
-        : activeSpec.colorSuggestions[0]
-          ? [activeSpec.colorSuggestions[0]]
-          : [];
-    const finalStock = Math.max(1, Number(stock) || 1);
+    const finalStock = 1;
 
     if (uploadedImages.length === 0) {
       setPhotoFormError('Unggah minimal 1 foto produk sebelum melanjutkan.');
@@ -520,6 +600,18 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
     }
 
     if (!cleanTitle || numericPrice <= 0) return;
+
+    const shopeeCheck = validateMarketplaceUrl(shopeeLink, 'shopee');
+    if (!shopeeCheck.valid) {
+      setMarketplaceLinkError(shopeeCheck.error || 'Link Shopee tidak valid.');
+      return;
+    }
+    const tokopediaCheck = validateMarketplaceUrl(tokopediaLink, 'tokopedia');
+    if (!tokopediaCheck.valid) {
+      setMarketplaceLinkError(tokopediaCheck.error || 'Link Tokopedia tidak valid.');
+      return;
+    }
+    setMarketplaceLinkError(null);
 
     const cleanCity = city.trim() || sellerBrandCity || 'Indonesia';
     const sizeText = finalSizes.length > 0 ? ` (${finalSizes.join(', ')})` : '';
@@ -560,20 +652,19 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
         category,
         subCategory: subCategory || activeSpec.subCategories[0],
         ...(activeSpec.supportsGender ? { gender } : {}),
-        ...(activeSpec.supportsFit && (fit || activeSpec.fitOptions[0])
-          ? { fit: fit || activeSpec.fitOptions[0] }
-          : {}),
         ...(builtMeasurements ? { measurements: builtMeasurements } : {}),
         condition,
         listingStatus: 'available',
         allowMeetup,
         ...(allowMeetup ? { meetupArea: meetupArea.trim() || `COD ${cleanCity}` } : {}),
+        ...(shopeeCheck.normalized ? { shopeeLink: shopeeCheck.normalized } : {}),
+        ...(tokopediaCheck.normalized ? { tokopediaLink: tokopediaCheck.normalized } : {}),
         price: numericPrice,
         stock: finalStock,
         sku: `ARS-${randomSuffix}`,
         barcode: `8991204${randomSuffix}`,
         sizes: finalSizes,
-        colors: finalColors,
+        colors,
         image: primaryImage,
         images: allImages,
         description:
@@ -581,7 +672,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
           `${cleanTitle} (${subCategory}, ${condition}${
             finalSizes.length > 0 ? `, size ${finalSizes.join(', ')}` : ''
           }) berlokasi di ${cleanCity}. Chat penjual untuk detail atau nego harga.`,
-        rating: 5.0,
+        rating: 0,
         reviewsCount: 0,
         verifiedBrand: true,
         ...(effectiveSellerId ? { sellerId: effectiveSellerId } : {}),
@@ -595,11 +686,18 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
 
       setTitle('');
       setPrice('250000');
-      setStock(condition === 'Pre-loved' ? 1 : 2);
+      setColors([]);
+      setCustomColorInput('');
       setDescription('');
       setMeetupArea('');
+      setShopeeLink('');
+      setTokopediaLink('');
+      setMarketplaceLinkError(null);
       setUploadedImages([]);
       setPhotoFormError(null);
+      detectRequestSeqRef.current += 1;
+      hasManuallyPickedCategoryRef.current = false;
+      setIsDetectingCategory(false);
       setPanjangBaju('');
       setLebarDada('');
       setLebarBahu('');
@@ -652,7 +750,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
     setEditSizes(
       spec.supportsSize
         ? product.sizes && product.sizes.length > 0
-          ? product.sizes
+          ? [product.sizes[0]]
           : [spec.defaultSize]
         : []
     );
@@ -664,13 +762,16 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
           ? [spec.colorSuggestions[0]]
           : []
     );
-    setEditStock(Math.max(1, product.stock || 1));
+    setEditStock(product.listingStatus === 'sold' ? 0 : Math.max(1, product.stock || 1));
     setEditPrice(product.price);
     setEditCondition(product.condition || 'Baru');
     setEditListingStatus(product.listingStatus || 'available');
     setEditReservedByUserId(product.reservedByUserId || '');
     setEditReservedByUserName(product.reservedByUserName || '');
     setEditDescription(product.description || '');
+    setEditShopeeLink(product.shopeeLink || '');
+    setEditTokopediaLink(product.tokopediaLink || '');
+    setEditMarketplaceLinkError(null);
     setEditImages(existingImages);
     setEditPhotoError(null);
     const m = product.measurements;
@@ -707,6 +808,18 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
       setEditPhotoError('Minimal harus ada 1 foto barang.');
       return;
     }
+
+    const editShopeeCheck = validateMarketplaceUrl(editShopeeLink, 'shopee');
+    if (!editShopeeCheck.valid) {
+      setEditMarketplaceLinkError(editShopeeCheck.error || 'Link Shopee tidak valid.');
+      return;
+    }
+    const editTokopediaCheck = validateMarketplaceUrl(editTokopediaLink, 'tokopedia');
+    if (!editTokopediaCheck.valid) {
+      setEditMarketplaceLinkError(editTokopediaCheck.error || 'Link Tokopedia tidak valid.');
+      return;
+    }
+    setEditMarketplaceLinkError(null);
 
     const nextName = editName.trim() || editingProduct.name;
     const nextPrice = Math.max(1000, Number(editPrice) || editingProduct.price);
@@ -765,6 +878,8 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
         reservedByUserId: editListingStatus === 'reserved' ? editReservedByUserId : '',
         reservedByUserName: editListingStatus === 'reserved' ? editReservedByUserName : '',
         stock: nextStock,
+        shopeeLink: editShopeeCheck.normalized,
+        tokopediaLink: editTokopediaCheck.normalized,
         description: editDescription.trim() || editingProduct.description,
         updatedAt: new Date().toISOString(),
       });
@@ -905,7 +1020,6 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
   });
 
   const allAvailableSizeOptions = Array.from(new Set([...activeSpec.sizePresets, ...sizes]));
-  const allAvailableColorOptions = Array.from(new Set([...activeSpec.colorSuggestions, ...colors]));
   const editAvailableSizeOptions = Array.from(new Set([...editSpec.sizePresets, ...editSizes]));
 
   return (
@@ -914,14 +1028,9 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
       {activeSection === 'sell' && (
         <section className="bg-white rounded-3xl border border-neutral-200/80 shadow-xs overflow-hidden">
           <div className="px-5 sm:px-7 py-4 border-b border-neutral-100 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-base sm:text-lg font-bold tracking-tight text-neutral-900">
-                Jual Barang
-              </h2>
-              <p className="text-xs text-neutral-500">
-                Pilih kategori &amp; sub-kategori — form spesifikasi menyesuaikan otomatis.
-              </p>
-            </div>
+            <h2 className="text-base sm:text-lg font-bold tracking-tight text-neutral-900">
+              Jual Barang
+            </h2>
             {onSwitchSection && (
               <button
                 type="button"
@@ -941,7 +1050,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                   Foto Produk <span className="text-red-500">*</span>
                 </span>
                 <span className="text-[11px] text-neutral-400 tabular-nums">
-                  {uploadedImages.length}/5 foto
+                  {uploadedImages.length}/10 foto
                 </span>
               </div>
 
@@ -988,7 +1097,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                       </button>
                     </div>
                   ))}
-                  {uploadedImages.length < 5 && (
+                  {uploadedImages.length < 10 && (
                     <button
                       type="button"
                       disabled={isProcessingPhoto}
@@ -1034,17 +1143,45 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
               )}
             </div>
 
-            {/* Right: Grouped Category + Dynamic Adaptive Fields */}
+            {/* Right: Title + Grouped Category + Dynamic Adaptive Fields */}
             <div className="lg:col-span-7 space-y-4 text-xs">
+              {/* Title */}
+              <div>
+                <label className="font-semibold text-neutral-800 block mb-1.5">
+                  Judul Barang
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder={activeSpec.titlePlaceholder}
+                  className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-900/10"
+                />
+              </div>
+
               {/* Step 1: Grouped Category & Sub-Category Dropdowns */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="font-semibold text-neutral-800 block mb-1.5">
-                    Kategori Barang
-                  </label>
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <label className="font-semibold text-neutral-800 block">
+                      Kategori Barang
+                    </label>
+                    {isDetectingCategory && (
+                      <span className="inline-flex items-center gap-1 text-[11px] text-neutral-500 font-medium">
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                        <span>Mendeteksi foto...</span>
+                      </span>
+                    )}
+                  </div>
                   <select
                     value={category}
-                    onChange={(e) => handleCategoryChange(e.target.value as ProductCategory)}
+                    onChange={(e) => {
+                      hasManuallyPickedCategoryRef.current = true;
+                      detectRequestSeqRef.current += 1;
+                      setIsDetectingCategory(false);
+                      handleCategoryChange(e.target.value as ProductCategory);
+                    }}
                     className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-neutral-900 font-medium focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-900/10 cursor-pointer"
                   >
                     <optgroup label="Fashion">
@@ -1082,98 +1219,99 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                 </div>
               </div>
 
-              {/* Title */}
+              {/* Description */}
               <div>
                 <label className="font-semibold text-neutral-800 block mb-1.5">
-                  Judul Barang
+                  Deskripsi Singkat
                 </label>
-                <input
-                  type="text"
-                  required
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder={activeSpec.titlePlaceholder}
+                <textarea
+                  rows={2}
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder="Ceritakan detail barang, minus pemakaian jika pre-loved, atau kelengkapan box/garansi..."
                   className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-900/10"
                 />
               </div>
 
               {/* Dynamic Category Specifications Card */}
-              <div className="p-4 rounded-2xl bg-neutral-50/80 border border-neutral-200/80 space-y-4">
-                <div className="flex items-center justify-between gap-2 pb-2 border-b border-neutral-200/70">
-                  <span className="font-bold text-neutral-900">
-                    Spesifikasi {activeSpec.label}
-                  </span>
-                  <span className="text-[11px] text-neutral-500">
-                    {activeSpec.supportsSize
-                      ? 'Ukuran, warna & stok'
-                      : 'Warna/varian & stok'}
-                  </span>
-                </div>
-
-                {/* Dynamic Multi-Select Sizes (Hidden automatically for non-fashion categories) */}
-                {activeSpec.supportsSize && (
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <label className="font-semibold text-neutral-700">
-                        {activeSpec.sizeLabel}
-                      </label>
-                      <span className="text-[11px] text-neutral-500 tabular-nums">
-                        {sizes.length} dipilih
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap gap-1.5">
-                      {allAvailableSizeOptions.map((sz) => {
-                        const selected = sizes.includes(sz);
-                        return (
-                          <button
-                            key={sz}
-                            type="button"
-                            onClick={() => handleToggleSize(sz)}
-                            className={`min-w-[38px] px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-all cursor-pointer tabular-nums ${
-                              selected
-                                ? 'bg-neutral-900 text-white border-neutral-900 shadow-2xs'
-                                : 'bg-white text-neutral-700 border-neutral-200 hover:border-neutral-400'
-                            }`}
-                          >
-                            {sz}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <div className="flex items-center gap-2 pt-0.5">
-                      <input
-                        type="text"
-                        value={customSizeInput}
-                        onChange={(e) => setCustomSizeInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            handleAddCustomSize();
-                          }
-                        }}
-                        placeholder={
-                          category === 'Sepatu'
-                            ? 'Ukuran lain (mis. 42.5)'
-                            : 'Ukuran kustom (mis. 3XL / 29)'
-                        }
-                        className="flex-1 min-w-0 px-3 py-1.5 bg-white border border-neutral-200 rounded-lg text-[11px] text-neutral-900 focus:outline-none focus:border-neutral-900"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleAddCustomSize}
-                        disabled={!customSizeInput.trim()}
-                        className="px-3 py-1.5 rounded-lg bg-white border border-neutral-200 hover:border-neutral-900 disabled:opacity-40 text-[11px] font-semibold text-neutral-800 cursor-pointer transition-colors whitespace-nowrap shrink-0"
-                      >
-                        + Tambah
-                      </button>
-                    </div>
+              {(activeSpec.supportsSize || activeSpec.supportsGender || activeMeasurementType !== null) && (
+                <div className="p-4 rounded-2xl bg-neutral-50/80 border border-neutral-200/80 space-y-4">
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-neutral-200/70">
+                    <span className="font-bold text-neutral-900">
+                      Spesifikasi {activeSpec.label}
+                    </span>
+                    <span className="text-[11px] text-neutral-500">
+                      {activeSpec.supportsSize
+                        ? activeMeasurementType !== null
+                          ? 'Ukuran & detail cm'
+                          : 'Pilih 1 ukuran'
+                        : 'Detail produk'}
+                    </span>
                   </div>
-                )}
 
-                {/* Gender (Fashion only) & Stock */}
-                <div className={`grid grid-cols-1 ${activeSpec.supportsGender ? 'sm:grid-cols-2' : ''} gap-3`}>
+                  {/* Dynamic Single-Select Size (Hidden automatically for non-fashion categories) */}
+                  {activeSpec.supportsSize && (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="font-semibold text-neutral-700">
+                          {activeSpec.sizeLabel}
+                        </label>
+                        <span className="text-[11px] text-neutral-500 tabular-nums">
+                          Pilih 1 ukuran
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {allAvailableSizeOptions.map((sz) => {
+                          const selected = sizes.includes(sz);
+                          return (
+                            <button
+                              key={sz}
+                              type="button"
+                              onClick={() => handleToggleSize(sz)}
+                              className={`min-w-[38px] px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-all cursor-pointer tabular-nums ${
+                                selected
+                                  ? 'bg-neutral-900 text-white border-neutral-900 shadow-2xs'
+                                  : 'bg-white text-neutral-700 border-neutral-200 hover:border-neutral-400'
+                              }`}
+                            >
+                              {sz}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex items-center gap-2 pt-0.5">
+                        <input
+                          type="text"
+                          value={customSizeInput}
+                          onChange={(e) => setCustomSizeInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleAddCustomSize();
+                            }
+                          }}
+                          placeholder={
+                            category === 'Sepatu'
+                              ? 'Ukuran lain (mis. 42.5)'
+                              : 'Ukuran kustom (mis. 3XL / 29)'
+                          }
+                          className="flex-1 min-w-0 px-3 py-1.5 bg-white border border-neutral-200 rounded-lg text-[11px] text-neutral-900 focus:outline-none focus:border-neutral-900"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleAddCustomSize}
+                          disabled={!customSizeInput.trim()}
+                          className="px-3 py-1.5 rounded-lg bg-white border border-neutral-200 hover:border-neutral-900 disabled:opacity-40 text-[11px] font-semibold text-neutral-800 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                        >
+                          + Tambah
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Gender (Fashion only) */}
                   {activeSpec.supportsGender && (
                     <div>
                       <label className="font-semibold text-neutral-700 block mb-1.5">Gender</label>
@@ -1195,64 +1333,6 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                       </div>
                     </div>
                   )}
-
-                  <div>
-                    <label className="font-semibold text-neutral-700 block mb-1.5">
-                      Jumlah Stok Tersedia
-                    </label>
-                    <div className="flex items-center justify-between bg-white border border-neutral-200 rounded-xl px-2 py-1">
-                      <button
-                        type="button"
-                        onClick={() => setStock((prev) => Math.max(1, prev - 1))}
-                        disabled={stock <= 1}
-                        className="w-7 h-7 rounded-lg bg-neutral-100 hover:bg-neutral-200 disabled:opacity-40 font-bold text-neutral-800 cursor-pointer"
-                      >
-                        -
-                      </button>
-                      <input
-                        type="number"
-                        min={1}
-                        max={999}
-                        value={stock}
-                        onChange={(e) => setStock(Math.max(1, Math.min(999, Number(e.target.value) || 1)))}
-                        className="w-14 text-center font-bold text-neutral-900 tabular-nums focus:outline-none"
-                        aria-label="Jumlah stok"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setStock((prev) => Math.min(999, prev + 1))}
-                        className="w-7 h-7 rounded-lg bg-neutral-100 hover:bg-neutral-200 font-bold text-neutral-800 cursor-pointer"
-                      >
-                        +
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Fit / Cut (Fashion categories with fit) */}
-                {activeSpec.supportsFit && activeSpec.fitOptions.length > 0 && (
-                  <div className="space-y-1.5">
-                    <label className="font-semibold text-neutral-700 block">
-                      {activeSpec.fitLabel}
-                    </label>
-                    <div className="flex flex-wrap gap-1.5">
-                      {activeSpec.fitOptions.map((opt) => (
-                        <button
-                          key={opt}
-                          type="button"
-                          onClick={() => setFit(opt)}
-                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer ${
-                            fit === opt
-                              ? 'bg-neutral-900 text-white border-neutral-900'
-                              : 'bg-white text-neutral-700 border-neutral-200 hover:border-neutral-400'
-                          }`}
-                        >
-                          {opt}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
 
                 {/* Optional Detailed Measurements for Baju / Kemeja & Celana */}
                 {activeMeasurementType === 'top' && (
@@ -1395,56 +1475,8 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                   </div>
                 )}
 
-                {/* Colors / Variant Tag */}
-                <div className="space-y-1.5">
-                  <label className="font-semibold text-neutral-700 block">
-                    {activeSpec.supportsSize ? 'Warna' : 'Warna / Varian'}
-                  </label>
-                  <div className="flex flex-wrap gap-1.5">
-                    {allAvailableColorOptions.map((clr) => (
-                      <button
-                        key={clr}
-                        type="button"
-                        onClick={() => handleToggleColor(clr)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer ${
-                          colors.includes(clr)
-                            ? 'bg-neutral-900 text-white border-neutral-900'
-                            : 'bg-white text-neutral-700 border-neutral-200 hover:border-neutral-400'
-                        }`}
-                      >
-                        {clr}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="flex items-center gap-2 pt-0.5">
-                    <input
-                      type="text"
-                      value={customColorInput}
-                      onChange={(e) => setCustomColorInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          handleAddCustomColor();
-                        }
-                      }}
-                      placeholder={
-                        activeSpec.supportsSize
-                          ? 'Tambah warna lain (mis. Sage Green)'
-                          : 'Tambah varian/warna (mis. 256GB Hitam)'
-                      }
-                      className="flex-1 min-w-0 px-3 py-1.5 bg-white border border-neutral-200 rounded-lg text-[11px] text-neutral-900 focus:outline-none focus:border-neutral-900"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleAddCustomColor}
-                      disabled={!customColorInput.trim()}
-                      className="px-3 py-1.5 rounded-lg bg-white border border-neutral-200 hover:border-neutral-900 disabled:opacity-40 text-[11px] font-semibold text-neutral-800 cursor-pointer transition-colors whitespace-nowrap shrink-0"
-                    >
-                      + Tambah
-                    </button>
-                  </div>
                 </div>
-              </div>
+              )}
 
               {/* Condition & Price */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1455,12 +1487,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                       <button
                         key={item}
                         type="button"
-                        onClick={() => {
-                          setCondition(item);
-                          if (item === 'Pre-loved' && stock > 1) {
-                            setStock(1);
-                          }
-                        }}
+                        onClick={() => setCondition(item)}
                         className={`py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                           condition === item
                             ? 'bg-white text-neutral-900 shadow-2xs'
@@ -1487,6 +1514,67 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                 </div>
               </div>
 
+              {/* Colors */}
+              <div className="space-y-1.5">
+                <label className="font-semibold text-neutral-800 block">Warna (Opsional)</label>
+                <div className="flex flex-wrap gap-1.5">
+                  {activeSpec.colorSuggestions.slice(0, 6).map((c) => {
+                    const activeColor = colors.includes(c);
+                    return (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() =>
+                          setColors((prev) =>
+                            prev.includes(c) ? prev.filter((item) => item !== c) : [...prev, c].slice(0, 5)
+                          )
+                        }
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-all cursor-pointer ${
+                          activeColor
+                            ? 'bg-neutral-900 text-white border-neutral-900'
+                            : 'bg-neutral-50 text-neutral-700 border-neutral-200 hover:border-neutral-400'
+                        }`}
+                      >
+                        {c}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center gap-1.5 pt-0.5">
+                  <input
+                    type="text"
+                    value={customColorInput}
+                    onChange={(e) => setCustomColorInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const trimmed = customColorInput.trim();
+                        if (trimmed && !colors.includes(trimmed)) {
+                          setColors((prev) => [...prev, trimmed].slice(0, 5));
+                        }
+                        setCustomColorInput('');
+                      }
+                    }}
+                    placeholder="Warna lain (mis. Sage Green)"
+                    className="flex-1 min-w-0 px-3 py-1.5 bg-neutral-50 border border-neutral-200 rounded-lg text-[11px] text-neutral-900 focus:bg-white focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={!customColorInput.trim()}
+                    onClick={() => {
+                      const trimmed = customColorInput.trim();
+                      if (trimmed && !colors.includes(trimmed)) {
+                        setColors((prev) => [...prev, trimmed].slice(0, 5));
+                      }
+                      setCustomColorInput('');
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-neutral-100 hover:bg-neutral-200 disabled:opacity-40 text-[11px] font-semibold text-neutral-800 cursor-pointer shrink-0"
+                  >
+                    + Warna
+                  </button>
+                </div>
+              </div>
+
               {/* Redesigned Smart Price Hint Card (Red theme matching Jual CTA) */}
               <div className="p-4 bg-gradient-to-br from-red-50/75 via-white to-red-50/35 border border-red-200/80 rounded-2xl space-y-3.5 shadow-2xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1499,8 +1587,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                         Patokan Harga Pasar
                       </p>
                       <p className="text-[11px] text-neutral-500 truncate">
-                        {subCategory || activeSpec.label} · {condition}
-                        {priceBenchmark.comparableCount > 0 && ` · ${priceBenchmark.comparableCount} pembanding`}
+                        {subCategory || activeSpec.label}
                       </p>
                     </div>
                   </div>
@@ -1642,18 +1729,59 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                 </div>
               </div>
 
-              {/* Description */}
-              <div>
-                <label className="font-semibold text-neutral-800 block mb-1.5">
-                  Deskripsi Singkat
-                </label>
-                <textarea
-                  rows={2}
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Ceritakan detail barang, minus pemakaian jika pre-loved, atau kelengkapan box/garansi..."
-                  className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-900/10"
-                />
+              {/* Optional Marketplace Links (Shopee & Tokopedia) */}
+              <div className="p-3.5 rounded-2xl bg-neutral-50/90 border border-neutral-200/80 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span className="font-semibold text-neutral-800 inline-flex items-center gap-1.5">
+                    <ExternalLink className="w-3.5 h-3.5 text-neutral-500" />
+                    <span>Link Marketplace (Opsional)</span>
+                  </span>
+                  <span className="text-[11px] text-neutral-400">
+                    Pembeli bisa klik langsung
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[11px] font-semibold text-neutral-700 flex items-center gap-1.5 mb-1">
+                      <span className="w-2 h-2 rounded-full bg-[#EE4D2D] shrink-0" />
+                      <span>Shopee Link</span>
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="url"
+                      value={shopeeLink}
+                      onChange={(e) => {
+                        setShopeeLink(e.target.value);
+                        if (marketplaceLinkError) setMarketplaceLinkError(null);
+                      }}
+                      placeholder="https://shopee.co.id/..."
+                      className="w-full px-3 py-2 bg-white border border-neutral-200 rounded-xl text-xs text-neutral-900 placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-neutral-900/10"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-semibold text-neutral-700 flex items-center gap-1.5 mb-1">
+                      <span className="w-2 h-2 rounded-full bg-[#03AC0E] shrink-0" />
+                      <span>Tokopedia Link</span>
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="url"
+                      value={tokopediaLink}
+                      onChange={(e) => {
+                        setTokopediaLink(e.target.value);
+                        if (marketplaceLinkError) setMarketplaceLinkError(null);
+                      }}
+                      placeholder="https://www.tokopedia.com/..."
+                      className="w-full px-3 py-2 bg-white border border-neutral-200 rounded-xl text-xs text-neutral-900 placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-neutral-900/10"
+                    />
+                  </div>
+                </div>
+
+                {marketplaceLinkError && (
+                  <p className="text-[11px] font-medium text-red-600">{marketplaceLinkError}</p>
+                )}
               </div>
 
               {/* Submit Bar */}
@@ -1822,10 +1950,23 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                             <span className="truncate">{p.brandCity}</span>
                           </p>
                         )}
-                        {status === 'reserved' && p.reservedByUserName && (
-                          <p className="text-[11px] font-semibold text-amber-700 truncate">
-                            Reserved: {p.reservedByUserName}
-                          </p>
+                        {status === 'reserved' && (
+                          <div className="flex items-center justify-between gap-2 pt-0.5">
+                            <p className="text-[11px] font-semibold text-amber-700 truncate">
+                              {p.reservedByUserName
+                                ? `Reserved: ${p.reservedByUserName}`
+                                : 'Status: Reserved'}
+                            </p>
+                            {onUpdateProduct && (
+                              <button
+                                type="button"
+                                onClick={() => handleChangeListingStatus(p, 'available')}
+                                className="px-2 py-0.5 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-semibold cursor-pointer shrink-0"
+                              >
+                                Lepas Reservasi
+                              </button>
+                            )}
+                          </div>
                         )}
                       </div>
                     </div>
@@ -1948,7 +2089,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <label className="font-semibold text-neutral-700">
-                    Foto Produk ({editImages.length}/5)
+                    Foto Produk ({editImages.length}/10)
                   </label>
                   <span className="text-[11px] text-neutral-400">
                     Klik bintang untuk jadikan utama
@@ -1998,7 +2139,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                     </div>
                   ))}
 
-                  {editImages.length < 5 && (
+                  {editImages.length < 10 && (
                     <button
                       type="button"
                       disabled={isProcessingEditPhoto}
@@ -2070,10 +2211,13 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                 </div>
               </div>
 
-              {/* Dynamic Sizes (Hidden automatically for non-fashion categories) */}
+              {/* Dynamic Single-Select Size (Hidden automatically for non-fashion categories) */}
               {editSpec.supportsSize && (
                 <div className="space-y-1.5">
-                  <label className="font-semibold text-neutral-700 block">{editSpec.sizeLabel}</label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="font-semibold text-neutral-700 block">{editSpec.sizeLabel}</label>
+                    <span className="text-[11px] text-neutral-400">Pilih 1 ukuran</span>
+                  </div>
                   <div className="flex flex-wrap gap-1.5">
                     {editAvailableSizeOptions.map((sz) => {
                       const selected = editSizes.includes(sz);
@@ -2081,14 +2225,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                         <button
                           key={sz}
                           type="button"
-                          onClick={() => {
-                            setEditSizes((prev) => {
-                              if (prev.includes(sz)) {
-                                return prev.length === 1 ? prev : prev.filter((item) => item !== sz);
-                              }
-                              return [...prev, sz];
-                            });
-                          }}
+                          onClick={() => setEditSizes([sz])}
                           className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer tabular-nums ${
                             selected
                               ? 'bg-neutral-900 text-white border-neutral-900'
@@ -2113,7 +2250,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                       onClick={() => {
                         const clean = editCustomSizeInput.trim();
                         if (!clean) return;
-                        if (!editSizes.includes(clean)) setEditSizes((p) => [...p, clean]);
+                        setEditSizes([clean]);
                         setEditCustomSizeInput('');
                       }}
                       className="px-3 py-1.5 border border-neutral-200 rounded-lg text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
@@ -2364,6 +2501,52 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                   onChange={(e) => setEditDescription(e.target.value)}
                   className="w-full px-3.5 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-neutral-900 focus:bg-white focus:outline-none"
                 />
+              </div>
+
+              <div className="p-3 rounded-2xl bg-neutral-50 border border-neutral-200/80 space-y-2">
+                <label className="font-semibold text-neutral-700 flex items-center gap-1.5">
+                  <ExternalLink className="w-3.5 h-3.5 text-neutral-500" />
+                  <span>Link Marketplace (Opsional)</span>
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="text-[11px] font-semibold text-neutral-600 flex items-center gap-1.5 mb-1">
+                      <span className="w-2 h-2 rounded-full bg-[#EE4D2D] shrink-0" />
+                      <span>Shopee Link</span>
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="url"
+                      value={editShopeeLink}
+                      onChange={(e) => {
+                        setEditShopeeLink(e.target.value);
+                        if (editMarketplaceLinkError) setEditMarketplaceLinkError(null);
+                      }}
+                      placeholder="https://shopee.co.id/..."
+                      className="w-full px-3 py-1.5 bg-white border border-neutral-200 rounded-xl text-xs text-neutral-900 placeholder:text-neutral-400 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold text-neutral-600 flex items-center gap-1.5 mb-1">
+                      <span className="w-2 h-2 rounded-full bg-[#03AC0E] shrink-0" />
+                      <span>Tokopedia Link</span>
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="url"
+                      value={editTokopediaLink}
+                      onChange={(e) => {
+                        setEditTokopediaLink(e.target.value);
+                        if (editMarketplaceLinkError) setEditMarketplaceLinkError(null);
+                      }}
+                      placeholder="https://www.tokopedia.com/..."
+                      className="w-full px-3 py-1.5 bg-white border border-neutral-200 rounded-xl text-xs text-neutral-900 placeholder:text-neutral-400 focus:outline-none"
+                    />
+                  </div>
+                </div>
+                {editMarketplaceLinkError && (
+                  <p className="text-[11px] font-medium text-red-600">{editMarketplaceLinkError}</p>
+                )}
               </div>
 
               <div className="flex justify-end gap-2 pt-2 border-t border-neutral-100">

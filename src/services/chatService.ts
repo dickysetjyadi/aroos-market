@@ -7,7 +7,9 @@ import {
   query,
   orderBy,
   where,
+  or,
   getDocs,
+  type QueryFieldFilterConstraint,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
@@ -439,8 +441,34 @@ export function subscribeToLiveConversations(
   };
 
   try {
+    const filters: QueryFieldFilterConstraint[] = [];
+    if (profile.id) {
+      filters.push(where('buyerId', '==', profile.id));
+      filters.push(where('sellerId', '==', profile.id));
+    }
+    const brandNames = Array.from(
+      new Set(
+        [profile.brandName, profile.sellerProfile?.brandName, profile.name]
+          .map((v) => (v || '').trim())
+          .filter(Boolean)
+      )
+    ).slice(0, 4);
+    brandNames.forEach((b) => {
+      filters.push(where('storeName', '==', b));
+    });
+
+    if (filters.length === 0) {
+      mergeAndEmit([]);
+      return () => {};
+    }
+
+    const convQuery =
+      filters.length === 1
+        ? query(collection(db, 'chat_conversations'), filters[0])
+        : query(collection(db, 'chat_conversations'), or(...filters));
+
     return onSnapshot(
-      collection(db, 'chat_conversations'),
+      convQuery,
       (snapshot) => {
         const firestoreList: ChatConversation[] = [];
         snapshot.forEach((docSnap) => {

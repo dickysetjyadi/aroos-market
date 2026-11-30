@@ -4,12 +4,13 @@ import {
   X, Star, Check,
   ThumbsUp, Plus, ChevronDown, ChevronLeft, ChevronRight,
   MessageSquare, Camera, Maximize2, Sparkles, MapPin, Search,
-  Share2, UserPlus, UserCheck, Heart, Flag
+  Share2, UserPlus, UserCheck, Heart, Flag, ExternalLink, Tag
 } from 'lucide-react';
 import { Product, Review, ChatProductContext } from '../types';
 import { ReportTarget } from './ReportModal';
 import { getCategorySpec } from '../data/categorySpecs';
 import { buildProductShareUrl, copyTextToClipboard } from '../utils/marketplaceSocial';
+import { sanitizeExternalUrl } from '../utils/safeExternalUrl';
 import { useConfirm } from './ConfirmDialogContext';
 import { compressImageForUpload } from '../utils/imageCompression';
 import { PRODUCT_ASSETS } from '../assets/productAssets';
@@ -18,6 +19,8 @@ import {
   AROOS_MODAL_TRANSITION,
   AROOS_MODAL_VARIANTS,
 } from '../utils/motionPresets';
+import { useBodyScrollLock } from '../utils/useBodyScrollLock';
+import { ProductPhotoZoomModal } from './ProductPhotoZoomModal';
 
 interface ProductDetailModalProps {
   product: Product | null;
@@ -25,7 +28,7 @@ interface ProductDetailModalProps {
   reviews: Review[];
   onAddReview: (review: Omit<Review, 'id' | 'date' | 'helpfulCount'>) => Promise<void> | void;
   onOpenStore?: (brandName: string, sellerId?: string) => void;
-  onOpenChat?: (brandName: string, productContext?: ChatProductContext) => void;
+  onOpenChat?: (brandName: string, productContext?: ChatProductContext, options?: { openOffer?: boolean }) => void;
   isRegistered?: boolean;
   isOwnProduct?: boolean;
   canWriteReview?: boolean;
@@ -64,13 +67,12 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   onRequireAuthForReview,
   onFindSimilar,
   isSellerFollowed = false,
-  sellerFollowerCount = 0,
   onToggleFollowSeller,
   onShareProduct,
-  onOpenFollowers,
   onReport,
 }) => {
   const confirm = useConfirm();
+  useBodyScrollLock(Boolean(product));
 
   const rawGalleryImages = product
     ? product.images && product.images.length > 0
@@ -80,6 +82,8 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   const galleryImages = Array.from(new Set(rawGalleryImages.filter(Boolean)));
   const categorySpec = getCategorySpec(product?.category || 'Atasan');
   const hasSizes = Boolean(product && categorySpec.supportsSize && product.sizes && product.sizes.length > 0);
+  const safeShopeeUrl = sanitizeExternalUrl(product?.shopeeLink);
+  const safeTokopediaUrl = sanitizeExternalUrl(product?.tokopediaLink);
 
   const [activeImageIndex, setActiveImageIndex] = useState<number>(0);
   const [selectedSize, setSelectedSize] = useState<string>(hasSizes && product ? product.sizes[0] : 'Standar');
@@ -111,13 +115,20 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
     userStats?: string;
   } | null>(null);
 
+  const [isPhotoZoomOpen, setIsPhotoZoomOpen] = useState<boolean>(false);
   const [copiedShareLink, setCopiedShareLink] = useState(false);
   const reviewFileInputRef = useRef<HTMLInputElement>(null);
   const touchStartXRef = useRef<number | null>(null);
   const touchStartYRef = useRef<number | null>(null);
+  const touchSwipedRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    setSellerAvatarError(false);
+  }, [product?.sellerAvatar]);
 
   useEffect(() => {
     setActiveImageIndex(0);
+    setIsPhotoZoomOpen(false);
     setFailedImageIndices({});
     setSellerAvatarError(false);
     setShowReviewForm(false);
@@ -137,7 +148,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   }, [canWriteReview, isOwnProduct]);
 
   useEffect(() => {
-    if (!product || activeLightbox || galleryImages.length <= 1) return;
+    if (!product || activeLightbox || isPhotoZoomOpen || galleryImages.length <= 1) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
@@ -151,7 +162,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [product?.id, activeLightbox, galleryImages.length]);
+  }, [product?.id, activeLightbox, isPhotoZoomOpen, galleryImages.length]);
 
   if (!product) return null;
 
@@ -177,7 +188,6 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
       setCopiedShareLink(true);
       window.setTimeout(() => setCopiedShareLink(false), 2200);
     }
-    onShareProduct?.(product, shareUrl);
   };
 
   const productReviews = reviews.filter(r => r.productId === product.id);
@@ -366,41 +376,14 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                       {product.sellerBrandName || product.brand}
                     </p>
                   )}
-                  <p className="text-[11px] text-neutral-500 truncate tabular-nums flex items-center gap-1.5 mt-0.5">
-                    <span className="truncate">{product.brandCity || 'Indonesia'}</span>
-                    <span aria-hidden="true">·</span>
-                    {onOpenFollowers ? (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onOpenFollowers(product.sellerBrandName || product.brand, product.sellerId);
-                        }}
-                        className="font-semibold text-neutral-700 hover:text-neutral-900 hover:underline underline-offset-2 cursor-pointer transition-colors shrink-0"
-                      >
-                        {sellerFollowerCount} Pengikut
-                      </button>
-                    ) : (
-                      <span className="shrink-0">{sellerFollowerCount} Pengikut</span>
-                    )}
+                  <p className="text-[11px] text-neutral-500 truncate mt-0.5">
+                    {product.brandCity || 'Indonesia'}
                   </p>
                 </div>
               </div>
 
-              {/* Mobile Share & Close (plus Toko on own product) */}
+              {/* Mobile Share & Close */}
               <div className="flex md:hidden items-center gap-1.5 shrink-0">
-                {isOwnProduct && onOpenStore && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onOpenStore(product.sellerBrandName || product.brand, product.sellerId);
-                    }}
-                    className="h-8 px-2.5 bg-white hover:bg-neutral-100 text-neutral-900 border border-neutral-200 rounded-full text-[11px] font-semibold transition-all active:scale-95 cursor-pointer whitespace-nowrap"
-                  >
-                    Toko
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={handleCopyProductLink}
@@ -453,74 +436,33 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
               </div>
             </div>
 
-            {/* Row 2 (Mobile) / Right Cluster (Desktop): Ikuti, Chat, Toko + Desktop Bagikan & Close */}
+            {/* Row 2 (Mobile) / Right Cluster (Desktop): Ikuti + Desktop Bagikan & Close */}
             <div className="flex items-center gap-1.5 shrink-0">
-              {((onToggleFollowSeller && !isOwnProduct) ||
-                (onOpenChat && !isOwnProduct) ||
-                onOpenStore) && (
-                <div
-                  className={`flex items-center gap-1.5 flex-1 md:flex-none ${
-                    isOwnProduct ? 'hidden md:flex' : ''
-                  }`}
-                >
-                  {onToggleFollowSeller && !isOwnProduct && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onToggleFollowSeller(product.sellerBrandName || product.brand, product.sellerId)
-                      }
-                      className={`flex-1 md:flex-none justify-center h-8 px-3 rounded-xl text-[11px] font-semibold transition-all active:scale-95 cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0 border ${
-                        isSellerFollowed
-                          ? 'bg-white text-neutral-800 border-neutral-300 hover:bg-neutral-100'
-                          : 'bg-red-600 hover:bg-red-700 text-white border-red-600 shadow-2xs'
-                      }`}
-                    >
-                      {isSellerFollowed ? (
-                        <>
-                          <UserCheck className="w-3 h-3 text-emerald-600 shrink-0" />
-                          <span>Mengikuti</span>
-                        </>
-                      ) : (
-                        <>
-                          <UserPlus className="w-3 h-3 shrink-0" />
-                          <span>Ikuti</span>
-                        </>
-                      )}
-                    </button>
-                  )}
-                  {onOpenChat && !isOwnProduct && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        onOpenChat(product.sellerBrandName || product.brand, {
-                          id: product.id,
-                          name: product.name,
-                          price: product.price,
-                          image: product.image,
-                          brand: product.sellerBrandName || product.brand,
-                          sellerId: product.sellerId,
-                          status: isSoldOut ? 'Sold Out' : 'Tersedia',
-                        });
-                      }}
-                      className="flex-1 md:flex-none justify-center h-8 px-3 bg-neutral-900 hover:bg-black text-white rounded-xl text-[11px] font-semibold shadow-2xs transition-all active:scale-95 cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-                    >
-                      <MessageSquare className="w-3 h-3 shrink-0" />
-                      <span>Chat</span>
-                    </button>
-                  )}
-                  {onOpenStore && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        onOpenStore(product.sellerBrandName || product.brand, product.sellerId);
-                      }}
-                      className="flex-1 md:flex-none justify-center h-8 px-3 bg-white hover:bg-neutral-100 text-neutral-900 border border-neutral-200 rounded-xl text-[11px] font-semibold shadow-2xs transition-all active:scale-95 cursor-pointer inline-flex items-center whitespace-nowrap shrink-0"
-                    >
-                      <span>Toko</span>
-                    </button>
-                  )}
+              {onToggleFollowSeller && !isOwnProduct && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onToggleFollowSeller(product.sellerBrandName || product.brand, product.sellerId)
+                    }
+                    className={`justify-center h-8 px-3.5 rounded-full text-[11px] font-semibold transition-all active:scale-95 cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0 border ${
+                      isSellerFollowed
+                        ? 'bg-white text-neutral-800 border-neutral-300 hover:bg-neutral-100'
+                        : 'bg-red-600 hover:bg-red-700 text-white border-red-600 shadow-2xs'
+                    }`}
+                  >
+                    {isSellerFollowed ? (
+                      <>
+                        <UserCheck className="w-3 h-3 text-emerald-600 shrink-0" />
+                        <span>Mengikuti</span>
+                      </>
+                    ) : (
+                      <>
+                        <UserPlus className="w-3 h-3 shrink-0" />
+                        <span>Ikuti</span>
+                      </>
+                    )}
+                  </button>
                 </div>
               )}
 
@@ -590,6 +532,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
               <div
                 className="relative aspect-[4/3] sm:aspect-[4/5] w-full rounded-2xl sm:rounded-3xl overflow-hidden bg-[#f0f0f0] border border-neutral-200/90 shadow-sm group"
                 onTouchStart={(e) => {
+                  touchSwipedRef.current = false;
                   if (galleryImages.length <= 1) return;
                   touchStartXRef.current = e.touches[0].clientX;
                   touchStartYRef.current = e.touches[0].clientY;
@@ -605,6 +548,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   touchStartXRef.current = null;
                   touchStartYRef.current = null;
                   if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) {
+                    touchSwipedRef.current = true;
                     if (dx < 0) goToNextImage();
                     else goToPrevImage();
                   }
@@ -618,17 +562,30 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   {galleryImages.map((imgUrl, idx) => (
                     <div key={`${imgUrl}-${idx}`} className="w-full h-full shrink-0 relative">
                       {!failedImageIndices[idx] ? (
-                        <img
-                          src={imgUrl}
-                          alt={`${product.name} - foto ${idx + 1}`}
-                          onError={() => setFailedImageIndices((prev) => ({ ...prev, [idx]: true }))}
-                          draggable={false}
-                          decoding="async"
-                          className={`w-full h-full object-cover object-center select-none group-hover:scale-[1.015] transition-transform duration-700 ease-out ${
-                            isSoldOut ? 'opacity-60 grayscale-[35%]' : ''
-                          }`}
-                          referrerPolicy="no-referrer"
-                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (touchSwipedRef.current) {
+                              touchSwipedRef.current = false;
+                              return;
+                            }
+                            setIsPhotoZoomOpen(true);
+                          }}
+                          aria-label={`Perbesar foto ${idx + 1}`}
+                          className="w-full h-full block cursor-zoom-in focus:outline-none"
+                        >
+                          <img
+                            src={imgUrl}
+                            alt={`${product.name} - foto ${idx + 1}`}
+                            onError={() => setFailedImageIndices((prev) => ({ ...prev, [idx]: true }))}
+                            draggable={false}
+                            decoding="async"
+                            className={`w-full h-full object-cover object-center select-none group-hover:scale-[1.015] transition-transform duration-700 ease-out ${
+                              isSoldOut ? 'opacity-60 grayscale-[35%]' : ''
+                            }`}
+                            referrerPolicy="no-referrer"
+                          />
+                        </button>
                       ) : (
                         <div className="w-full h-full flex flex-col items-center justify-center p-6 bg-gradient-to-b from-[#f5f5f5] to-[#ebebeb] text-neutral-400 font-mono text-center">
                           <span className="text-2xl font-bold tracking-widest uppercase text-neutral-500 mb-1">
@@ -642,6 +599,21 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                     </div>
                   ))}
                 </motion.div>
+
+                {!failedImageIndices[activeImageIndex] && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setIsPhotoZoomOpen(true);
+                    }}
+                    aria-label="Zoom foto produk"
+                    title="Perbesar foto"
+                    className="absolute bottom-3 right-3 z-10 w-8 h-8 rounded-full bg-black/50 hover:bg-black/75 text-white backdrop-blur-md flex items-center justify-center transition-all active:scale-90 cursor-pointer"
+                  >
+                    <Maximize2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
 
                 {isSoldOut && (
                   <div className="absolute top-3 left-3 z-10 px-3 py-1 bg-neutral-900/90 text-white rounded-full font-mono text-[11px] font-semibold uppercase tracking-wider">
@@ -798,12 +770,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                     </span>
                   </div>
                 )}
-                <div className="flex items-start justify-between gap-3">
-                  <span className="text-neutral-500 shrink-0">Stok Tersedia</span>
-                  <span className="font-semibold text-neutral-900 text-right tabular-nums">
-                    {product.stock} pcs
-                  </span>
-                </div>
+
                 {(product.allowMeetup || product.brandCity) && (
                   <div className="flex items-start justify-between gap-3 pt-1.5 border-t border-neutral-200/70">
                     <span className="text-neutral-500 shrink-0 flex items-center gap-1">
@@ -818,6 +785,44 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   </div>
                 )}
               </div>
+
+              {(safeShopeeUrl || safeTokopediaUrl) && (
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-semibold text-neutral-500 block">
+                    Tersedia juga di Marketplace
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {safeShopeeUrl && (
+                      <a
+                        href={safeShopeeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex-1 min-w-[140px] inline-flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-orange-200 bg-orange-50/75 hover:bg-orange-100/80 text-[#EE4D2D] text-xs font-semibold transition-all active:scale-[0.98] cursor-pointer"
+                      >
+                        <span className="inline-flex items-center gap-2 truncate">
+                          <span className="w-2 h-2 rounded-full bg-[#EE4D2D] shrink-0" />
+                          <span className="truncate">Lihat di Shopee</span>
+                        </span>
+                        <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                      </a>
+                    )}
+                    {safeTokopediaUrl && (
+                      <a
+                        href={safeTokopediaUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex-1 min-w-[140px] inline-flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-emerald-200 bg-emerald-50/75 hover:bg-emerald-100/80 text-[#03AC0E] text-xs font-semibold transition-all active:scale-[0.98] cursor-pointer"
+                      >
+                        <span className="inline-flex items-center gap-2 truncate">
+                          <span className="w-2 h-2 rounded-full bg-[#03AC0E] shrink-0" />
+                          <span className="truncate">Lihat di Tokopedia</span>
+                        </span>
+                        <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                      </a>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Collapsible Product Description Section */}
               {product.description && (
@@ -860,27 +865,29 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
               )}
 
               {/* Color Selector */}
-              <div className="space-y-2 pt-1">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-neutral-500">Pilihan Warna:</span>
-                  <span className="font-semibold text-neutral-900">{selectedColor}</span>
+              {product.colors && product.colors.length > 0 && (
+                <div className="space-y-2 pt-1">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-neutral-500">Pilihan Warna:</span>
+                    <span className="font-semibold text-neutral-900">{selectedColor}</span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {product.colors.map(color => (
+                      <button
+                        key={color}
+                        onClick={() => setSelectedColor(color)}
+                        className={`px-3.5 py-1.5 text-xs font-medium rounded-full transition-all duration-150 active:scale-95 ${
+                          selectedColor === color
+                            ? 'bg-neutral-900 text-white shadow-xs'
+                            : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200/80'
+                        }`}
+                      >
+                        {color}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <div className="flex flex-wrap gap-2">
-                  {product.colors.map(color => (
-                    <button
-                      key={color}
-                      onClick={() => setSelectedColor(color)}
-                      className={`px-3.5 py-1.5 text-xs font-medium rounded-full transition-all duration-150 active:scale-95 ${
-                        selectedColor === color
-                          ? 'bg-neutral-900 text-white shadow-xs'
-                          : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200/80'
-                      }`}
-                    >
-                      {color}
-                    </button>
-                  ))}
-                </div>
-              </div>
+              )}
 
               {/* Size Selector & Find Similar (Adaptive: hidden for non-fashion items) */}
               {hasSizes ? (
@@ -1457,7 +1464,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
 
         </div>
 
-        {/* Sticky Modal Bottom Action Bar (Hidden cleanly for own product; direct Chat Penjual for buyers) */}
+        {/* Sticky Modal Bottom Action Bar (Hidden cleanly for own product; Tawar + Chat Penjual for buyers) */}
         {!isOwnProduct && (
           <div className="bg-white/95 backdrop-blur-md border-t border-neutral-200/80 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-4 z-20 shrink-0 shadow-lg flex items-center gap-2">
             {isSoldOut && onFindSimilar ? (
@@ -1470,31 +1477,58 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 <span className="truncate">Stok Habis · Cari yang Serupa</span>
               </button>
             ) : (
-              <button
-                type="button"
-                disabled={isSoldOut || !onOpenChat}
-                onClick={() => {
-                  if (!onOpenChat || isSoldOut) return;
-                  onClose();
-                  onOpenChat(product.sellerBrandName || product.brand, {
-                    id: product.id,
-                    name: product.name,
-                    price: product.price,
-                    image: product.image,
-                    brand: product.sellerBrandName || product.brand,
-                    sellerId: product.sellerId,
-                    status: isSoldOut ? 'Sold Out' : 'Tersedia',
-                  });
-                }}
-                className="flex-1 h-11 sm:h-12 px-4 bg-neutral-900 hover:bg-black disabled:bg-neutral-300 disabled:text-neutral-500 text-white font-semibold text-xs sm:text-sm rounded-2xl shadow-sm transition-all duration-200 active:scale-[0.98] flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed whitespace-nowrap min-w-0"
-              >
-                <MessageSquare className="w-4 h-4 shrink-0" />
-                <span className="truncate tabular-nums">
-                  {isSoldOut
-                    ? 'Item Sudah Terjual'
-                    : `Chat Penjual · Rp ${product.price.toLocaleString('id-ID')}`}
-                </span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={isSoldOut || !onOpenChat}
+                  onClick={() => {
+                    if (!onOpenChat || isSoldOut) return;
+                    onClose();
+                    onOpenChat(
+                      product.sellerBrandName || product.brand,
+                      {
+                        id: product.id,
+                        name: product.name,
+                        price: product.price,
+                        image: product.image,
+                        brand: product.sellerBrandName || product.brand,
+                        sellerId: product.sellerId,
+                        status: isSoldOut ? 'Sold Out' : 'Tersedia',
+                      },
+                      { openOffer: true }
+                    );
+                  }}
+                  className="h-11 sm:h-12 px-3.5 sm:px-5 bg-white hover:bg-neutral-50 disabled:bg-neutral-100 disabled:text-neutral-400 text-neutral-900 border border-neutral-300 font-semibold text-xs sm:text-sm rounded-2xl transition-all duration-200 active:scale-[0.98] flex items-center justify-center gap-1.5 cursor-pointer disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+                >
+                  <Tag className="w-4 h-4 shrink-0" />
+                  <span>Tawar</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isSoldOut || !onOpenChat}
+                  onClick={() => {
+                    if (!onOpenChat || isSoldOut) return;
+                    onClose();
+                    onOpenChat(product.sellerBrandName || product.brand, {
+                      id: product.id,
+                      name: product.name,
+                      price: product.price,
+                      image: product.image,
+                      brand: product.sellerBrandName || product.brand,
+                      sellerId: product.sellerId,
+                      status: isSoldOut ? 'Sold Out' : 'Tersedia',
+                    });
+                  }}
+                  className="flex-1 h-11 sm:h-12 px-3 sm:px-4 bg-neutral-900 hover:bg-black disabled:bg-neutral-300 disabled:text-neutral-500 text-white font-semibold text-xs sm:text-sm rounded-2xl shadow-sm transition-all duration-200 active:scale-[0.98] flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed whitespace-nowrap min-w-0"
+                >
+                  <MessageSquare className="w-4 h-4 shrink-0" />
+                  <span className="truncate tabular-nums">
+                    {isSoldOut
+                      ? 'Item Sudah Terjual'
+                      : `Chat · Rp ${product.price.toLocaleString('id-ID')}`}
+                  </span>
+                </button>
+              </>
             )}
           </div>
         )}
@@ -1562,6 +1596,14 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
           )}
         </AnimatePresence>
 
+        <ProductPhotoZoomModal
+          isOpen={isPhotoZoomOpen}
+          images={galleryImages}
+          activeIndex={activeImageIndex}
+          productName={product.name}
+          onChangeIndex={setActiveImageIndex}
+          onClose={() => setIsPhotoZoomOpen(false)}
+        />
 
       </motion.div>
     </motion.div>

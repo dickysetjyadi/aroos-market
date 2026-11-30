@@ -1,25 +1,26 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   User, Store, Package, Star, MapPin, Camera,
-  Check, Save, Loader2, ArrowLeft, Search,
+  Check, Save, Loader2, Search, Eye, EyeOff,
   Users, UserPlus, UserCheck, MessageSquare,
-  Share2, Layers, Plus, Maximize2, X, Flag
+  Layers, X, Flag, ShieldAlert
 } from 'lucide-react';
-import { UserAccount, UserProfile, Product, Review } from '../types';
+import { BuyerReview, UserAccount, UserProfile, Product, Review } from '../types';
 import { ReportTarget } from './ReportModal';
 import { setCurrentUserAccount, getCurrentUserAccount } from '../utils/userDb';
 import { saveUserToFirestore } from '../services/phoneAuthService';
+import { subscribeToBuyerReviewsForBuyer } from '../services/buyerReviewService';
 import { isStoreOwnedByUser } from '../utils/ownership';
-import {
-  SellerDirectoryEntry,
-  buildStoreShareUrl,
-  copyTextToClipboard,
-} from '../utils/marketplaceSocial';
+import { SellerDirectoryEntry } from '../utils/marketplaceSocial';
 import { useConfirm } from './ConfirmDialogContext';
 import { compressImageForUpload } from '../utils/imageCompression';
 import { hashPassword } from '../utils/passwordHash';
 import { ProductCard } from './ProductCard';
 import { StoreTestimonialsModal } from './StoreTestimonialsModal';
+import {
+  getOutcomeBadgeClasses,
+  getOutcomeIcon,
+} from './BuyerTestimonialsModal';
 
 interface StoreTarget {
   brandName: string;
@@ -50,6 +51,15 @@ interface ProfilePageProps {
   onRequireAuthForReview?: () => void;
   onReportStore?: (target: ReportTarget) => void;
   purchasedProductIds?: string[];
+  onToggleHelpful?: (reviewId: string) => void;
+  helpfulVotedIds?: string[];
+}
+
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'AR';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
 }
 
 export const ProfilePage: React.FC<ProfilePageProps> = ({
@@ -76,6 +86,8 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   onRequireAuthForReview,
   onReportStore,
   purchasedProductIds = [],
+  onToggleHelpful,
+  helpfulVotedIds = [],
 }) => {
   const confirm = useConfirm();
 
@@ -83,33 +95,19 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     !storeTarget ||
     isStoreOwnedByUser(storeTarget.brandName, storeTarget.sellerId, userProfile);
 
-  const [activeTab, setActiveTab] = useState<'listings' | 'testimonials' | 'edit'>('listings');
+  const [activeTab, setActiveTab] = useState<'listings' | 'buyer_reviews' | 'edit'>('listings');
   const [listingSearch, setListingSearch] = useState('');
-  const [copiedStoreLink, setCopiedStoreLink] = useState(false);
   const [isTestimonialsModalOpen, setIsTestimonialsModalOpen] = useState(false);
-
-  // Testimonial filters & inline review creation (aligned with ProductDetailModal & reference UI)
-  const [reviewFilter, setReviewFilter] = useState<'all' | 'with_photo' | '5_star' | '4_star'>('all');
-  const [showReviewForm, setShowReviewForm] = useState(false);
-  const [reviewProductId, setReviewProductId] = useState('');
-  const [reviewRating, setReviewRating] = useState(5);
-  const [reviewComment, setReviewComment] = useState('');
-  const [reviewCity, setReviewCity] = useState(userProfile.buyerProfile?.city || userProfile.brandCity || 'Jakarta');
-  const [reviewPhotos, setReviewPhotos] = useState<string[]>([]);
-  const [reviewPhotoError, setReviewPhotoError] = useState<string | null>(null);
-  const [isSubmittingStoreReview, setIsSubmittingStoreReview] = useState(false);
-  const [storeReviewError, setStoreReviewError] = useState<string | null>(null);
-  const reviewFileInputRef = useRef<HTMLInputElement>(null);
-  const [activeLightbox, setActiveLightbox] = useState<{
-    imageUrl: string;
-    author: string;
-    comment: string;
-    rating: number;
-  } | null>(null);
+  const [buyerReviews, setBuyerReviews] = useState<BuyerReview[]>([]);
 
   // Edit profile states (own store only)
   const [name, setName] = useState(userProfile.name || '');
   const [brandName, setBrandName] = useState(userProfile.brandName || userProfile.name || '');
+  const [brandDescription, setBrandDescription] = useState(
+    currentUserAccount?.sellerProfile?.brandDescription ||
+      userProfile.sellerProfile?.brandDescription ||
+      ''
+  );
   const [phone, setPhone] = useState(currentUserAccount?.phone || userProfile.phone || '');
   const [city, setCity] = useState(
     currentUserAccount?.buyerProfile?.city ||
@@ -135,8 +133,6 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   useEffect(() => {
     setAvatarError(false);
     setListingSearch('');
-    setReviewFilter('all');
-    setShowReviewForm(false);
     if (!isOwnStore && activeTab === 'edit') {
       setActiveTab('listings');
     }
@@ -145,6 +141,11 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   useEffect(() => {
     setName(userProfile.name || '');
     setBrandName(userProfile.brandName || userProfile.name || '');
+    setBrandDescription(
+      currentUserAccount?.sellerProfile?.brandDescription ||
+        userProfile.sellerProfile?.brandDescription ||
+        ''
+    );
     setPhone(currentUserAccount?.phone || userProfile.phone || '');
     setCity(
       currentUserAccount?.buyerProfile?.city ||
@@ -226,69 +227,56 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     return reviews.filter((r) => storeProductById.has(r.productId));
   }, [reviews, storeProductById]);
 
-  const filteredTestimonials = useMemo(() => {
-    if (reviewFilter === 'with_photo') {
-      return storeTestimonials.filter((r) => r.images && r.images.length > 0);
-    }
-    if (reviewFilter === '5_star') {
-      return storeTestimonials.filter((r) => r.rating === 5);
-    }
-    if (reviewFilter === '4_star') {
-      return storeTestimonials.filter((r) => r.rating === 4);
-    }
-    return storeTestimonials;
-  }, [storeTestimonials, reviewFilter]);
-
-  const allBuyerPhotos = useMemo(() => {
-    const list: { imageUrl: string; author: string; comment: string; rating: number }[] = [];
-    storeTestimonials.forEach((r) => {
-      (r.images || []).forEach((imgUrl) => {
-        list.push({ imageUrl: imgUrl, author: r.author, comment: r.comment, rating: r.rating });
-      });
-    });
-    return list;
-  }, [storeTestimonials]);
-
   const averageRating = useMemo(() => {
     if (storeTestimonials.length > 0) {
       const avg =
         storeTestimonials.reduce((acc, r) => acc + r.rating, 0) / storeTestimonials.length;
       return avg.toFixed(1);
     }
-    if (storeListings.length > 0) {
+    const ratedListings = storeListings.filter((p) => (p.reviewsCount || 0) > 0 && p.rating > 0);
+    if (ratedListings.length > 0) {
       const avg =
-        storeListings.reduce((acc, p) => acc + (p.rating || 4.9), 0) / storeListings.length;
+        ratedListings.reduce((acc, p) => acc + p.rating, 0) / ratedListings.length;
       return avg.toFixed(1);
     }
-    return sellerEntry?.rating ? sellerEntry.rating.toFixed(1) : '4.9';
-  }, [storeTestimonials, storeListings, sellerEntry]);
+    return '0';
+  }, [storeTestimonials, storeListings]);
 
-  const eligibleReviewProducts = useMemo(() => {
-    if (!userProfile.isRegistered || isOwnStore) return [];
-    const purchasedSet = new Set(purchasedProductIds);
-    return storeListings.filter((p) => purchasedSet.has(p.id));
-  }, [storeListings, purchasedProductIds, userProfile.isRegistered, isOwnStore]);
-
+  // Scoped real-time listener for public seller-to-buyer testimonials
   useEffect(() => {
-    if (eligibleReviewProducts.length > 0) {
-      if (!eligibleReviewProducts.some((p) => p.id === reviewProductId)) {
-        setReviewProductId(eligibleReviewProducts[0].id);
-      }
-    } else {
-      if (reviewProductId) setReviewProductId('');
-      setShowReviewForm(false);
+    if (!targetSellerId) {
+      setBuyerReviews([]);
+      return;
     }
-  }, [eligibleReviewProducts, reviewProductId]);
+    const unsubscribe = subscribeToBuyerReviewsForBuyer(targetSellerId, setBuyerReviews);
+    return () => {
+      unsubscribe();
+    };
+  }, [targetSellerId]);
 
-  const handleCopyStoreLink = async () => {
-    const shareUrl = buildStoreShareUrl(targetBrandName, targetSellerId);
-    const copied = await copyTextToClipboard(shareUrl);
-    if (copied) {
-      setCopiedStoreLink(true);
-      window.setTimeout(() => setCopiedStoreLink(false), 2200);
+  // If viewing another user's profile who has no active listings yet but has buyer reviews, focus buyer reviews tab
+  useEffect(() => {
+    if (!isOwnStore && storeListings.length === 0 && buyerReviews.length > 0 && activeTab === 'listings') {
+      setActiveTab('buyer_reviews');
     }
-    onShareStore?.(targetBrandName, shareUrl);
-  };
+  }, [isOwnStore, storeListings.length, buyerReviews.length, activeTab]);
+
+  const totalReviewsCount = storeTestimonials.length + buyerReviews.length;
+
+  const combinedAverageRating = useMemo(() => {
+    if (totalReviewsCount > 0) {
+      const sum =
+        storeTestimonials.reduce((acc, r) => acc + r.rating, 0) +
+        buyerReviews.reduce((acc, r) => acc + r.rating, 0);
+      return (sum / totalReviewsCount).toFixed(1);
+    }
+    return '0';
+  }, [totalReviewsCount, storeTestimonials, buyerReviews]);
+
+  const hitAndRunCount = useMemo(
+    () => buyerReviews.filter((r) => r.outcomeTag === 'No-Show / Hit & Run').length,
+    [buyerReviews]
+  );
 
   const handleAvatarFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -300,77 +288,15 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     }
     try {
       const compressed = await compressImageForUpload(file, {
-        maxDimension: 420,
-        quality: 0.78,
-        maxDataUrlLength: 350_000,
+        maxDimension: 360,
+        quality: 0.72,
+        maxDataUrlLength: 195_000,
       });
       setAvatarUrl(compressed);
       setAvatarError(false);
       setErrorMessage('');
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Gagal memproses foto profil.');
-    }
-  };
-
-  const handleReviewPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    e.target.value = '';
-    if (!files || files.length === 0) return;
-    setReviewPhotoError(null);
-    const remaining = Math.max(0, 3 - reviewPhotos.length);
-    for (const file of Array.from(files).slice(0, remaining)) {
-      if (file.size > 25 * 1024 * 1024) {
-        setReviewPhotoError('Ukuran foto ulasan maksimal 25MB.');
-        continue;
-      }
-      try {
-        const compressed = await compressImageForUpload(file, {
-          maxDimension: 760,
-          quality: 0.72,
-          maxDataUrlLength: 220_000,
-        });
-        setReviewPhotos((prev) => [...prev, compressed].slice(0, 3));
-      } catch (err) {
-        setReviewPhotoError(err instanceof Error ? err.message : 'Gagal memproses foto ulasan.');
-      }
-    }
-  };
-
-  const handleSubmitStoreReview = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!onAddReview || !reviewComment.trim() || isSubmittingStoreReview) return;
-    const chosenProduct =
-      eligibleReviewProducts.find((p) => p.id === reviewProductId) || eligibleReviewProducts[0];
-    if (!chosenProduct) {
-      setStoreReviewError('Hanya pembeli yang berhasil membeli barang di lapak ini yang dapat mengirim ulasan.');
-      return;
-    }
-
-    setStoreReviewError(null);
-    setIsSubmittingStoreReview(true);
-    try {
-      await onAddReview({
-        productId: chosenProduct.id,
-        author: userProfile.name || 'Pembeli AROOS',
-        city: reviewCity.trim() || userProfile.buyerProfile?.city || 'Indonesia',
-        rating: reviewRating,
-        comment: reviewComment.trim(),
-        sizePurchased: chosenProduct.sizes?.[0] || 'Standar',
-        fitFeedback: 'Pas',
-        verifiedPurchase: true,
-        images: reviewPhotos.length > 0 ? reviewPhotos : undefined,
-      });
-
-      setReviewComment('');
-      setReviewPhotos([]);
-      setReviewRating(5);
-      setShowReviewForm(false);
-    } catch (err) {
-      setStoreReviewError(
-        err instanceof Error ? err.message : 'Gagal mengirim ulasan ke server. Silakan coba lagi.'
-      );
-    } finally {
-      setIsSubmittingStoreReview(false);
     }
   };
 
@@ -393,10 +319,6 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     }
     if (!address.trim()) {
       setErrorMessage('Alamat lengkap wajib diisi.');
-      return;
-    }
-    if (!postalCode.trim()) {
-      setErrorMessage('Kode pos wajib diisi.');
       return;
     }
     if (newPassword && newPassword.length < 4) {
@@ -438,6 +360,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         sellerProfile: {
           brandName: brandName.trim() || name.trim(),
           brandCity: city.trim() || currentAcc.sellerProfile?.brandCity || 'Bandung',
+          brandDescription: brandDescription.trim().slice(0, 300),
           planId: currentAcc.sellerProfile?.planId || 'starter',
           registeredAt: currentAcc.sellerProfile?.registeredAt || new Date().toISOString().split('T')[0],
           verifiedBrand: true,
@@ -461,7 +384,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-[#fafafa] pb-24 pt-6 sm:pt-8">
+    <div className="min-h-screen bg-[#fafafa] pb-24 pt-0">
       <div className="max-w-5xl mx-auto px-4 sm:px-6 space-y-6">
         {/* Profile / Storefront Header Card */}
         <div className="bg-white rounded-3xl border border-neutral-200/90 shadow-sm p-6 sm:p-8 flex flex-col sm:flex-row items-center sm:items-start gap-6">
@@ -491,9 +414,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                       @{displayOwnerName}
                     </p>
                   )}
-                {sellerEntry?.description && (
+                {(isOwnStore ? brandDescription : sellerEntry?.description) && (
                   <p className="text-xs text-neutral-600 mt-1.5 max-w-2xl leading-relaxed">
-                    {sellerEntry.description}
+                    {isOwnStore ? brandDescription : sellerEntry?.description}
                   </p>
                 )}
               </div>
@@ -568,45 +491,66 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               )}
             </div>
 
-            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-3 gap-y-1.5 pt-1 text-xs text-neutral-600 font-medium">
-              <span className="inline-flex items-center gap-1">
-                <MapPin className="w-3.5 h-3.5 text-neutral-400" />
+            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-2 gap-y-0.5 pt-0.5 text-[11px] sm:text-xs text-neutral-600 font-medium">
+              <span className="inline-flex items-center gap-1 text-neutral-500">
+                <MapPin className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
                 <span>{displayCity}</span>
               </span>
-              <span aria-hidden="true">·</span>
+              <span aria-hidden="true" className="text-neutral-300">·</span>
               <button
                 type="button"
                 onClick={() => setIsTestimonialsModalOpen(true)}
                 className="inline-flex items-center gap-1 tabular-nums hover:text-neutral-950 hover:underline cursor-pointer"
-                title="Lihat semua testimoni & ulasan toko"
+                title="Lihat semua ulasan"
               >
-                <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-500" />
-                <span>{averageRating} ({storeTestimonials.length} Ulasan)</span>
+                <Star
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    totalReviewsCount > 0
+                      ? 'text-amber-500 fill-amber-500'
+                      : 'text-neutral-300 fill-neutral-200'
+                  }`}
+                />
+                <span className="font-semibold text-neutral-900">{totalReviewsCount > 0 ? combinedAverageRating : '0'}</span>
+                <span className="text-neutral-500">({totalReviewsCount} Ulasan)</span>
               </button>
-              <span aria-hidden="true">·</span>
+              {hitAndRunCount > 0 && (
+                <>
+                  <span aria-hidden="true" className="text-neutral-300">·</span>
+                  <button
+                    type="button"
+                    onClick={() => setIsTestimonialsModalOpen(true)}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-red-50 hover:bg-red-100 text-red-700 font-semibold cursor-pointer tabular-nums text-[10px]"
+                    title="Lihat detail laporan Hit & Run dari penjual"
+                  >
+                    <ShieldAlert className="w-3 h-3 shrink-0" />
+                    <span>{hitAndRunCount}x Hit &amp; Run</span>
+                  </button>
+                </>
+              )}
+              <span aria-hidden="true" className="text-neutral-300">·</span>
               {onOpenFollowers ? (
                 <button
                   type="button"
                   onClick={() => onOpenFollowers(targetBrandName, 'followers', targetSellerId)}
-                  className="inline-flex items-center gap-1 hover:text-neutral-950 hover:underline underline-offset-4 cursor-pointer tabular-nums"
+                  className="inline-flex items-center gap-1 hover:text-neutral-950 hover:underline cursor-pointer tabular-nums text-neutral-700"
                 >
-                  <Users className="w-3.5 h-3.5 text-neutral-400" />
-                  <span>{followerCount} Pengikut</span>
+                  <Users className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
+                  <span><strong className="text-neutral-900 font-semibold">{followerCount}</strong> Pengikut</span>
                 </button>
               ) : (
-                <span className="tabular-nums">{followerCount} Pengikut</span>
+                <span className="tabular-nums text-neutral-700"><strong>{followerCount}</strong> Pengikut</span>
               )}
-              <span aria-hidden="true">·</span>
+              <span aria-hidden="true" className="text-neutral-300">·</span>
               {onOpenFollowers ? (
                 <button
                   type="button"
                   onClick={() => onOpenFollowers(targetBrandName, 'following', targetSellerId)}
-                  className="hover:text-neutral-950 hover:underline underline-offset-4 cursor-pointer tabular-nums"
+                  className="hover:text-neutral-950 hover:underline cursor-pointer tabular-nums text-neutral-700"
                 >
-                  <span>{followingCount} Mengikuti</span>
+                  <span><strong className="text-neutral-900 font-semibold">{followingCount}</strong> Mengikuti</span>
                 </button>
               ) : (
-                <span className="tabular-nums">{followingCount} Mengikuti</span>
+                <span className="tabular-nums text-neutral-700"><strong>{followingCount}</strong> Mengikuti</span>
               )}
             </div>
           </div>
@@ -629,15 +573,15 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 
           <button
             type="button"
-            onClick={() => setActiveTab('testimonials')}
+            onClick={() => setActiveTab('buyer_reviews')}
             className={`px-5 py-3 text-xs font-bold transition-all border-b-2 cursor-pointer whitespace-nowrap flex items-center gap-2 tabular-nums ${
-              activeTab === 'testimonials'
+              activeTab === 'buyer_reviews'
                 ? 'border-neutral-900 text-neutral-950'
                 : 'border-transparent text-neutral-400 hover:text-neutral-700'
             }`}
           >
             <Star className="w-4 h-4" />
-            <span>Testimoni &amp; Ulasan ({storeTestimonials.length})</span>
+            <span>Ulasan ({totalReviewsCount})</span>
           </button>
 
           {isOwnStore && (
@@ -722,305 +666,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           </div>
         )}
 
-        {/* Tab 2: Testimonials & Reviews (Aligned with ProductDetailModal & screenshot reference) */}
-        {activeTab === 'testimonials' && (
-          <div className="bg-white rounded-3xl border border-neutral-200/90 shadow-sm p-6 sm:p-8 space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <h3 className="text-base sm:text-lg font-bold text-neutral-900 flex items-center gap-2">
-                  <span>Ulasan &amp; Penilaian Pembeli</span>
-                  <span className="text-xs font-normal text-neutral-500 tabular-nums">
-                    ({storeTestimonials.length} Ulasan)
-                  </span>
-                </h3>
-              </div>
-
-              {isOwnStore ? (
-                <span className="text-xs font-medium text-neutral-500 self-start sm:self-auto">
-                  Pemilik lapak
-                </span>
-              ) : userProfile.isRegistered && onAddReview && eligibleReviewProducts.length > 0 ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!userProfile.isRegistered) {
-                      onRequireAuthForReview?.();
-                      return;
-                    }
-                    setShowReviewForm((prev) => !prev);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-neutral-900 hover:bg-black text-white text-xs font-semibold rounded-full transition-all active:scale-[0.96] shadow-xs cursor-pointer self-start sm:self-auto"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>{showReviewForm ? 'Tutup Form' : 'Tulis Ulasan & Foto'}</span>
-                </button>
-              ) : (
-                <span className="text-xs font-medium text-neutral-500 self-start sm:self-auto">
-                  Khusus pembeli yang berhasil membeli barang di lapak ini
-                </span>
-              )}
-            </div>
-
-            {allBuyerPhotos.length > 0 && (
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <h4 className="text-xs font-bold tracking-wider text-neutral-800 flex items-center gap-1.5">
-                    <Camera className="w-3.5 h-3.5 text-neutral-700" />
-                    <span>Galeri Foto Pembeli ({allBuyerPhotos.length} Foto)</span>
-                  </h4>
-                  <span className="text-[11px] text-neutral-400">Ketuk foto untuk memperbesar</span>
-                </div>
-                <div className="flex gap-2.5 overflow-x-auto pb-2 no-scrollbar">
-                  {allBuyerPhotos.map((item, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => setActiveLightbox(item)}
-                      className="group relative w-20 h-20 sm:w-24 sm:h-24 rounded-2xl overflow-hidden shrink-0 border border-neutral-200/90 shadow-2xs hover:ring-2 hover:ring-neutral-900 transition-all cursor-pointer"
-                    >
-                      <img
-                        src={item.imageUrl}
-                        alt={`Foto Pembeli ${item.author}`}
-                        loading="lazy"
-                        decoding="async"
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
-                      <div className="absolute top-1 right-1 bg-black/50 text-white rounded-full p-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                        <Maximize2 className="w-2.5 h-2.5" />
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Review Filter Pills */}
-            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
-              <button
-                type="button"
-                onClick={() => setReviewFilter('all')}
-                className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-all cursor-pointer tabular-nums ${
-                  reviewFilter === 'all'
-                    ? 'bg-neutral-900 text-white shadow-2xs'
-                    : 'bg-neutral-100 hover:bg-neutral-200 text-neutral-700'
-                }`}
-              >
-                Semua ({storeTestimonials.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setReviewFilter('with_photo')}
-                className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-all cursor-pointer flex items-center gap-1.5 tabular-nums ${
-                  reviewFilter === 'with_photo'
-                    ? 'bg-neutral-900 text-white shadow-2xs'
-                    : 'bg-neutral-100 hover:bg-neutral-200 text-neutral-700'
-                }`}
-              >
-                <Camera className="w-3.5 h-3.5" />
-                <span>Dengan Foto ({storeTestimonials.filter((r) => r.images && r.images.length > 0).length})</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setReviewFilter('5_star')}
-                className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-all cursor-pointer flex items-center gap-1 tabular-nums ${
-                  reviewFilter === '5_star'
-                    ? 'bg-neutral-900 text-white shadow-2xs'
-                    : 'bg-neutral-100 hover:bg-neutral-200 text-neutral-700'
-                }`}
-              >
-                <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
-                <span>5 Bintang ({storeTestimonials.filter((r) => r.rating === 5).length})</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setReviewFilter('4_star')}
-                className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-all cursor-pointer flex items-center gap-1 tabular-nums ${
-                  reviewFilter === '4_star'
-                    ? 'bg-neutral-900 text-white shadow-2xs'
-                    : 'bg-neutral-100 hover:bg-neutral-200 text-neutral-700'
-                }`}
-              >
-                <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
-                <span>4 Bintang ({storeTestimonials.filter((r) => r.rating === 4).length})</span>
-              </button>
-            </div>
-
-            {showReviewForm && !isOwnStore && userProfile.isRegistered && eligibleReviewProducts.length > 0 && (
-              <form
-                onSubmit={handleSubmitStoreReview}
-                className="p-5 bg-neutral-50 rounded-2xl border border-neutral-200 space-y-4 text-xs"
-              >
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="font-semibold text-neutral-700 block mb-1">
-                      Produk yang Diulas
-                    </label>
-                    <select
-                      value={reviewProductId}
-                      onChange={(e) => setReviewProductId(e.target.value)}
-                      className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-xl text-neutral-900"
-                    >
-                      {eligibleReviewProducts.map((prod) => (
-                        <option key={prod.id} value={prod.id}>
-                          {prod.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="font-semibold text-neutral-700 block mb-1">Kota Anda</label>
-                    <input
-                      type="text"
-                      required
-                      value={reviewCity}
-                      onChange={(e) => setReviewCity(e.target.value)}
-                      placeholder="Contoh: Jakarta Selatan"
-                      className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-xl text-neutral-900"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="font-semibold text-neutral-700 block mb-1">Rating</label>
-                  <div className="flex items-center gap-1">
-                    {[1, 2, 3, 4, 5].map((star) => (
-                      <button
-                        key={star}
-                        type="button"
-                        onClick={() => setReviewRating(star)}
-                        className="p-1 cursor-pointer"
-                      >
-                        <Star
-                          className={`w-5 h-5 ${
-                            star <= reviewRating ? 'text-amber-400 fill-amber-400' : 'text-neutral-300'
-                          }`}
-                        />
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <label className="font-semibold text-neutral-700 block mb-1">Ulasan</label>
-                  <textarea
-                    rows={3}
-                    required
-                    value={reviewComment}
-                    onChange={(e) => setReviewComment(e.target.value)}
-                    placeholder="Bagikan pengalaman transaksi dan kualitas barang dari toko ini..."
-                    className="w-full px-3 py-2 bg-white border border-neutral-300 rounded-xl text-neutral-900"
-                  />
-                </div>
-
-                {storeReviewError && (
-                  <p className="text-[11px] font-medium text-red-600 bg-red-50 border border-red-200 rounded-xl px-3 py-2">
-                    {storeReviewError}
-                  </p>
-                )}
-
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="file"
-                      ref={reviewFileInputRef}
-                      onChange={handleReviewPhotoUpload}
-                      accept="image/*"
-                      multiple
-                      className="hidden"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => reviewFileInputRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-neutral-300 rounded-xl text-neutral-700 font-semibold hover:bg-neutral-100 cursor-pointer"
-                    >
-                      <Camera className="w-3.5 h-3.5" />
-                      <span>Tambah Foto ({reviewPhotos.length}/3)</span>
-                    </button>
-                    {reviewPhotoError && (
-                      <span className="text-[11px] text-red-600">{reviewPhotoError}</span>
-                    )}
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={isSubmittingStoreReview}
-                    className="px-5 py-2 bg-neutral-900 hover:bg-black disabled:opacity-50 text-white font-semibold rounded-full cursor-pointer"
-                  >
-                    {isSubmittingStoreReview ? 'Mengirim...' : 'Kirim Ulasan'}
-                  </button>
-                </div>
-              </form>
-            )}
-
-            {filteredTestimonials.length === 0 ? (
-              <div className="py-12 rounded-2xl border border-neutral-200/80 text-center text-xs text-neutral-400 space-y-1">
-                <p>Belum ada ulasan untuk filter ini.</p>
-              </div>
-            ) : (
-              <div className="space-y-4 divide-y divide-neutral-100">
-                {filteredTestimonials.map((r) => {
-                  const reviewedProd = storeProductById.get(r.productId);
-                  return (
-                    <div key={r.id} className="pt-4 first:pt-0 space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <div className="w-8 h-8 rounded-full bg-neutral-900 text-white font-bold text-xs flex items-center justify-center shrink-0">
-                            {r.author[0]}
-                          </div>
-                          <div className="min-w-0">
-                            <p className="text-xs font-bold text-neutral-900 truncate">{r.author}</p>
-                            <p className="text-[10px] text-neutral-400 truncate">
-                              {r.city} · {r.date}
-                              {reviewedProd ? ` · ${reviewedProd.name}` : ''}
-                            </p>
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          {Array.from({ length: r.rating }).map((_, i) => (
-                            <Star key={i} className="w-3.5 h-3.5 text-amber-500 fill-amber-500" />
-                          ))}
-                        </div>
-                      </div>
-                      <p className="text-xs text-neutral-700 leading-relaxed pl-10">
-                        &ldquo;{r.comment}&rdquo;
-                      </p>
-                      {r.images && r.images.length > 0 && (
-                        <div className="flex items-center gap-2 pl-10 pt-1">
-                          {r.images.map((imgUrl, idx) => (
-                            <button
-                              key={idx}
-                              type="button"
-                              onClick={() =>
-                                setActiveLightbox({
-                                  imageUrl: imgUrl,
-                                  author: r.author,
-                                  comment: r.comment,
-                                  rating: r.rating,
-                                })
-                              }
-                              className="w-16 h-16 rounded-xl overflow-hidden border border-neutral-200 cursor-pointer"
-                            >
-                              <img
-                                src={imgUrl}
-                                alt=""
-                                referrerPolicy="no-referrer"
-                                className="w-full h-full object-cover"
-                              />
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Tab 3: Edit Profil & Alamat Wajib (Owner Only) */}
+        {/* Tab 2: Edit Profil & Alamat Wajib (Owner Only) */}
         {isOwnStore && activeTab === 'edit' && (
           <div className="bg-white rounded-3xl border border-neutral-200/90 shadow-sm p-6 sm:p-8">
             <form onSubmit={handleSave} className="space-y-5 max-w-2xl">
@@ -1139,11 +785,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                 <div>
                   <label className="font-semibold text-neutral-700 block mb-1">
-                    Kode Pos <span className="text-red-500">*</span>
+                    Kode Pos (Opsional)
                   </label>
                   <input
                     type="text"
-                    required
                     value={postalCode}
                     onChange={(e) => setPostalCode(e.target.value)}
                     placeholder="Contoh: 12110"
@@ -1167,6 +812,20 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 
               <div className="text-xs">
                 <label className="font-semibold text-neutral-700 block mb-1">
+                  Deskripsi Singkat Toko (Opsional)
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={300}
+                  value={brandDescription}
+                  onChange={(e) => setBrandDescription(e.target.value)}
+                  placeholder="Ceritakan koleksi atau catatan pengiriman toko Anda..."
+                  className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-400/40 font-medium resize-none"
+                />
+              </div>
+
+              <div className="text-xs">
+                <label className="font-semibold text-neutral-700 block mb-1">
                   Kata Sandi Baru (Opsional)
                 </label>
                 <div className="relative max-w-sm">
@@ -1181,8 +840,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
                     className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-600 p-1 cursor-pointer"
+                    aria-label="Tampilkan atau sembunyikan kata sandi"
                   >
-                    {showPassword ? <Check className="w-3.5 h-3.5" /> : <Star className="w-3.5 h-3.5" />}
+                    {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                   </button>
                 </div>
               </div>
@@ -1209,57 +869,196 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
             </form>
           </div>
         )}
-      </div>
 
-      {/* Buyer Photo Lightbox */}
-      {activeLightbox && (
-        <div
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => setActiveLightbox(null)}
-        >
-          <div
-            className="max-w-lg w-full bg-white rounded-3xl overflow-hidden shadow-2xl border border-neutral-200"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="relative aspect-square bg-neutral-900">
-              <img
-                src={activeLightbox.imageUrl}
-                alt={activeLightbox.author}
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-contain"
-              />
-              <button
-                type="button"
-                onClick={() => setActiveLightbox(null)}
-                className="absolute top-3 right-3 p-2 bg-black/65 hover:bg-black text-white rounded-full cursor-pointer"
-                aria-label="Tutup foto"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-4 space-y-1">
-              <div className="flex items-center justify-between">
-                <p className="text-xs font-bold text-neutral-900">{activeLightbox.author}</p>
-                <div className="flex items-center gap-0.5">
-                  {Array.from({ length: activeLightbox.rating }).map((_, idx) => (
-                    <Star key={idx} className="w-3 h-3 text-amber-500 fill-amber-500" />
-                  ))}
+        {/* Tab: Ulasan (Unified Buyer & Seller Reviews) */}
+        {activeTab === 'buyer_reviews' && (
+          <div className="space-y-4">
+            <div className="bg-white rounded-3xl border border-neutral-200/90 p-5 sm:p-6 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200/70 flex items-center justify-center shrink-0">
+                  <Star
+                    className={`w-6 h-6 ${
+                      totalReviewsCount > 0
+                        ? 'text-amber-500 fill-amber-400'
+                        : 'text-neutral-300 fill-neutral-200'
+                    }`}
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xl font-extrabold text-neutral-900 tabular-nums">
+                      {totalReviewsCount > 0 ? combinedAverageRating : '0'}
+                    </span>
+                    <span className="text-xs text-neutral-500 font-medium">
+                      dari {totalReviewsCount} ulasan
+                    </span>
+                    {hitAndRunCount > 0 && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-50 text-red-700 border border-red-200 text-[11px] font-semibold">
+                        <ShieldAlert className="w-3 h-3" />
+                        <span>{hitAndRunCount}x No-Show / Hit &amp; Run</span>
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-neutral-500 mt-0.5">
+                    Semua ulasan transaksi pengguna dari penjual maupun pembeli.
+                  </p>
                 </div>
               </div>
-              <p className="text-xs text-neutral-600">{activeLightbox.comment}</p>
-            </div>
-          </div>
-        </div>
-      )}
 
-      {/* Store Testimonials Dedicated Modal */}
+              {totalReviewsCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setIsTestimonialsModalOpen(true)}
+                  className="px-4 py-2 bg-neutral-100 hover:bg-neutral-200 text-neutral-900 rounded-full text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap self-start sm:self-auto"
+                >
+                  Lihat Ringkasan &amp; Filter
+                </button>
+              )}
+            </div>
+
+            {totalReviewsCount === 0 ? (
+              <div className="bg-white rounded-3xl border border-neutral-200/90 p-10 sm:p-12 text-center space-y-2.5">
+                <Star className="w-9 h-9 text-neutral-300 mx-auto" />
+                <h3 className="text-sm font-bold text-neutral-900">
+                  Belum Ada Ulasan
+                </h3>
+                <p className="text-xs text-neutral-500 max-w-sm mx-auto">
+                  Ulasan transaksi dari penjual maupun pembeli akan muncul di sini.
+                </p>
+              </div>
+            ) : (
+              <div className="bg-white rounded-3xl border border-neutral-200/90 p-5 sm:p-6 divide-y divide-neutral-100 shadow-2xs space-y-4">
+                {buyerReviews.map((rev) => (
+                  <div key={`buyer-${rev.id}`} className="pt-4 first:pt-0 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2.5 flex-wrap">
+                        {rev.sellerAvatar ? (
+                          <img
+                            src={rev.sellerAvatar}
+                            alt={rev.sellerName}
+                            referrerPolicy="no-referrer"
+                            className="w-7 h-7 rounded-full object-cover border border-neutral-200 shrink-0"
+                          />
+                        ) : (
+                          <div className="w-7 h-7 rounded-full bg-neutral-100 border border-neutral-200 flex items-center justify-center text-[10px] font-semibold text-neutral-700 shrink-0">
+                            {getInitials(rev.sellerName)}
+                          </div>
+                        )}
+                        <span className="font-bold text-neutral-900">{rev.sellerName}</span>
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-600">
+                          Sebagai Pembeli
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 text-[11px] px-2.5 py-0.5 rounded-full font-semibold border ${getOutcomeBadgeClasses(
+                            rev.outcomeTag
+                          )}`}
+                        >
+                          {getOutcomeIcon(rev.outcomeTag)}
+                          <span>{rev.outcomeTag}</span>
+                        </span>
+                      </div>
+                      <span className="text-neutral-400 text-[11px] shrink-0">{rev.date}</span>
+                    </div>
+
+                    <div className="flex items-center gap-2 text-xs flex-wrap">
+                      <div className="flex items-center">
+                        {[...Array(5)].map((_, i) => (
+                          <Star
+                            key={i}
+                            className={`w-3.5 h-3.5 ${
+                              i < rev.rating
+                                ? 'text-amber-400 fill-amber-400'
+                                : 'text-neutral-200'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                      <span className="text-neutral-300">·</span>
+                      <span className="text-neutral-600 text-[11px] truncate max-w-[260px]">
+                        {rev.productName}
+                      </span>
+                      {typeof rev.agreedPrice === 'number' && rev.agreedPrice > 0 && (
+                        <>
+                          <span className="text-neutral-300">·</span>
+                          <span className="text-neutral-700 font-semibold text-[11px] tabular-nums">
+                            Deal Rp {rev.agreedPrice.toLocaleString('id-ID')}
+                          </span>
+                        </>
+                      )}
+                    </div>
+
+                    <p className="text-xs sm:text-sm text-neutral-700 leading-relaxed">
+                      &ldquo;{rev.comment}&rdquo;
+                    </p>
+                  </div>
+                ))}
+
+                {storeTestimonials.map((rev) => (
+                  <div key={`seller-${rev.id}`} className="pt-4 first:pt-0 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2.5 flex-wrap">
+                        {rev.authorAvatar ? (
+                          <img
+                            src={rev.authorAvatar}
+                            alt={rev.author}
+                            referrerPolicy="no-referrer"
+                            className="w-7 h-7 rounded-full object-cover border border-neutral-200 shrink-0"
+                          />
+                        ) : (
+                          <div className="w-7 h-7 rounded-full bg-neutral-100 border border-neutral-200 flex items-center justify-center text-[10px] font-semibold text-neutral-700 shrink-0">
+                            {getInitials(rev.author)}
+                          </div>
+                        )}
+                        <span className="font-bold text-neutral-900">{rev.author}</span>
+                        <span className="text-neutral-400 text-[11px]">({rev.city})</span>
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/60">
+                          Sebagai Penjual
+                        </span>
+                      </div>
+                      <span className="text-neutral-400 text-[11px] shrink-0">{rev.date}</span>
+                    </div>
+
+                    <div className="flex items-center gap-2 text-xs flex-wrap">
+                      <div className="flex items-center">
+                        {[...Array(5)].map((_, i) => (
+                          <Star
+                            key={i}
+                            className={`w-3.5 h-3.5 ${
+                              i < rev.rating
+                                ? 'text-amber-400 fill-amber-400'
+                                : 'text-neutral-200'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                      <span className="text-neutral-300">·</span>
+                      <span className="text-neutral-600 text-[11px]">
+                        Ukuran: {rev.sizePurchased}
+                      </span>
+                    </div>
+
+                    <p className="text-xs sm:text-sm text-neutral-700 leading-relaxed">
+                      &ldquo;{rev.comment}&rdquo;
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Unified Ulasan Dedicated Modal */}
       <StoreTestimonialsModal
         isOpen={isTestimonialsModalOpen}
         onClose={() => setIsTestimonialsModalOpen(false)}
         storeName={targetBrandName}
         storeCity={displayCity}
         testimonials={storeTestimonials}
-        averageRating={averageRating}
+        buyerReviews={buyerReviews}
+        averageRating={combinedAverageRating}
+        onToggleHelpful={onToggleHelpful}
+        helpfulVotedIds={helpfulVotedIds}
       />
     </div>
   );

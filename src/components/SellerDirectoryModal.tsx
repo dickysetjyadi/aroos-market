@@ -15,6 +15,7 @@ import {
   AROOS_MODAL_TRANSITION,
   AROOS_MODAL_VARIANTS,
 } from '../utils/motionPresets';
+import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 
 interface SellerDirectoryModalProps {
   isOpen: boolean;
@@ -42,6 +43,7 @@ export const SellerDirectoryModal: React.FC<SellerDirectoryModalProps> = ({
   const [query, setQuery] = useState(initialQuery);
   const [activeTab, setActiveTab] = useState<'all' | 'following'>('all');
   const [failedAvatars, setFailedAvatars] = useState<Record<string, boolean>>({});
+  useBodyScrollLock(isOpen);
 
   useEffect(() => {
     if (isOpen) {
@@ -356,9 +358,19 @@ export const SellerDirectoryModal: React.FC<SellerDirectoryModalProps> = ({
                               {seller.activeListingsCount} Barang
                             </span>
                             {seller.activeListingsCount > 0 && (
-                              <span className="inline-flex items-center gap-1 font-semibold text-amber-600 tabular-nums">
-                                <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
-                                {seller.rating.toFixed(1)}
+                              <span
+                                className={`inline-flex items-center gap-1 font-semibold tabular-nums ${
+                                  seller.rating > 0 ? 'text-amber-600' : 'text-neutral-400'
+                                }`}
+                              >
+                                <Star
+                                  className={`w-3 h-3 ${
+                                    seller.rating > 0
+                                      ? 'fill-amber-400 text-amber-400'
+                                      : 'fill-neutral-200 text-neutral-300'
+                                  }`}
+                                />
+                                {seller.rating > 0 ? seller.rating.toFixed(1) : '0'}
                               </span>
                             )}
                           </div>

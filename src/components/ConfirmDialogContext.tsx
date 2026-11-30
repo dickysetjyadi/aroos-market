@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
+import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 
 export interface ConfirmOptions {
   title: string;
@@ -24,6 +25,7 @@ export const useConfirm = (): ConfirmFn => {
 export const ConfirmProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [activeOptions, setActiveOptions] = useState<ConfirmOptions | null>(null);
   const resolverRef = useRef<((value: boolean) => void) | null>(null);
+  useBodyScrollLock(Boolean(activeOptions));
 
   const settle = useCallback((result: boolean) => {
     const resolve = resolverRef.current;

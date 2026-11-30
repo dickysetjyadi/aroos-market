@@ -7,6 +7,7 @@ import {
   AROOS_MODAL_TRANSITION,
   AROOS_MODAL_VARIANTS,
 } from '../../utils/motionPresets';
+import { useBodyScrollLock } from '../../utils/useBodyScrollLock';
 
 interface ReportExporterProps {
   orders: Order[];
@@ -20,6 +21,7 @@ export const ReportExporter: React.FC<ReportExporterProps> = ({
 }) => {
   const [downloadSuccess, setDownloadSuccess] = useState<string | null>(null);
   const [showPdfPreview, setShowPdfPreview] = useState(false);
+  useBodyScrollLock(showPdfPreview);
 
   const currentMonth = useMemo(() => {
     return new Intl.DateTimeFormat('id-ID', { month: 'long', year: 'numeric' }).format(new Date());

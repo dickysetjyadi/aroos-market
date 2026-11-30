@@ -144,7 +144,7 @@ export async function hashPassword(password: string): Promise<string> {
  */
 export async function verifyPassword(plainInput: string, storedPassword?: string | null): Promise<boolean> {
   const stored = String(storedPassword || '');
-  if (!stored) return true;
+  if (!stored || !plainInput) return false;
 
   if (stored.startsWith(PBKDF2_PREFIX)) {
     const rest = stored.slice(PBKDF2_PREFIX.length);

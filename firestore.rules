@@ -116,9 +116,9 @@ service cloud.firestore {
                'gender', 'fit', 'measurements', 'price', 'originalPrice', 'stock', 'sku',
                'barcode', 'sizes', 'colors', 'material', 'image', 'images', 'condition',
                'listingStatus', 'reservedByUserId', 'reservedByUserName', 'likesCount',
-               'allowMeetup', 'meetupArea', 'description', 'rating', 'reviewsCount',
-               'verifiedBrand', 'isFeatured', 'sellerId', 'sellerBrandName', 'sellerAvatar',
-               'isActive', 'createdAt', 'updatedAt'
+               'allowMeetup', 'meetupArea', 'shopeeLink', 'tokopediaLink', 'description',
+               'rating', 'reviewsCount', 'verifiedBrand', 'isFeatured', 'sellerId',
+               'sellerBrandName', 'sellerAvatar', 'isActive', 'createdAt', 'updatedAt'
              ]) &&
              data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
              data.name is string && data.name.size() > 0 && data.name.size() <= 200 &&
@@ -147,6 +147,8 @@ service cloud.firestore {
              (!('likesCount' in data) || (data.likesCount is number && data.likesCount >= 0)) &&
              (!('allowMeetup' in data) || data.allowMeetup is bool) &&
              (!('meetupArea' in data) || (data.meetupArea is string && data.meetupArea.size() <= 120)) &&
+             (!('shopeeLink' in data) || (data.shopeeLink is string && data.shopeeLink.size() <= 500 && (data.shopeeLink == '' || data.shopeeLink.matches('^https?://.*')))) &&
+             (!('tokopediaLink' in data) || (data.tokopediaLink is string && data.tokopediaLink.size() <= 500 && (data.tokopediaLink == '' || data.tokopediaLink.matches('^https?://.*')))) &&
              (!('description' in data) || (data.description is string && data.description.size() <= 4000)) &&
              (!('rating' in data) || (data.rating is number && data.rating >= 0 && data.rating <= 5)) &&
              (!('reviewsCount' in data) || (data.reviewsCount is number && data.reviewsCount >= 0)) &&
@@ -226,7 +228,7 @@ service cloud.firestore {
                'sizePurchased', 'fitFeedback', 'verifiedPurchase', 'date', 'helpfulCount'
              ]) &&
              data.keys().hasOnly([
-               'id', 'productId', 'buyerId', 'orderId', 'author', 'city', 'rating', 'comment',
+               'id', 'productId', 'buyerId', 'orderId', 'author', 'authorAvatar', 'city', 'rating', 'comment',
                'sizePurchased', 'fitFeedback', 'verifiedPurchase', 'date',
                'helpfulCount', 'images', 'userStats', 'createdAtIso'
              ]) &&
@@ -235,6 +237,7 @@ service cloud.firestore {
              (!('buyerId' in data) || (data.buyerId is string && data.buyerId.size() <= 128)) &&
              (!('orderId' in data) || (data.orderId is string && data.orderId.size() <= 128)) &&
              data.author is string && data.author.size() > 0 && data.author.size() <= 100 &&
+             (!('authorAvatar' in data) || (data.authorAvatar is string && data.authorAvatar.size() <= 300000)) &&
              data.city is string && data.city.size() > 0 && data.city.size() <= 80 &&
              data.rating is number && data.rating >= 1 && data.rating <= 5 &&
              data.comment is string && data.comment.size() > 0 && data.comment.size() <= 1500 &&
@@ -412,6 +415,35 @@ service cloud.firestore {
              (!('resolvedAt' in data) || (data.resolvedAt is string && data.resolvedAt.size() <= 64));
     }
 
+    function isValidBuyerReview(data, reviewId) {
+      return data.keys().hasAll([
+               'id', 'conversationId', 'buyerId', 'buyerName',
+               'sellerId', 'sellerName', 'productId', 'productName',
+               'rating', 'outcomeTag', 'comment', 'date', 'createdAtIso'
+             ]) &&
+             data.keys().hasOnly([
+               'id', 'conversationId', 'buyerId', 'buyerName',
+               'sellerId', 'sellerName', 'productId', 'productName',
+               'agreedPrice', 'rating', 'outcomeTag', 'comment',
+               'date', 'createdAtIso', 'updatedAtIso'
+             ]) &&
+             data.id is string && data.id == reviewId && data.id.size() > 0 && data.id.size() <= 128 &&
+             data.conversationId is string && data.conversationId.size() > 0 && data.conversationId.size() <= 128 &&
+             data.buyerId is string && data.buyerId.size() > 0 && data.buyerId.size() <= 128 &&
+             data.buyerName is string && data.buyerName.size() > 0 && data.buyerName.size() <= 100 &&
+             data.sellerId is string && data.sellerId.size() > 0 && data.sellerId.size() <= 128 &&
+             data.sellerName is string && data.sellerName.size() > 0 && data.sellerName.size() <= 100 &&
+             data.productId is string && data.productId.size() > 0 && data.productId.size() <= 128 &&
+             data.productName is string && data.productName.size() > 0 && data.productName.size() <= 200 &&
+             (!('agreedPrice' in data) || (data.agreedPrice is number && data.agreedPrice >= 0)) &&
+             data.rating is number && data.rating >= 1 && data.rating <= 5 &&
+             data.outcomeTag in ['Deal Lancar', 'Fast Response', 'Slow Response', 'No-Show / Hit & Run'] &&
+             data.comment is string && data.comment.size() > 0 && data.comment.size() <= 1000 &&
+             data.date is string && data.date.size() > 0 && data.date.size() <= 64 &&
+             data.createdAtIso is string && data.createdAtIso.size() > 0 && data.createdAtIso.size() <= 64 &&
+             (!('updatedAtIso' in data) || (data.updatedAtIso is string && data.updatedAtIso.size() <= 64));
+    }
+
     // Users Collection
     match /users/{userId} {
       allow get: if isValidId(userId);
@@ -568,6 +600,25 @@ service cloud.firestore {
                        incoming().id == existing().id &&
                        (!('createdAtIso' in existing()) || incoming().createdAtIso == existing().createdAtIso) &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'resolvedAt']);
+      allow delete: if false;
+    }
+
+    // Seller-to-Buyer Testimonials (Publicly visible buyer reputation)
+    match /buyer_reviews/{reviewId} {
+      allow get: if isValidId(reviewId);
+      allow list: if true;
+      allow create: if isValidId(reviewId) && isValidBuyerReview(incoming(), reviewId);
+      allow update: if isValidId(reviewId) &&
+                       isValidBuyerReview(incoming(), reviewId) &&
+                       incoming().id == existing().id &&
+                       incoming().conversationId == existing().conversationId &&
+                       incoming().buyerId == existing().buyerId &&
+                       incoming().sellerId == existing().sellerId &&
+                       incoming().productId == existing().productId &&
+                       incoming().createdAtIso == existing().createdAtIso &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'rating', 'outcomeTag', 'comment', 'agreedPrice', 'date', 'updatedAtIso'
+                       ]);
       allow delete: if false;
     }
 

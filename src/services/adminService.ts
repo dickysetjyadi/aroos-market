@@ -34,6 +34,42 @@ export interface AdminLoginResponse {
   };
 }
 
+export interface AdminStatusResponse {
+  configured: boolean;
+  envManaged: boolean;
+}
+
+export async function getSuperadminStatus(): Promise<AdminStatusResponse> {
+  const res = await fetch('/api/admin/status', {
+    headers: { Accept: 'application/json' },
+  });
+  if (!res.ok) {
+    return { configured: true, envManaged: false };
+  }
+  return (await res.json().catch(() => ({ configured: true, envManaged: false }))) as AdminStatusResponse;
+}
+
+export async function claimSuperadminPassword(password: string): Promise<AdminLoginResponse> {
+  const res = await fetch('/api/admin/claim', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({ password }),
+  });
+
+  const data = (await res.json().catch(() => ({}))) as Partial<AdminLoginResponse> & {
+    error?: string;
+  };
+
+  if (!res.ok || !data.token) {
+    throw new Error(data.error || 'Gagal mengatur kata sandi Superadmin.');
+  }
+
+  return data as AdminLoginResponse;
+}
+
 export async function loginSuperadmin(
   identifier: string,
   password: string
@@ -140,69 +176,56 @@ export function subscribeToAllUsers(
   const sortUsers = (list: UserAccount[]) =>
     [...list].sort((a, b) => (b.createdAt || b.id).localeCompare(a.createdAt || a.id));
 
-  let publicMap = new Map<string, UserAccount>();
-  let legacyMap = new Map<string, UserAccount>();
-
-  const emitMerged = () => {
-    const merged = new Map<string, UserAccount>();
-    legacyMap.forEach((u, id) => merged.set(id, sanitizeUserForClient(u, includePrivatePii)));
-    if (!includePrivatePii) {
-      publicMap.forEach((u, id) => merged.set(id, sanitizeUserForClient(u, false)));
-    }
-    const sorted = sortUsers(Array.from(merged.values()));
-    if (!includePrivatePii) {
-      try {
-        localStorage.setItem('nura_users_database', JSON.stringify(sorted));
-      } catch {}
-    }
-    onUpdate(sorted);
-  };
-
   try {
-    const unsubPublic = includePrivatePii
-      ? () => {}
-      : onSnapshot(
-          collection(db, 'public_profiles'),
-          (snapshot) => {
-            const next = new Map<string, UserAccount>();
-            snapshot.forEach((docSnap) => {
-              const data = docSnap.data() as UserAccount & { city?: string; followingStores?: string[] };
-              if (data && docSnap.id) {
-                next.set(docSnap.id, { ...data, id: docSnap.id });
-              }
-            });
-            publicMap = next;
-            emitMerged();
-          },
-          () => {}
-        );
+    if (includePrivatePii) {
+      return onSnapshot(
+        collection(db, 'users'),
+        (snapshot) => {
+          const list: UserAccount[] = [];
+          snapshot.forEach((docSnap) => {
+            const data = docSnap.data() as UserAccount;
+            if (data && docSnap.id) {
+              list.push(sanitizeUserForClient({ ...data, id: docSnap.id }, true));
+            }
+          });
+          onUpdate(sortUsers(list));
+        },
+        () => {
+          onUpdate(
+            sortUsers(getAllUsersFromDb().map((u) => sanitizeUserForClient(u, true)))
+          );
+        }
+      );
+    }
 
-    const unsubUsers = onSnapshot(
-      collection(db, 'users'),
+    return onSnapshot(
+      collection(db, 'public_profiles'),
       (snapshot) => {
-        const next = new Map<string, UserAccount>();
+        const list: UserAccount[] = [];
         snapshot.forEach((docSnap) => {
-          const data = docSnap.data() as UserAccount;
+          const data = docSnap.data() as UserAccount & { city?: string; followingStores?: string[] };
           if (data && docSnap.id) {
-            next.set(docSnap.id, { ...data, id: docSnap.id });
+            list.push(sanitizeUserForClient({ ...data, id: docSnap.id }, false));
           }
         });
-        legacyMap = next;
-        emitMerged();
+        const sorted = sortUsers(list);
+        try {
+          // Preserve email/password on locally cached accounts while refreshing public profile fields
+          const existingLocal = new Map(getAllUsersFromDb().map((u) => [u.id, u]));
+          const mergedCache = sorted.map((pub) => {
+            const prev = existingLocal.get(pub.id);
+            return prev ? { ...prev, ...pub, email: prev.email, phone: prev.phone, password: prev.password } : pub;
+          });
+          localStorage.setItem('nura_users_database', JSON.stringify(mergedCache));
+        } catch {}
+        onUpdate(sorted);
       },
       () => {
         onUpdate(
-          sortUsers(
-            getAllUsersFromDb().map((u) => sanitizeUserForClient(u, includePrivatePii))
-          )
+          sortUsers(getAllUsersFromDb().map((u) => sanitizeUserForClient(u, false)))
         );
       }
     );
-
-    return () => {
-      unsubPublic();
-      unsubUsers();
-    };
   } catch {
     onUpdate(
       sortUsers(getAllUsersFromDb().map((u) => sanitizeUserForClient(u, includePrivatePii)))
@@ -386,7 +409,7 @@ export async function adminUpdateUser(
       city: nextCity,
       roles: updated.roles || ['buyer', 'seller'],
       activeRole: updated.activeRole || 'buyer',
-      phoneVerified: Boolean(updated.phone),
+      phoneVerified: Boolean(user.phoneVerified && updated.phone === user.phone),
       buyerProfile: safeBuyerProfile || null,
       sellerProfile: safeSellerProfile || null,
       accountStatus: updated.accountStatus || 'active',

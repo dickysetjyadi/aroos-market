@@ -3,9 +3,11 @@ import { motion, AnimatePresence, useMotionValue, useTransform, animate, PanInfo
 import {
   X, Send, Image as ImageIcon, Search, ChevronLeft, CheckCheck,
   Tag, ExternalLink, CheckCircle2, Clock, Mail, Pin, PinOff,
-  Trash2, RotateCcw, MapPin, Copy, Check, Handshake, XCircle, Flag
+  Trash2, RotateCcw, MapPin, Copy, Check, Handshake, XCircle, Flag, Star
 } from 'lucide-react';
 import {
+  BuyerReview,
+  BuyerReviewOutcome,
   ChatMessage,
   ChatConversation,
   ChatProductContext,
@@ -30,8 +32,13 @@ import {
   updateConversationInFirestore,
   updateTypingStatusInFirestore,
 } from '../services/chatService';
+import {
+  buildBuyerReviewId,
+  getBuyerReviewForConversation,
+  saveBuyerReviewInFirestore,
+} from '../services/buyerReviewService';
 import { fetchUserByIdFromFirestore } from '../services/phoneAuthService';
-import { formatPresenceLabel, subscribeToAllPresences } from '../services/presenceService';
+import { formatPresenceLabel, subscribeToPresencesForUserIds } from '../services/presenceService';
 import { isProductOwnedByUser, isStoreOwnedByUser, normalizeIdentityKey } from '../utils/ownership';
 import { getAllUsersFromDb } from '../utils/userDb';
 import { useConfirm } from './ConfirmDialogContext';
@@ -43,12 +50,64 @@ import {
   AROOS_MODAL_TRANSITION,
   AROOS_MODAL_VARIANTS,
 } from '../utils/motionPresets';
+import { useBodyScrollLock } from '../utils/useBodyScrollLock';
+
+interface ChatAvatarProps {
+  value?: string;
+  label: string;
+  sizeClass?: string;
+  textClass?: string;
+}
+
+const ChatAvatar: React.FC<ChatAvatarProps> = ({
+  value = '',
+  label,
+  sizeClass = 'w-10 h-10',
+  textClass = 'text-xs',
+}) => {
+  const [imgFailed, setImgFailed] = useState(false);
+  const trimmed = (value || '').trim();
+  const isImageSrc =
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('data:image/');
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [trimmed]);
+
+  const initials =
+    !isImageSrc && trimmed && trimmed.length <= 3
+      ? trimmed.toUpperCase()
+      : (label || 'AR').trim().slice(0, 2).toUpperCase() || 'AR';
+
+  if (isImageSrc && !imgFailed) {
+    return (
+      <img
+        src={trimmed}
+        alt={label}
+        onError={() => setImgFailed(true)}
+        referrerPolicy="no-referrer"
+        className={`${sizeClass} rounded-full object-cover border border-neutral-200 bg-neutral-100 shadow-xs shrink-0`}
+      />
+    );
+  }
+
+  return (
+    <div
+      className={`${sizeClass} rounded-full bg-neutral-900 text-white flex items-center justify-center font-bold ${textClass} uppercase shadow-xs shrink-0`}
+    >
+      {initials}
+    </div>
+  );
+};
 
 interface SwipeableConversationRowProps {
   conv: ChatConversation;
   role: 'buyer' | 'seller';
   unreadCount: number;
   isActive: boolean;
+  counterpartyAvatarUrl?: string;
   isCounterpartyOnline?: boolean;
   isCounterpartyTyping?: boolean;
   onSelect: () => void;
@@ -61,6 +120,7 @@ const SwipeableConversationRow: React.FC<SwipeableConversationRowProps> = ({
   role,
   unreadCount,
   isActive,
+  counterpartyAvatarUrl,
   isCounterpartyOnline = false,
   isCounterpartyTyping = false,
   onSelect,
@@ -76,9 +136,10 @@ const SwipeableConversationRow: React.FC<SwipeableConversationRowProps> = ({
 
   const counterpartyName = role === 'seller' ? (conv.buyerName || 'Pembeli') : conv.storeName;
   const counterpartyAvatar =
-    role === 'seller'
+    counterpartyAvatarUrl ||
+    (role === 'seller'
       ? (conv.buyerName || 'P').slice(0, 2).toUpperCase()
-      : conv.storeAvatar || conv.storeName.slice(0, 2).toUpperCase();
+      : conv.storeAvatar || conv.storeName.slice(0, 2).toUpperCase());
 
   const snapClose = () => {
     animate(x, 0, { type: 'spring', stiffness: 460, damping: 36 });
@@ -181,9 +242,12 @@ const SwipeableConversationRow: React.FC<SwipeableConversationRowProps> = ({
         }`}
       >
         <div className="relative shrink-0">
-          <div className="w-10 h-10 rounded-full bg-neutral-900 text-white flex items-center justify-center font-bold text-xs uppercase shadow-xs">
-            {counterpartyAvatar}
-          </div>
+          <ChatAvatar
+            value={counterpartyAvatar}
+            label={counterpartyName}
+            sizeClass="w-10 h-10"
+            textClass="text-xs"
+          />
           {isUnread ? (
             <span
               aria-label="Belum dibaca"
@@ -340,6 +404,7 @@ interface ChatModalProps {
   onClose: () => void;
   initialStoreName?: string;
   initialProductContext?: ChatProductContext | null;
+  initialOpenOffer?: boolean;
   userProfile: UserProfile;
   currentUserAccount?: UserAccount | null;
   products?: Product[];
@@ -374,6 +439,8 @@ interface ChatModalProps {
   }) => Promise<string | void>;
   onNotifyUser?: (notif: Omit<NotificationItem, 'id' | 'time' | 'read'>) => void;
   onReportUser?: (target: ReportTarget) => void;
+  sharedConversations?: ChatConversation[];
+  users?: UserAccount[];
 }
 
 const DEMO_BUYER_SEED_CONVS: ChatConversation[] = INITIAL_CHAT_CONVERSATIONS.map((c) => ({
@@ -389,6 +456,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
   onClose,
   initialStoreName,
   initialProductContext = null,
+  initialOpenOffer = false,
   userProfile,
   currentUserAccount = null,
   products = [],
@@ -401,10 +469,15 @@ export const ChatModal: React.FC<ChatModalProps> = ({
   onCreateChatDeal,
   onNotifyUser,
   onReportUser,
+  sharedConversations,
+  users = [],
 }) => {
   const confirm = useConfirm();
+  useBodyScrollLock(isOpen);
 
-  const [liveConversations, setLiveConversations] = useState<ChatConversation[]>([]);
+  const [liveConversations, setLiveConversations] = useState<ChatConversation[]>(
+    () => sharedConversations ?? []
+  );
   const [draftConversation, setDraftConversation] = useState<ChatConversation | null>(null);
   const [activeConvId, setActiveConvId] = useState<string>('');
   const [mobileView, setMobileView] = useState<'inbox' | 'chat'>('inbox');
@@ -458,8 +531,18 @@ export const ChatModal: React.FC<ChatModalProps> = ({
     preferredBuyerName?: string;
   } | null>(null);
 
+  // Seller-to-Buyer Rating Modal States
+  const [buyerReviewByConv, setBuyerReviewByConv] = useState<Record<string, BuyerReview | null>>({});
+  const [isBuyerRatingModalOpen, setIsBuyerRatingModalOpen] = useState<boolean>(false);
+  const [buyerRatingValue, setBuyerRatingValue] = useState<number>(5);
+  const [buyerReviewOutcome, setBuyerReviewOutcome] = useState<BuyerReviewOutcome>('Deal Lancar');
+  const [buyerReviewComment, setBuyerReviewComment] = useState<string>('');
+  const [isSavingBuyerReview, setIsSavingBuyerReview] = useState<boolean>(false);
+  const [buyerReviewNotice, setBuyerReviewNotice] = useState<string | null>(null);
+
   const [presenceMap, setPresenceMap] = useState<Record<string, UserPresence>>({});
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [chatLightboxImage, setChatLightboxImage] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -470,10 +553,24 @@ export const ChatModal: React.FC<ChatModalProps> = ({
   const typingClearTimerRef = useRef<number | null>(null);
   const lastTypingConvRef = useRef<{ convId: string; role: 'buyer' | 'seller' } | null>(null);
 
-  // Subscribe to all presences & refresh ticker when modal is open
+  const presenceTargetIdsKey = useMemo(() => {
+    const ids = new Set<string>();
+    const pool = draftConversation ? [draftConversation, ...liveConversations] : liveConversations;
+    pool.forEach((conv) => {
+      const role = getRoleInConversation(conv, userProfile);
+      const otherId = role === 'seller' ? conv.buyerId : conv.sellerId;
+      if (otherId && otherId !== userProfile.id) {
+        ids.add(otherId.trim());
+      }
+    });
+    return Array.from(ids).sort().join(',');
+  }, [liveConversations, draftConversation, userProfile]);
+
+  // Subscribe only to counterparty presences & refresh ticker when modal is open
   useEffect(() => {
     if (!isOpen || !userProfile.isRegistered) return;
-    const unsubscribe = subscribeToAllPresences(setPresenceMap);
+    const targetIds = presenceTargetIdsKey ? presenceTargetIdsKey.split(',').filter(Boolean) : [];
+    const unsubscribe = subscribeToPresencesForUserIds(targetIds, setPresenceMap);
     const intervalId = window.setInterval(() => {
       setNowMs(Date.now());
     }, 1500);
@@ -481,17 +578,27 @@ export const ChatModal: React.FC<ChatModalProps> = ({
       unsubscribe();
       window.clearInterval(intervalId);
     };
-  }, [isOpen, userProfile.isRegistered]);
+  }, [isOpen, userProfile.isRegistered, presenceTargetIdsKey]);
 
-  // Real-time Firestore conversations subscription
+  const userProfileRef = useRef(userProfile);
   useEffect(() => {
-    if (!userProfile.isRegistered) {
+    userProfileRef.current = userProfile;
+  }, [userProfile]);
+
+  // Real-time Firestore conversations subscription (reuses sharedConversations from App when provided)
+  useEffect(() => {
+    if (sharedConversations !== undefined) {
+      setLiveConversations(sharedConversations);
+      return;
+    }
+    const activeProfile = userProfileRef.current;
+    if (!activeProfile.isRegistered) {
       setLiveConversations([]);
       return;
     }
 
-    const unsubscribe = subscribeToLiveConversations(userProfile, (convs) => {
-      if (userProfile.id === 'usr-buyer-001') {
+    const unsubscribe = subscribeToLiveConversations(activeProfile, (convs) => {
+      if (activeProfile.id === 'usr-buyer-001') {
         const existingIds = new Set(convs.map((c) => c.id));
         const hiddenIds = new Set<string>();
         convs.forEach((c) => {
@@ -510,7 +617,14 @@ export const ChatModal: React.FC<ChatModalProps> = ({
     });
 
     return () => unsubscribe();
-  }, [userProfile]);
+  }, [
+    sharedConversations,
+    userProfile.isRegistered,
+    userProfile.id,
+    userProfile.brandName,
+    userProfile.sellerProfile?.brandName,
+    userProfile.name,
+  ]);
 
   const conversations = useMemo(() => {
     if (!draftConversation) return liveConversations;
@@ -559,9 +673,9 @@ export const ChatModal: React.FC<ChatModalProps> = ({
     [conversations, activeConvId]
   );
 
-  // Real-time Firestore messages subscription for active conversation
+  // Real-time Firestore messages subscription for active conversation (only while chat modal is open)
   useEffect(() => {
-    if (!userProfile.isRegistered || !activeConversation?.id) return;
+    if (!isOpen || !userProfile.isRegistered || !activeConversation?.id) return;
     const convId = activeConversation.id;
 
     const unsubscribe = subscribeToConversationMessages(convId, (msgs) => {
@@ -576,7 +690,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
     });
 
     return () => unsubscribe();
-  }, [activeConversation?.id, userProfile.isRegistered, userProfile.id]);
+  }, [isOpen, activeConversation?.id, userProfile.isRegistered, userProfile.id]);
 
   // Clear unread counter & mark incoming messages as read when viewing an open conversation
   useEffect(() => {
@@ -629,12 +743,13 @@ export const ChatModal: React.FC<ChatModalProps> = ({
       handledOpenContextRef.current = '';
       skipAutoReadConvIdRef.current = null;
       setDraftConversation(null);
+      setIsOfferOpen(false);
       return;
     }
     if (!userProfile.isRegistered) return;
 
     const contextKey = initialProductContext
-      ? `prod:${initialProductContext.id}:${userProfile.id || ''}`
+      ? `prod:${initialProductContext.id}:${userProfile.id || ''}:${initialOpenOffer ? 'offer' : 'chat'}`
       : initialStoreName
         ? `store:${initialStoreName}:${userProfile.id || ''}`
         : `inbox:${userProfile.id || ''}`;
@@ -683,6 +798,14 @@ export const ChatModal: React.FC<ChatModalProps> = ({
         setDraftConversation(null);
         setActiveConvId(existing.id);
         setMobileView('chat');
+        const isTargetSold =
+          targetProd?.listingStatus === 'sold' || (targetProd ? targetProd.stock <= 0 : false);
+        if (initialOpenOffer && !isTargetSold && existing.offerStatus !== 'accepted') {
+          setOfferPriceInput(
+            String(existing.counterPrice || existing.offeredPrice || initialProductContext.price)
+          );
+          setIsOfferOpen(true);
+        }
         return;
       }
 
@@ -728,6 +851,12 @@ export const ChatModal: React.FC<ChatModalProps> = ({
       setDraftConversation(newConv);
       setActiveConvId(deterministicId);
       setMobileView('chat');
+      const isTargetSold =
+        targetProd?.listingStatus === 'sold' || (targetProd ? targetProd.stock <= 0 : false);
+      if (initialOpenOffer && !isTargetSold) {
+        setOfferPriceInput(String(initialProductContext.price));
+        setIsOfferOpen(true);
+      }
     } else if (initialStoreName) {
       const storeKey = normalizeIdentityKey(initialStoreName);
       const matched = conversations.find(
@@ -742,7 +871,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
     } else {
       setMobileView(window.innerWidth < 640 ? 'inbox' : 'chat');
     }
-  }, [isOpen, initialProductContext, initialStoreName, userProfile, products, conversations, onNotifyUser]);
+  }, [isOpen, initialProductContext, initialOpenOffer, initialStoreName, userProfile, products, conversations, onNotifyUser]);
 
   // Auto scroll messages
   const activeMessages = activeConversation ? messagesByConv[activeConversation.id] || [] : [];
@@ -774,6 +903,33 @@ export const ChatModal: React.FC<ChatModalProps> = ({
       lastTypingSentAtRef.current = 0;
     }
   }, [isOpen]);
+
+  // Load existing seller-to-buyer testimonial (1 doc read, cached per conv) when an accepted offer is viewed by seller
+  useEffect(() => {
+    if (
+      !isOpen ||
+      !activeConversation ||
+      activeRole !== 'seller' ||
+      activeConversation.offerStatus !== 'accepted'
+    ) {
+      return;
+    }
+    const convId = activeConversation.id;
+    if (Object.prototype.hasOwnProperty.call(buyerReviewByConv, convId)) {
+      return;
+    }
+    let cancelled = false;
+    void getBuyerReviewForConversation(convId).then((existing) => {
+      if (cancelled) return;
+      setBuyerReviewByConv((prev) => ({
+        ...prev,
+        [convId]: existing,
+      }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, activeConversation?.id, activeConversation?.offerStatus, activeRole, buyerReviewByConv]);
 
   const activeFullProduct = useMemo(
     () => products.find((p) => p.id === activeConversation?.product.id),
@@ -1216,7 +1372,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
       setAttachedImage(null);
     }
 
-    const ok = await sendMessageCore(text || 'Lampiran foto produk', {
+    const ok = await sendMessageCore(text || '', {
       image: imgSnapshot || undefined,
     });
 
@@ -1735,6 +1891,99 @@ export const ChatModal: React.FC<ChatModalProps> = ({
     }
   };
 
+  const activeBuyerReview = activeConversation ? buyerReviewByConv[activeConversation.id] ?? null : null;
+
+  const handleOpenBuyerRatingModal = () => {
+    if (!activeConversation || activeRole !== 'seller') return;
+    if (activeBuyerReview) {
+      setBuyerRatingValue(activeBuyerReview.rating);
+      setBuyerReviewOutcome(activeBuyerReview.outcomeTag);
+      setBuyerReviewComment(activeBuyerReview.comment);
+    } else {
+      setBuyerRatingValue(5);
+      setBuyerReviewOutcome('Deal Lancar');
+      setBuyerReviewComment('');
+    }
+    setIsBuyerRatingModalOpen(true);
+  };
+
+  const handleSubmitBuyerReview = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeConversation || activeRole !== 'seller') return;
+
+    const trimmedComment = buyerReviewComment.trim() || buyerReviewOutcome;
+    const buyerName = (activeConversation.buyerName || 'Pembeli').trim();
+    const resolvedBuyerId =
+      (activeConversation.buyerId || '').trim() ||
+      getAllUsersFromDb().find(
+        (u) => normalizeIdentityKey(u.name) === normalizeIdentityKey(buyerName)
+      )?.id ||
+      `buyer-${normalizeIdentityKey(buyerName) || activeConversation.id}`;
+
+    const ok = await confirm({
+      title: activeBuyerReview ? 'Perbarui Rating Pembeli' : 'Kirim Rating Pembeli',
+      message: `Simpan rating ${buyerRatingValue}/5 (${buyerReviewOutcome}) untuk ${buyerName}? Testimoni ini akan tampil di profil pembeli.`,
+      confirmLabel: activeBuyerReview ? 'Simpan Perubahan' : 'Kirim Rating',
+      tone: buyerReviewOutcome === 'No-Show / Hit & Run' ? 'warning' : 'default',
+    });
+    if (!ok) return;
+
+    setIsSavingBuyerReview(true);
+    try {
+      const sellerId =
+        activeConversation.sellerId ||
+        activeConversation.product.sellerId ||
+        userProfile.id ||
+        'seller';
+      const sellerName =
+        activeConversation.storeName ||
+        userProfile.brandName ||
+        userProfile.name ||
+        'Penjual';
+
+      const saved = await saveBuyerReviewInFirestore(
+        {
+          id: activeBuyerReview?.id || buildBuyerReviewId(activeConversation.id),
+          conversationId: activeConversation.id,
+          buyerId: resolvedBuyerId,
+          buyerName,
+          sellerId,
+          sellerName,
+          sellerAvatar: userProfile.avatarUrl,
+          productId: activeConversation.product.id,
+          productName: activeConversation.product.name,
+          agreedPrice: activeConversation.offeredPrice || activeConversation.product.price,
+          rating: buyerRatingValue,
+          outcomeTag: buyerReviewOutcome,
+          comment: trimmedComment,
+          date: 'Baru saja',
+          createdAtIso: activeBuyerReview?.createdAtIso || new Date().toISOString(),
+        },
+        activeBuyerReview
+      );
+
+      setBuyerReviewByConv((prev) => ({
+        ...prev,
+        [activeConversation.id]: saved,
+      }));
+      setIsBuyerRatingModalOpen(false);
+      setBuyerReviewNotice(
+        activeBuyerReview
+          ? 'Rating pembeli berhasil diperbarui di profil pembeli.'
+          : 'Rating & testimoni pembeli berhasil disimpan ke profil pembeli.'
+      );
+      window.setTimeout(() => {
+        setBuyerReviewNotice(null);
+      }, 4000);
+    } catch (err) {
+      setComposerError(
+        err instanceof Error ? err.message : 'Gagal menyimpan rating pembeli ke server.'
+      );
+    } finally {
+      setIsSavingBuyerReview(false);
+    }
+  };
+
   const setQuickDiscount = (pct: number) => {
     if (!activeConversation) return;
     const base = activeConversation.product.price;
@@ -1752,15 +2001,33 @@ export const ChatModal: React.FC<ChatModalProps> = ({
     } catch {}
   };
 
+  const resolveCounterpartyAvatar = (conv: ChatConversation, role: 'buyer' | 'seller'): string => {
+    const userSource = users.length > 0 ? users : getAllUsersFromDb();
+    if (role === 'seller') {
+      const buyerUser = userSource.find((u) => conv.buyerId && u.id === conv.buyerId);
+      if (buyerUser?.avatarUrl) return buyerUser.avatarUrl;
+      return (conv.buyerName || 'P').slice(0, 2).toUpperCase();
+    }
+    const sellerUid = conv.sellerId || conv.product?.sellerId;
+    const sellerUser = userSource.find(
+      (u) =>
+        (sellerUid && u.id === sellerUid) ||
+        (u.sellerProfile?.brandName || u.name || '').trim().toLowerCase() ===
+          (conv.storeName || '').trim().toLowerCase()
+    );
+    if (sellerUser?.avatarUrl) return sellerUser.avatarUrl;
+    const prod = products.find((p) => p.id === conv.product?.id);
+    if (prod?.sellerAvatar) return prod.sellerAvatar;
+    return conv.storeAvatar || conv.storeName.slice(0, 2).toUpperCase();
+  };
+
   const activeCounterpartyName = activeConversation
     ? activeRole === 'seller'
       ? activeConversation.buyerName || 'Pembeli'
       : activeConversation.storeName
     : '';
   const activeCounterpartyAvatar = activeConversation
-    ? activeRole === 'seller'
-      ? (activeConversation.buyerName || 'P').slice(0, 2).toUpperCase()
-      : activeConversation.storeAvatar || activeConversation.storeName.slice(0, 2).toUpperCase()
+    ? resolveCounterpartyAvatar(activeConversation, activeRole)
     : 'AR';
 
   const activeCounterpartyId = activeConversation
@@ -1792,7 +2059,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={AROOS_BACKDROP_TRANSITION}
-          className="fixed inset-0 z-50 overflow-hidden bg-neutral-950/60 backdrop-blur-sm flex items-center justify-center p-0 sm:p-4 select-none"
+          className="fixed inset-0 z-50 overflow-hidden bg-neutral-950/60 backdrop-blur-sm flex items-center justify-center p-0 sm:p-3 lg:p-5 select-none"
           onClick={onClose}
         >
           <motion.div
@@ -1802,13 +2069,13 @@ export const ChatModal: React.FC<ChatModalProps> = ({
             animate="animate"
             exit="exit"
             transition={AROOS_MODAL_TRANSITION}
-            className="relative bg-white text-neutral-900 w-full max-w-5xl h-[100dvh] sm:h-[86vh] sm:rounded-3xl shadow-2xl overflow-hidden border border-neutral-200/90 flex flex-col font-sans"
+            className="relative bg-white text-neutral-900 w-full max-w-[1440px] h-[100dvh] sm:h-[92vh] sm:rounded-3xl shadow-2xl overflow-hidden border border-neutral-200/90 flex flex-col font-sans"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex-1 flex overflow-hidden">
               {/* LEFT COLUMN: INBOX */}
               <div
-                className={`w-full sm:w-[360px] md:w-[380px] bg-neutral-50/70 border-r border-neutral-200/80 flex flex-col shrink-0 ${
+                className={`w-full sm:w-[270px] md:w-[300px] lg:w-[330px] bg-neutral-50/70 border-r border-neutral-200/80 flex flex-col shrink-0 ${
                   mobileView === 'chat' ? 'hidden sm:flex' : 'flex'
                 }`}
               >
@@ -1817,7 +2084,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
                       <h2 className="text-base sm:text-lg font-bold tracking-tight text-neutral-900">
-                        Chat &amp; Negosiasi
+                        Chat
                       </h2>
                       {totalUnreadCount > 0 ? (
                         <span className="px-2 py-0.5 bg-red-600 text-white rounded-full text-[10px] font-bold tabular-nums whitespace-nowrap">
@@ -1829,9 +2096,6 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                         </span>
                       )}
                     </div>
-                    <p className="text-xs text-neutral-500 mt-0.5">
-                      Transaksi langsung pembeli &amp; penjual
-                    </p>
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -1965,6 +2229,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                             role={r}
                             unreadCount={unread}
                             isActive={conv.id === activeConversation?.id}
+                            counterpartyAvatarUrl={resolveCounterpartyAvatar(conv, r)}
                             isCounterpartyOnline={rowPresence.isOnline}
                             isCounterpartyTyping={rowIsTyping}
                             onSelect={() => {
@@ -2030,7 +2295,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                 {activeConversation ? (
                   <>
                     {/* Top Bar: Counterparty Header with Live Presence & Report */}
-                    <div className="px-3.5 sm:px-4 py-3 bg-white border-b border-neutral-200/80 flex items-center justify-between gap-2 shrink-0">
+                    <div className="px-3.5 sm:px-5 py-2.5 bg-white border-b border-neutral-200/80 flex items-center justify-between gap-2 shrink-0">
                       <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
                         <button
                           type="button"
@@ -2042,9 +2307,12 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                         </button>
 
                         <div className="relative shrink-0">
-                          <div className="w-9 h-9 rounded-full bg-neutral-900 text-white flex items-center justify-center font-bold text-xs uppercase shadow-xs">
-                            {activeCounterpartyAvatar}
-                          </div>
+                          <ChatAvatar
+                            value={activeCounterpartyAvatar}
+                            label={activeCounterpartyName}
+                            sizeClass="w-9 h-9"
+                            textClass="text-xs"
+                          />
                           {activePresenceInfo.isOnline && (
                             <span
                               aria-label="Aktif sekarang"
@@ -2055,17 +2323,31 @@ export const ChatModal: React.FC<ChatModalProps> = ({
 
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
-                            {activeRole === 'buyer' && onOpenStore ? (
+                            {onOpenStore &&
+                            (activeRole === 'buyer' ||
+                              Boolean(activeConversation.buyerId || activeConversation.buyerName)) ? (
                               <button
                                 type="button"
                                 onClick={() => {
                                   onClose();
-                                  onOpenStore(
-                                    activeConversation.storeName,
-                                    activeConversation.sellerId || activeConversation.product?.sellerId
-                                  );
+                                  if (activeRole === 'buyer') {
+                                    onOpenStore(
+                                      activeConversation.storeName,
+                                      activeConversation.sellerId || activeConversation.product?.sellerId
+                                    );
+                                  } else {
+                                    onOpenStore(
+                                      activeConversation.buyerName || activeCounterpartyName,
+                                      activeConversation.buyerId
+                                    );
+                                  }
                                 }}
                                 className="font-bold text-xs sm:text-sm text-neutral-900 hover:underline underline-offset-2 truncate cursor-pointer text-left"
+                                title={
+                                  activeRole === 'seller'
+                                    ? 'Lihat profil & testimoni pembeli'
+                                    : 'Lihat etalase penjual'
+                                }
                               >
                                 {activeCounterpartyName}
                               </button>
@@ -2160,310 +2442,356 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                       </div>
                     </div>
 
-                    {/* CLEAN RESPONSIVE ITEM DISKUSI SECTION (Mobile & Desktop) */}
-                    <div className="px-3.5 sm:px-4 py-3 bg-neutral-50/90 border-b border-neutral-200/80 space-y-2.5 shrink-0">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="relative w-12 h-12 rounded-xl overflow-hidden bg-neutral-200 border border-neutral-200 shrink-0 shadow-2xs">
-                          <img
-                            src={activeConversation.product.image}
-                            alt=""
-                            className="w-full h-full object-cover"
-                            referrerPolicy="no-referrer"
-                          />
-                        </div>
+                    {/* CLEAN COMPACT ITEM DISKUSI SECTION (Single-row on wide screens, compact on mobile) */}
+                    <div className="px-3 sm:px-4 py-1.5 bg-neutral-50/90 border-b border-neutral-200/80 space-y-1.5 shrink-0">
+                      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-1.5">
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          <div className="relative w-8 h-8 rounded-md overflow-hidden bg-neutral-200 border border-neutral-200 shrink-0">
+                            <img
+                              src={activeConversation.product.image}
+                              alt=""
+                              className="w-full h-full object-cover"
+                              referrerPolicy="no-referrer"
+                            />
+                          </div>
 
-                        <div className="min-w-0 flex-1">
-                          {(activeConversation.dealOrderId ||
-                            activeConversation.offerStatus === 'accepted' ||
-                            (activeConversation.offerStatus === 'countered' && activeConversation.counterPrice) ||
-                            (activeConversation.offerStatus === 'pending' && activeConversation.offeredPrice) ||
-                            activeConversation.offerStatus === 'rejected') && (
-                            <div className="flex items-center gap-1.5 flex-wrap mb-0.5">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <h4 className="text-[11px] sm:text-xs font-bold text-neutral-900 truncate leading-tight">
+                                {activeConversation.product.name}
+                              </h4>
                               {activeConversation.dealOrderId ? (
-                                <span className="text-[10px] font-semibold text-emerald-700 whitespace-nowrap">
-                                  Deal Tercatat
+                                <span className="text-[10px] font-semibold text-emerald-700 whitespace-nowrap shrink-0">
+                                  · Deal Tercatat
                                 </span>
                               ) : activeConversation.offerStatus === 'accepted' ? (
-                                <span className="text-[10px] font-semibold text-emerald-700 whitespace-nowrap">
-                                  Tawaran Disetujui
+                                <span className="text-[10px] font-semibold text-emerald-700 whitespace-nowrap shrink-0">
+                                  · Tawaran Disetujui
                                 </span>
                               ) : activeConversation.offerStatus === 'countered' && activeConversation.counterPrice ? (
-                                <span className="text-[10px] font-semibold text-blue-700 whitespace-nowrap tabular-nums">
-                                  Balasan Rp {activeConversation.counterPrice.toLocaleString('id-ID')}
+                                <span className="text-[10px] font-semibold text-blue-700 whitespace-nowrap tabular-nums shrink-0">
+                                  · Balasan Rp {activeConversation.counterPrice.toLocaleString('id-ID')}
                                 </span>
                               ) : activeConversation.offerStatus === 'pending' && activeConversation.offeredPrice ? (
-                                <span className="text-[10px] font-semibold text-amber-700 whitespace-nowrap tabular-nums">
-                                  Tawaran Rp {activeConversation.offeredPrice.toLocaleString('id-ID')}
+                                <span className="text-[10px] font-semibold text-amber-700 whitespace-nowrap tabular-nums shrink-0">
+                                  · Tawaran Rp {activeConversation.offeredPrice.toLocaleString('id-ID')}
                                 </span>
                               ) : activeConversation.offerStatus === 'rejected' ? (
-                                <span className="text-[10px] font-semibold text-neutral-500 whitespace-nowrap">
-                                  Tawaran Ditolak
+                                <span className="text-[10px] font-semibold text-neutral-500 whitespace-nowrap shrink-0">
+                                  · Ditolak
                                 </span>
                               ) : null}
                             </div>
-                          )}
 
-                          <h4 className="text-xs sm:text-sm font-bold text-neutral-900 truncate leading-snug">
-                            {activeConversation.product.name}
-                          </h4>
-
-                          <div className="flex items-center gap-2 text-xs mt-0.5 tabular-nums flex-wrap">
-                            {activeConversation.offerStatus === 'accepted' && activeConversation.offeredPrice ? (
-                              <>
-                                <span className="text-neutral-400 line-through text-[11px] whitespace-nowrap">
+                            <div className="flex items-center gap-1.5 text-[11px] leading-tight tabular-nums mt-0.5">
+                              {activeConversation.offerStatus === 'accepted' && activeConversation.offeredPrice ? (
+                                <>
+                                  <span className="text-neutral-400 line-through text-[10px] whitespace-nowrap">
+                                    Rp {activeConversation.product.price.toLocaleString('id-ID')}
+                                  </span>
+                                  <span className="text-emerald-700 font-bold whitespace-nowrap">
+                                    Rp {activeConversation.offeredPrice.toLocaleString('id-ID')}
+                                  </span>
+                                </>
+                              ) : activeConversation.offerStatus === 'countered' && activeConversation.counterPrice ? (
+                                <>
+                                  <span className="text-neutral-400 line-through text-[10px] whitespace-nowrap">
+                                    Rp {activeConversation.product.price.toLocaleString('id-ID')}
+                                  </span>
+                                  <span className="text-blue-700 font-bold whitespace-nowrap">
+                                    Rp {activeConversation.counterPrice.toLocaleString('id-ID')}
+                                  </span>
+                                </>
+                              ) : (
+                                <span className="text-neutral-900 font-bold whitespace-nowrap">
                                   Rp {activeConversation.product.price.toLocaleString('id-ID')}
                                 </span>
-                                <span className="text-emerald-700 font-bold whitespace-nowrap">
-                                  Rp {activeConversation.offeredPrice.toLocaleString('id-ID')}
-                                </span>
-                              </>
-                            ) : activeConversation.offerStatus === 'countered' && activeConversation.counterPrice ? (
-                              <>
-                                <span className="text-neutral-400 line-through text-[11px] whitespace-nowrap">
-                                  Rp {activeConversation.product.price.toLocaleString('id-ID')}
-                                </span>
-                                <span className="text-blue-700 font-bold whitespace-nowrap">
-                                  Rp {activeConversation.counterPrice.toLocaleString('id-ID')}
-                                </span>
-                              </>
-                            ) : (
-                              <span className="text-neutral-900 font-bold whitespace-nowrap">
-                                Rp {activeConversation.product.price.toLocaleString('id-ID')}
-                              </span>
-                            )}
+                              )}
+                            </div>
                           </div>
+
+                          {onSelectProduct && (
+                            <button
+                              type="button"
+                              onClick={() => onSelectProduct(activeConversation.product.id)}
+                              className="w-6 h-6 flex items-center justify-center text-neutral-500 hover:text-neutral-900 bg-white border border-neutral-200/80 hover:border-neutral-300 rounded-md transition-colors cursor-pointer shrink-0 md:hidden"
+                              title="Lihat Detail Produk"
+                              aria-label="Lihat Detail Produk"
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                            </button>
+                          )}
                         </div>
 
-                        {onSelectProduct && (
-                          <button
-                            type="button"
-                            onClick={() => onSelectProduct(activeConversation.product.id)}
-                            className="w-9 h-9 flex items-center justify-center text-neutral-500 hover:text-neutral-900 bg-white border border-neutral-200/80 hover:border-neutral-300 rounded-xl transition-colors cursor-pointer shrink-0 shadow-2xs"
-                            title="Lihat Detail Produk"
-                            aria-label="Lihat Detail Produk"
-                          >
-                            <ExternalLink className="w-4 h-4" />
-                          </button>
-                        )}
-                      </div>
-
-                      {/* Clean Compact Action Bar: Role-Aware (Buyer vs Seller) */}
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {activeRole === 'buyer' ? (
-                          <>
-                            {activeConversation.dealOrderId ? (
-                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg text-[11px] font-semibold">
-                                <Handshake className="w-3 h-3" />
-                                <span>Deal Sudah Tercatat di Pesanan</span>
-                              </span>
-                            ) : activeConversation.offerStatus === 'accepted' && activeConversation.offeredPrice ? (
-                              <>
-                                {onCreateChatDeal && !isActiveProductSoldOut && (
-                                  <button
-                                    type="button"
-                                    onClick={handleOpenDealModal}
-                                    className="flex-1 sm:flex-initial h-8 px-3 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold rounded-lg transition-all active:scale-95 cursor-pointer shadow-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
-                                  >
-                                    <Handshake className="w-3.5 h-3.5" />
-                                    <span>Catat Deal (Rp {activeConversation.offeredPrice.toLocaleString('id-ID')})</span>
-                                  </button>
-                                )}
-                              </>
-                            ) : activeConversation.offerStatus === 'countered' && activeConversation.counterPrice ? (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={handleBuyerAcceptCounter}
-                                  className="flex-1 sm:flex-initial h-8 px-3 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold rounded-lg transition-all active:scale-95 cursor-pointer shadow-xs inline-flex items-center justify-center gap-1 whitespace-nowrap"
-                                >
-                                  <Check className="w-3.5 h-3.5" />
-                                  <span>Setuju Rp {activeConversation.counterPrice.toLocaleString('id-ID')}</span>
-                                </button>
-                                {!isActiveProductSoldOut && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setOfferPriceInput(String(activeConversation.counterPrice || activeConversation.product.price));
-                                      setIsOfferOpen(true);
-                                    }}
-                                    className="h-8 px-3 bg-white hover:bg-neutral-100 text-neutral-800 border border-neutral-200 text-[11px] font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-                                  >
-                                    Tawar Ulang
-                                  </button>
-                                )}
-                              </>
-                            ) : activeConversation.offerStatus === 'pending' ? (
-                              <>
-                                <span className="inline-flex items-center gap-1.5 h-8 px-2.5 bg-amber-50 text-amber-800 border border-amber-200 rounded-lg text-[11px] font-semibold">
-                                  <Clock className="w-3 h-3" />
-                                  <span>Menunggu respons penjual</span>
+                        {/* Clean Compact Action Bar: Role-Aware (Buyer vs Seller) */}
+                        <div className="flex flex-wrap items-center gap-1 shrink-0">
+                          {activeRole === 'buyer' ? (
+                            <>
+                              {activeConversation.dealOrderId ? (
+                                <span className="inline-flex items-center gap-1 h-6 px-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-md text-[10px] font-semibold">
+                                  <Handshake className="w-3 h-3" />
+                                  <span>Deal Tercatat</span>
                                 </span>
-                                {!isActiveProductSoldOut && (
+                              ) : activeConversation.offerStatus === 'accepted' && activeConversation.offeredPrice ? (
+                                <>
+                                  {onCreateChatDeal && !isActiveProductSoldOut && (
+                                    <button
+                                      type="button"
+                                      onClick={handleOpenDealModal}
+                                      className="h-6 px-2 bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-semibold rounded-md transition-all active:scale-95 cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap"
+                                    >
+                                      <Handshake className="w-3 h-3" />
+                                      <span>Catat Deal</span>
+                                    </button>
+                                  )}
+                                </>
+                              ) : activeConversation.offerStatus === 'countered' && activeConversation.counterPrice ? (
+                                <>
                                   <button
                                     type="button"
-                                    onClick={() => {
-                                      setOfferPriceInput(
-                                        String(activeConversation.offeredPrice || activeConversation.product.price)
-                                      );
-                                      setIsOfferOpen(true);
-                                    }}
-                                    className="h-8 px-2.5 bg-white hover:bg-neutral-100 text-neutral-800 border border-neutral-200 text-[11px] font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                                    onClick={handleBuyerAcceptCounter}
+                                    className="h-6 px-2 bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-semibold rounded-md transition-all active:scale-95 cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap"
                                   >
-                                    Ubah Tawaran
+                                    <Check className="w-3 h-3" />
+                                    <span>Setuju Rp {activeConversation.counterPrice.toLocaleString('id-ID')}</span>
                                   </button>
-                                )}
-                              </>
-                            ) : (
-                              !isActiveProductSoldOut && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setOfferPriceInput(String(activeConversation.product.price));
-                                    setIsOfferOpen(true);
-                                  }}
-                                  className="w-full sm:w-auto h-8 px-3.5 bg-neutral-900 hover:bg-neutral-800 text-white text-[11px] font-semibold rounded-lg transition-all active:scale-95 cursor-pointer shadow-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
-                                >
-                                  <Tag className="w-3 h-3" />
-                                  <span>Ajukan Tawaran</span>
-                                </button>
-                              )
-                            )}
-                          </>
-                        ) : (
-                          /* SELLER ACTIONS (Compact Grid on Mobile, Inline on Desktop) */
-                          <>
-                            {activeConversation.offerStatus === 'pending' && (
-                              <div className="grid grid-cols-3 sm:flex items-center gap-1.5 w-full sm:w-auto">
-                                <button
-                                  type="button"
-                                  onClick={() => handleSellerRespondOffer('accepted')}
-                                  className="h-8 px-2 sm:px-3 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold rounded-lg cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap shadow-xs transition-colors"
-                                >
-                                  <Check className="w-3 h-3 shrink-0" />
-                                  <span>Terima</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setCounterPriceInput(
-                                      String(
-                                        Math.round(
-                                          ((activeConversation.offeredPrice || activeConversation.product.price) +
-                                            activeConversation.product.price) /
-                                            2
-                                        )
-                                      )
-                                    );
-                                    setIsCounterOpen(true);
-                                  }}
-                                  className="h-8 px-2 sm:px-3 bg-neutral-900 hover:bg-neutral-800 text-white text-[11px] font-semibold rounded-lg cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap shadow-xs transition-colors"
-                                >
-                                  <Tag className="w-3 h-3 shrink-0" />
-                                  <span className="truncate">Harga Balasan</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleSellerRespondOffer('rejected')}
-                                  className="h-8 px-2 sm:px-3 bg-white hover:bg-red-50 text-red-600 border border-red-200 text-[11px] font-semibold rounded-lg cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors"
-                                >
-                                  <XCircle className="w-3 h-3 shrink-0" />
-                                  <span>Tolak</span>
-                                </button>
-                              </div>
-                            )}
-
-                            {activeConversation.offerStatus === 'countered' && activeConversation.counterPrice && (
-                              <span className="inline-flex items-center gap-1.5 h-8 px-2.5 bg-blue-50 text-blue-700 border border-blue-200 rounded-lg text-[11px] font-semibold">
-                                <Clock className="w-3 h-3 shrink-0" />
-                                <span>Menunggu pembeli setujui Rp {activeConversation.counterPrice.toLocaleString('id-ID')}</span>
-                              </span>
-                            )}
-
-                            {activeConversation.dealOrderId ? (
-                              <span className="inline-flex items-center gap-1.5 h-8 px-2.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg text-[11px] font-semibold">
-                                <Handshake className="w-3 h-3 shrink-0" />
-                                <span>Deal Tercatat</span>
-                              </span>
-                            ) : (
-                              <>
-                                {activeConversation.offerStatus === 'accepted' && onCreateChatDeal && !isActiveProductSoldOut && (
-                                  <button
-                                    type="button"
-                                    onClick={handleOpenDealModal}
-                                    className="h-8 px-3 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold rounded-lg transition-all cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap shadow-xs"
-                                  >
-                                    <Handshake className="w-3.5 h-3.5 shrink-0" />
-                                    <span>Catat Deal (Rp {agreedOrOriginalPrice.toLocaleString('id-ID')})</span>
-                                  </button>
-                                )}
-
-                                {onReserveProduct && !isActiveProductSoldOut && (
-                                  activeFullProduct?.listingStatus === 'reserved' ? (
+                                  {!isActiveProductSoldOut && (
                                     <button
                                       type="button"
                                       onClick={() => {
-                                        if (activeFullProduct) {
+                                        setOfferPriceInput(String(activeConversation.counterPrice || activeConversation.product.price));
+                                        setIsOfferOpen(true);
+                                      }}
+                                      className="h-6 px-2 bg-white hover:bg-neutral-100 text-neutral-800 border border-neutral-200 text-[10px] font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                                    >
+                                      Tawar Ulang
+                                    </button>
+                                  )}
+                                </>
+                              ) : activeConversation.offerStatus === 'pending' ? (
+                                <>
+                                  <span className="inline-flex items-center gap-1 h-6 px-2 bg-amber-50 text-amber-800 border border-amber-200 rounded-md text-[10px] font-semibold">
+                                    <Clock className="w-2.5 h-2.5" />
+                                    <span>Menunggu penjual</span>
+                                  </span>
+                                  {!isActiveProductSoldOut && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOfferPriceInput(
+                                          String(activeConversation.offeredPrice || activeConversation.product.price)
+                                        );
+                                        setIsOfferOpen(true);
+                                      }}
+                                      className="h-6 px-2 bg-white hover:bg-neutral-100 text-neutral-800 border border-neutral-200 text-[10px] font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                                    >
+                                      Ubah Tawaran
+                                    </button>
+                                  )}
+                                </>
+                              ) : (
+                                !isActiveProductSoldOut && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOfferPriceInput(String(activeConversation.product.price));
+                                      setIsOfferOpen(true);
+                                    }}
+                                    className="h-6 px-2.5 bg-neutral-900 hover:bg-neutral-800 text-white text-[10px] font-semibold rounded-md transition-all active:scale-95 cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap"
+                                  >
+                                    <Tag className="w-2.5 h-2.5" />
+                                    <span>Ajukan Tawaran</span>
+                                  </button>
+                                )
+                              )}
+                            </>
+                          ) : (
+                            /* SELLER ACTIONS (Compact Single-Line Ready) */
+                            <>
+                              {activeConversation.offerStatus === 'pending' && (
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSellerRespondOffer('accepted')}
+                                    className="h-6 px-2 bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-semibold rounded-md cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors"
+                                  >
+                                    <Check className="w-2.5 h-2.5 shrink-0" />
+                                    <span>Terima</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setCounterPriceInput(
+                                        String(
+                                          Math.round(
+                                            ((activeConversation.offeredPrice || activeConversation.product.price) +
+                                              activeConversation.product.price) /
+                                              2
+                                          )
+                                        )
+                                      );
+                                      setIsCounterOpen(true);
+                                    }}
+                                    className="h-6 px-2 bg-neutral-900 hover:bg-neutral-800 text-white text-[10px] font-semibold rounded-md cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors"
+                                  >
+                                    <Tag className="w-2.5 h-2.5 shrink-0" />
+                                    <span>Balas</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSellerRespondOffer('rejected')}
+                                    className="h-6 px-2 bg-white hover:bg-red-50 text-red-600 border border-red-200 text-[10px] font-semibold rounded-md cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors"
+                                  >
+                                    <XCircle className="w-2.5 h-2.5 shrink-0" />
+                                    <span>Tolak</span>
+                                  </button>
+                                </div>
+                              )}
+
+                              {activeConversation.offerStatus === 'countered' && activeConversation.counterPrice && (
+                                <span className="inline-flex items-center gap-1 h-6 px-2 bg-blue-50 text-blue-700 border border-blue-200 rounded-md text-[10px] font-semibold">
+                                  <Clock className="w-2.5 h-2.5 shrink-0" />
+                                  <span>Menunggu Rp {activeConversation.counterPrice.toLocaleString('id-ID')}</span>
+                                </span>
+                              )}
+
+                              {activeConversation.dealOrderId ? (
+                                <span className="inline-flex items-center gap-1 h-6 px-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-md text-[10px] font-semibold">
+                                  <Handshake className="w-2.5 h-2.5 shrink-0" />
+                                  <span>Deal Tercatat</span>
+                                </span>
+                              ) : (
+                                <>
+                                  {activeConversation.offerStatus === 'accepted' && onCreateChatDeal && !isActiveProductSoldOut && (
+                                    <button
+                                      type="button"
+                                      onClick={handleOpenDealModal}
+                                      className="h-6 px-2 bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-semibold rounded-md transition-all cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap"
+                                    >
+                                      <Handshake className="w-2.5 h-2.5 shrink-0" />
+                                      <span>Catat Deal</span>
+                                    </button>
+                                  )}
+
+                                  {onReserveProduct && !isActiveProductSoldOut && (
+                                    activeFullProduct?.listingStatus === 'reserved' ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          if (activeFullProduct) {
+                                            setReservePickerTarget({
+                                              product: activeFullProduct,
+                                              preferredBuyerId: activeConversation.buyerId,
+                                              preferredBuyerName: activeConversation.buyerName,
+                                            });
+                                          }
+                                        }}
+                                        className="h-6 px-2 bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-[10px] font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap inline-flex items-center justify-center gap-1"
+                                      >
+                                        <span>
+                                          Reserved
+                                          {activeFullProduct.reservedByUserName
+                                            ? ` (${activeFullProduct.reservedByUserName})`
+                                            : ''}
+                                        </span>
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const targetProd: Product = activeFullProduct || {
+                                            id: activeConversation.product.id,
+                                            name: activeConversation.product.name,
+                                            brand: activeConversation.storeName,
+                                            sellerBrandName: activeConversation.storeName,
+                                            sellerId:
+                                              activeConversation.sellerId ||
+                                              activeConversation.product.sellerId,
+                                            brandCity: 'Indonesia',
+                                            category: 'Atasan',
+                                            price: activeConversation.product.price,
+                                            stock: 1,
+                                            sku: activeConversation.product.id,
+                                            barcode: '',
+                                            sizes: ['Standar'],
+                                            colors: ['Default'],
+                                            image: activeConversation.product.image,
+                                            description: '',
+                                            rating: 0,
+                                            reviewsCount: 0,
+                                            verifiedBrand: true,
+                                          };
                                           setReservePickerTarget({
-                                            product: activeFullProduct,
+                                            product: targetProd,
                                             preferredBuyerId: activeConversation.buyerId,
                                             preferredBuyerName: activeConversation.buyerName,
                                           });
-                                        }
-                                      }}
-                                      className="h-7 sm:h-8 px-2.5 bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-[11px] font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap inline-flex items-center justify-center gap-1"
-                                    >
-                                      <span>
-                                        Reserved
-                                        {activeFullProduct.reservedByUserName
-                                          ? ` (${activeFullProduct.reservedByUserName})`
-                                          : ''}
-                                      </span>
-                                    </button>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        const targetProd: Product = activeFullProduct || {
-                                          id: activeConversation.product.id,
-                                          name: activeConversation.product.name,
-                                          brand: activeConversation.storeName,
-                                          sellerBrandName: activeConversation.storeName,
-                                          sellerId:
-                                            activeConversation.sellerId ||
-                                            activeConversation.product.sellerId,
-                                          brandCity: 'Indonesia',
-                                          category: 'Atasan',
-                                          price: activeConversation.product.price,
-                                          stock: 1,
-                                          sku: activeConversation.product.id,
-                                          barcode: '',
-                                          sizes: ['Standar'],
-                                          colors: ['Default'],
-                                          image: activeConversation.product.image,
-                                          description: '',
-                                          rating: 5,
-                                          reviewsCount: 0,
-                                          verifiedBrand: true,
-                                        };
-                                        setReservePickerTarget({
-                                          product: targetProd,
-                                          preferredBuyerId: activeConversation.buyerId,
-                                          preferredBuyerName: activeConversation.buyerName,
-                                        });
-                                      }}
-                                      className={`h-7 sm:h-8 px-2.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap inline-flex items-center justify-center ${
-                                        activeConversation.offerStatus === 'pending' ? 'w-full sm:w-auto' : ''
-                                      }`}
-                                    >
-                                      Tandai Reserved
-                                    </button>
-                                  )
-                                )}
-                              </>
-                            )}
-                          </>
-                        )}
+                                        }}
+                                        className="h-6 px-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap inline-flex items-center justify-center"
+                                      >
+                                        Tandai Reserved
+                                      </button>
+                                    )
+                                  )}
+                                </>
+                              )}
+
+                              {activeConversation.offerStatus === 'accepted' && (
+                                <button
+                                  type="button"
+                                  onClick={handleOpenBuyerRatingModal}
+                                  className={`h-6 px-2 text-[10px] font-semibold rounded-md transition-all active:scale-95 cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap border ${
+                                    activeBuyerReview
+                                      ? activeBuyerReview.outcomeTag === 'No-Show / Hit & Run'
+                                        ? 'bg-red-50 hover:bg-red-100 text-red-700 border-red-200'
+                                        : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200'
+                                      : 'bg-neutral-900 hover:bg-neutral-800 text-white border-neutral-900'
+                                  }`}
+                                >
+                                  <Star
+                                    className={`w-2.5 h-2.5 shrink-0 ${
+                                      activeBuyerReview
+                                        ? 'text-amber-500 fill-amber-400'
+                                        : 'text-amber-400 fill-amber-400'
+                                    }`}
+                                  />
+                                  <span>
+                                    {activeBuyerReview
+                                      ? `Rating (${activeBuyerReview.rating}★)`
+                                      : 'Beri Rating'}
+                                  </span>
+                                </button>
+                              )}
+                            </>
+                          )}
+
+                          {onSelectProduct && (
+                            <button
+                              type="button"
+                              onClick={() => onSelectProduct(activeConversation.product.id)}
+                              className="hidden md:flex w-6 h-6 items-center justify-center text-neutral-500 hover:text-neutral-900 bg-white border border-neutral-200/80 hover:border-neutral-300 rounded-md transition-colors cursor-pointer shrink-0"
+                              title="Lihat Detail Produk"
+                              aria-label="Lihat Detail Produk"
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
                       </div>
+
+                      {buyerReviewNotice && (
+                        <div className="px-3 py-2 bg-emerald-50 border border-emerald-200 rounded-xl text-[11px] font-medium text-emerald-800 flex items-center justify-between gap-2">
+                          <span>{buyerReviewNotice}</span>
+                          <button
+                            type="button"
+                            onClick={() => setBuyerReviewNotice(null)}
+                            className="text-emerald-600 hover:text-emerald-900 cursor-pointer"
+                            aria-label="Tutup pemberitahuan"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
                     </div>
 
                     {/* MESSAGES FLOW AREA */}
@@ -2490,13 +2818,18 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                             className={`flex items-end gap-2.5 ${isOwnMessage ? 'justify-end' : 'justify-start'}`}
                           >
                             {!isOwnMessage && (
-                              <div className="w-7 h-7 rounded-full bg-neutral-900 text-white flex items-center justify-center font-bold text-[10px] uppercase shrink-0 mb-1 shadow-2xs">
-                                {activeCounterpartyAvatar}
+                              <div className="mb-1">
+                                <ChatAvatar
+                                  value={activeCounterpartyAvatar}
+                                  label={activeCounterpartyName}
+                                  sizeClass="w-7 h-7"
+                                  textClass="text-[10px]"
+                                />
                               </div>
                             )}
 
                             <div
-                              className={`space-y-1 max-w-[85%] sm:max-w-md ${
+                              className={`space-y-1 max-w-[85%] sm:max-w-lg lg:max-w-xl ${
                                 isOwnMessage ? 'items-end' : 'items-start'
                               } flex flex-col`}
                             >
@@ -2660,8 +2993,13 @@ export const ChatModal: React.FC<ChatModalProps> = ({
 
                       {isActiveCounterpartyTyping && (
                         <div className="flex items-end gap-2.5 justify-start">
-                          <div className="w-7 h-7 rounded-full bg-neutral-900 text-white flex items-center justify-center font-bold text-[10px] uppercase shrink-0 mb-1 shadow-2xs">
-                            {activeCounterpartyAvatar}
+                          <div className="mb-1">
+                            <ChatAvatar
+                              value={activeCounterpartyAvatar}
+                              label={activeCounterpartyName}
+                              sizeClass="w-7 h-7"
+                              textClass="text-[10px]"
+                            />
                           </div>
                           <div className="px-3.5 py-2 rounded-2xl rounded-tl-xs bg-white text-neutral-500 border border-neutral-200/80 text-xs italic shadow-2xs">
                             (typing..)
@@ -3357,8 +3695,202 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                   : undefined
               }
             />
+
+            {/* SELLER-TO-BUYER RATING & TESTIMONIAL MODAL */}
+            <AnimatePresence>
+              {isBuyerRatingModalOpen && activeConversation && (
+                <motion.div
+                  key="buyer-rating-backdrop"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={AROOS_BACKDROP_TRANSITION}
+                  className="fixed inset-0 z-60 bg-neutral-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+                  onClick={() => setIsBuyerRatingModalOpen(false)}
+                >
+                  <motion.div
+                    key="buyer-rating-modal"
+                    variants={AROOS_MODAL_VARIANTS}
+                    initial="initial"
+                    animate="animate"
+                    exit="exit"
+                    transition={AROOS_MODAL_TRANSITION}
+                    className="bg-white border border-neutral-200 text-neutral-900 rounded-3xl max-w-md w-full p-4 sm:p-6 space-y-4 shadow-2xl max-h-[90dvh] overflow-y-auto"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <div className="flex items-center justify-between pb-2 border-b border-neutral-100">
+                      <h3 className="font-bold text-sm text-neutral-900 flex items-center gap-1.5">
+                        <Star className="w-4 h-4 text-amber-500 fill-amber-400" />
+                        <span>
+                          {activeBuyerReview ? 'Ubah Rating Pembeli' : 'Beri Rating Pembeli'}
+                        </span>
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => setIsBuyerRatingModalOpen(false)}
+                        className="p-1 text-neutral-400 hover:text-neutral-700 rounded-lg hover:bg-neutral-100 cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div className="p-3 bg-neutral-50 rounded-2xl border border-neutral-200/80 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-neutral-900 truncate">
+                          Pembeli: {activeCounterpartyName}
+                        </p>
+                        <p className="text-[11px] text-neutral-500 truncate mt-0.5">
+                          {activeConversation.product.name}
+                        </p>
+                      </div>
+                      <p className="text-xs font-bold text-emerald-700 tabular-nums shrink-0">
+                        Rp {agreedOrOriginalPrice.toLocaleString('id-ID')}
+                      </p>
+                    </div>
+
+                    <form onSubmit={handleSubmitBuyerReview} className="space-y-4">
+                      <div>
+                        <label className="text-xs font-semibold text-neutral-700 block mb-2">
+                          Rating Penilaian Pembeli
+                        </label>
+                        <div className="flex items-center gap-2">
+                          {[1, 2, 3, 4, 5].map((star) => (
+                            <button
+                              key={star}
+                              type="button"
+                              onClick={() => setBuyerRatingValue(star)}
+                              className="p-1.5 rounded-xl hover:bg-neutral-100 transition-colors cursor-pointer"
+                              aria-label={`Beri ${star} bintang`}
+                            >
+                              <Star
+                                className={`w-6 h-6 transition-colors ${
+                                  star <= buyerRatingValue
+                                    ? 'text-amber-400 fill-amber-400'
+                                    : 'text-neutral-200'
+                                }`}
+                              />
+                            </button>
+                          ))}
+                          <span className="ml-1 text-xs font-semibold text-neutral-600">
+                            {buyerRatingValue}/5
+                          </span>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="text-xs font-semibold text-neutral-700 block mb-2">
+                          Hasil &amp; Respons Pembeli
+                        </label>
+                        <div className="grid grid-cols-2 gap-2">
+                          {(
+                            [
+                              'Deal Lancar',
+                              'Fast Response',
+                              'Slow Response',
+                              'No-Show / Hit & Run',
+                            ] as BuyerReviewOutcome[]
+                          ).map((tag) => {
+                            const selected = buyerReviewOutcome === tag;
+                            const isHitRun = tag === 'No-Show / Hit & Run';
+                            return (
+                              <button
+                                key={tag}
+                                type="button"
+                                onClick={() => {
+                                  setBuyerReviewOutcome(tag);
+                                  if (isHitRun && buyerRatingValue > 2) {
+                                    setBuyerRatingValue(1);
+                                  } else if (!isHitRun && buyerRatingValue === 1 && tag === 'Deal Lancar') {
+                                    setBuyerRatingValue(5);
+                                  }
+                                }}
+                                className={`py-2 px-3 rounded-xl text-xs font-semibold border transition-all cursor-pointer text-left ${
+                                  selected
+                                    ? isHitRun
+                                      ? 'bg-red-600 text-white border-red-600 shadow-2xs'
+                                      : 'bg-neutral-900 text-white border-neutral-900 shadow-2xs'
+                                    : isHitRun
+                                      ? 'bg-red-50/50 text-red-700 border-red-200 hover:bg-red-50'
+                                      : 'bg-white text-neutral-700 border-neutral-200 hover:border-neutral-400'
+                                }`}
+                              >
+                                {tag}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="text-xs font-semibold text-neutral-700 block mb-1">
+                          Testimoni untuk Pembeli
+                        </label>
+                        <textarea
+                          rows={3}
+                          required
+                          maxLength={1000}
+                          value={buyerReviewComment}
+                          onChange={(e) => setBuyerReviewComment(e.target.value)}
+                          placeholder="Contoh: Pembeli responsif dan tepat waktu, atau membatalkan sepihak / menghilang setelah tawaran disetujui."
+                          className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs text-neutral-900 focus:bg-white focus:border-neutral-900 focus:outline-none resize-none"
+                        />
+                        <p className="text-[11px] text-neutral-400 mt-1">
+                          Testimoni ini akan tampil di profil pembeli dan dapat dilihat semua pengguna.
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setIsBuyerRatingModalOpen(false)}
+                          className="flex-1 py-2.5 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
+                        >
+                          Batal
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={isSavingBuyerReview}
+                          className="flex-1 py-2.5 bg-neutral-900 hover:bg-neutral-800 disabled:opacity-50 text-white text-xs font-bold rounded-xl transition-all active:scale-95 cursor-pointer shadow-xs"
+                        >
+                          {isSavingBuyerReview
+                            ? 'Menyimpan...'
+                            : activeBuyerReview
+                              ? 'Simpan Perubahan'
+                              : 'Kirim Rating'}
+                        </button>
+                      </div>
+                    </form>
+                  </motion.div>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </motion.div>
         </motion.div>
+      )}
+
+      {chatLightboxImage && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Lightbox Foto Chat"
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/90 backdrop-blur-md p-4"
+          onClick={() => setChatLightboxImage(null)}
+        >
+          <button
+            type="button"
+            onClick={() => setChatLightboxImage(null)}
+            className="absolute top-4 right-4 z-10 p-2.5 bg-white/25 hover:bg-white/40 text-white rounded-full transition-colors cursor-pointer"
+            aria-label="Tutup"
+          >
+            <X className="w-6 h-6" />
+          </button>
+          <img
+            src={chatLightboxImage}
+            alt="Lampiran chat perbesar"
+            className="max-w-full max-h-[90vh] object-contain rounded-2xl shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
       )}
     </AnimatePresence>
   );

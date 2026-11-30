@@ -7,10 +7,8 @@ import {
   ChatConversation,
   Order,
   OrderStatus,
-  PaymentMethod,
   Product,
 } from '../../types';
-import { NON_COD_PAYMENT_OPTIONS } from '../../data/indonesianCouriers';
 import { CourierSearchSelect } from '../CourierSearchSelect';
 import { useConfirm } from '../ConfirmDialogContext';
 
@@ -28,25 +26,7 @@ interface SellerOrdersPanelProps {
     courier?: string
   ) => Promise<void> | void;
   onCancelOrder?: (orderId: string, reason?: string) => Promise<void> | void;
-  onCreateManualOrder?: (payload: {
-    productId: string;
-    productName: string;
-    productImage: string;
-    productPrice: number;
-    quantity: number;
-    size: string;
-    color: string;
-    buyerId?: string;
-    buyerName: string;
-    buyerPhone: string;
-    buyerCity: string;
-    buyerAddress: string;
-    courier: string;
-    trackingNumber: string;
-    shippingFee: number;
-    paymentMethod: Exclude<PaymentMethod, 'cod' | 'chat_direct'>;
-    paymentStatus: 'paid' | 'pending';
-  }) => Promise<string | void>;
+  onCreateManualOrder?: any;
   triggerToast: (
     title: string,
     message: string,
@@ -54,7 +34,7 @@ interface SellerOrdersPanelProps {
   ) => void;
 }
 
-const formatPaymentMethod = (method: PaymentMethod): string => {
+const formatPaymentMethod = (method: string): string => {
   switch (method) {
     case 'cod':
       return 'COD / Ketemuan';
@@ -87,11 +67,8 @@ const formatPaymentMethod = (method: PaymentMethod): string => {
 
 export const SellerOrdersPanel: React.FC<SellerOrdersPanelProps> = ({
   orders,
-  products = [],
-  conversations = [],
   onUpdateOrder,
   onCancelOrder,
-  onCreateManualOrder,
   triggerToast,
 }) => {
   const confirm = useConfirm();
@@ -99,28 +76,11 @@ export const SellerOrdersPanel: React.FC<SellerOrdersPanelProps> = ({
   const [filterStatus, setFilterStatus] = useState<'all' | 'diproses' | 'dikirim' | 'selesai' | 'dibatalkan'>('all');
   const [trackingInputs, setTrackingInputs] = useState<Record<string, string>>({});
 
-  // Input Pesanan (Non-COD) states
-  const [inputMode, setInputMode] = useState<'new_order' | 'existing_order'>('new_order');
-  const [selectedExistingOrderId, setSelectedExistingOrderId] = useState<string>('');
-  const [existingCourier, setExistingCourier] = useState<string>('');
-  const [existingResi, setExistingResi] = useState<string>('');
-
-  const [selectedProductId, setSelectedProductId] = useState<string>('');
-  const [customProductName, setCustomProductName] = useState<string>('');
-  const [customPrice, setCustomPrice] = useState<string>('');
-  const [quantity, setQuantity] = useState<number>(1);
-  const [buyerName, setBuyerName] = useState<string>('');
-  const [buyerId, setBuyerId] = useState<string>('');
-  const [buyerPhone, setBuyerPhone] = useState<string>('');
-  const [buyerCity, setBuyerCity] = useState<string>('');
-  const [buyerAddress, setBuyerAddress] = useState<string>('');
-  const [paymentMethod, setPaymentMethod] = useState<Exclude<PaymentMethod, 'cod' | 'chat_direct'>>('transfer_langsung');
-  const [paymentStatus, setPaymentStatus] = useState<'paid' | 'pending'>('paid');
-  const [shippingFee, setShippingFee] = useState<string>('0');
-  const [manualCourier, setManualCourier] = useState<string>('');
+  // Input Manual Resi states
+  const [selectedOrderId, setSelectedOrderId] = useState<string>('');
+  const [selectedCourier, setSelectedCourier] = useState<string>('');
   const [manualResi, setManualResi] = useState<string>('');
   const [formError, setFormError] = useState<string>('');
-  const [isSavingManual, setIsSavingManual] = useState<boolean>(false);
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
 
   const activeDealsCount = orders.filter(
@@ -134,41 +94,13 @@ export const SellerOrdersPanel: React.FC<SellerOrdersPanelProps> = ({
     return o.orderStatus === filterStatus;
   });
 
-  // Eligible existing orders: Non-COD & currently diproses
-  const eligibleNonCodOrders = useMemo(
+  // Eligible orders for manual resi input (diproses)
+  const eligibleOrders = useMemo(
     () =>
       orders.filter(
-        (o) =>
-          o.orderStatus === 'diproses' &&
-          o.paymentMethod !== 'cod' &&
-          !o.courier.toLowerCase().includes('cod')
+        (o) => o.orderStatus === 'diproses'
       ),
     [orders]
-  );
-
-  // Recent chat buyers to optionally pre-fill buyer fields cleanly
-  const chatBuyerOptions = useMemo(() => {
-    const seen = new Set<string>();
-    const list: { key: string; buyerId?: string; buyerName: string; productName: string; productId: string }[] = [];
-    conversations.forEach((c) => {
-      if (!c.buyerName) return;
-      const k = c.buyerId || c.buyerName.toLowerCase();
-      if (seen.has(k)) return;
-      seen.add(k);
-      list.push({
-        key: k,
-        buyerId: c.buyerId,
-        buyerName: c.buyerName,
-        productName: c.product?.name || '',
-        productId: c.product?.id || '',
-      });
-    });
-    return list;
-  }, [conversations]);
-
-  const selectedProduct = useMemo(
-    () => products.find((p) => p.id === selectedProductId) || null,
-    [products, selectedProductId]
   );
 
   const handleShipOrder = async (order: Order) => {
@@ -187,6 +119,7 @@ export const SellerOrdersPanel: React.FC<SellerOrdersPanelProps> = ({
     setUpdatingOrderId(order.id);
     try {
       await onUpdateOrder(order.id, 'dikirim', resi);
+      triggerToast('Berhasil', 'Nomor resi berhasil disimpan dan pesanan dikirim.', 'order');
     } catch (err) {
       triggerToast(
         'Gagal Memperbarui Resi',
@@ -211,6 +144,7 @@ export const SellerOrdersPanel: React.FC<SellerOrdersPanelProps> = ({
     setUpdatingOrderId(order.id);
     try {
       await onCancelOrder(order.id, 'Dibatalkan oleh penjual');
+      triggerToast('Dibatalkan', `Pesanan #${order.orderNumber} berhasil dibatalkan.`, 'system');
     } catch (err) {
       triggerToast(
         'Gagal Membatalkan Pesanan',
@@ -222,127 +156,45 @@ export const SellerOrdersPanel: React.FC<SellerOrdersPanelProps> = ({
     }
   };
 
-  const handleAssignExistingOrderResi = async (e: React.FormEvent) => {
+  const handleAssignManualResiSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
 
-    const target = eligibleNonCodOrders.find((o) => o.id === selectedExistingOrderId);
+    const target = eligibleOrders.find((o) => o.id === selectedOrderId);
     if (!target) {
-      setFormError('Pilih pesanan non-COD yang ingin diinput resinya.');
+      setFormError('Pilih pesanan yang ingin diinput resinya.');
       return;
     }
-    if (!existingCourier.trim()) {
+    if (!selectedCourier.trim()) {
       setFormError('Pilih ekspedisi pengiriman terlebih dahulu.');
       return;
     }
-    if (!existingResi.trim()) {
+    if (!manualResi.trim()) {
       setFormError('Nomor resi wajib diisi.');
       return;
     }
 
     const ok = await confirm({
       title: 'Simpan Resi & Kirim Pesanan',
-      message: `Update ekspedisi ${existingCourier} dengan resi ${existingResi.trim()} untuk pesanan #${target.orderNumber}?`,
+      message: `Update ekspedisi ${selectedCourier} dengan resi ${manualResi.trim()} untuk pesanan #${target.orderNumber}?`,
       confirmLabel: 'Simpan & Kirim',
     });
     if (!ok) return;
 
     setUpdatingOrderId(target.id);
     try {
-      await onUpdateOrder(target.id, 'dikirim', existingResi.trim(), existingCourier.trim());
-      setSelectedExistingOrderId('');
-      setExistingCourier('');
-      setExistingResi('');
+      await onUpdateOrder(target.id, 'dikirim', manualResi.trim(), selectedCourier.trim());
+      setSelectedOrderId('');
+      setSelectedCourier('');
+      setManualResi('');
       setPanelTab('list');
+      triggerToast('Berhasil', 'Resi berhasil disimpan dan pesanan dikirim.', 'order');
     } catch (err) {
       setFormError(
         err instanceof Error ? err.message : 'Gagal menyimpan resi ke server. Silakan coba lagi.'
       );
     } finally {
       setUpdatingOrderId(null);
-    }
-  };
-
-  const handleCreateNewManualOrder = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setFormError('');
-
-    if (!onCreateManualOrder) return;
-
-    const effectiveName = (selectedProduct?.name || customProductName).trim();
-    const effectivePrice = selectedProduct
-      ? selectedProduct.price
-      : Math.max(0, Number(customPrice) || 0);
-
-    if (!effectiveName) {
-      setFormError('Pilih barang dari listing Anda atau isi nama barang secara manual.');
-      return;
-    }
-    if (effectivePrice <= 0) {
-      setFormError('Harga barang harus lebih dari Rp 0.');
-      return;
-    }
-    if (!buyerName.trim() || !buyerPhone.trim() || !buyerCity.trim() || !buyerAddress.trim()) {
-      setFormError('Lengkapi nama pembeli, nomor HP, kota, dan alamat pengiriman.');
-      return;
-    }
-    if (!manualCourier.trim()) {
-      setFormError('Pilih ekspedisi pengiriman dari dropdown.');
-      return;
-    }
-    if (manualCourier.toLowerCase().includes('cod')) {
-      setFormError('Metode COD tidak diperbolehkan pada form Input Pesanan ini.');
-      return;
-    }
-    if (!manualResi.trim()) {
-      setFormError('Masukkan nomor resi manual.');
-      return;
-    }
-
-    const ok = await confirm({
-      title: 'Simpan Pesanan & Resi Manual',
-      message: `Buat pesanan ${effectiveName} via ${manualCourier} (Resi: ${manualResi.trim()}) untuk ${buyerName.trim()}?`,
-      confirmLabel: 'Simpan Pesanan',
-    });
-    if (!ok) return;
-
-    setIsSavingManual(true);
-    try {
-      await onCreateManualOrder({
-        productId: selectedProduct?.id || `manual-${Date.now().toString(36)}`,
-        productName: effectiveName,
-        productImage: selectedProduct?.image || '',
-        productPrice: effectivePrice,
-        quantity: Math.max(1, Number(quantity) || 1),
-        size: selectedProduct?.sizes?.[0] || 'Standar',
-        color: selectedProduct?.colors?.[0] || 'Default',
-        buyerId: buyerId.trim() || undefined,
-        buyerName: buyerName.trim(),
-        buyerPhone: buyerPhone.trim(),
-        buyerCity: buyerCity.trim(),
-        buyerAddress: buyerAddress.trim(),
-        courier: manualCourier.trim(),
-        trackingNumber: manualResi.trim(),
-        shippingFee: Math.max(0, Number(shippingFee) || 0),
-        paymentMethod,
-        paymentStatus,
-      });
-
-      setSelectedProductId('');
-      setCustomProductName('');
-      setCustomPrice('');
-      setQuantity(1);
-      setBuyerId('');
-      setBuyerName('');
-      setBuyerPhone('');
-      setBuyerCity('');
-      setBuyerAddress('');
-      setShippingFee('0');
-      setManualCourier('');
-      setManualResi('');
-      setPanelTab('list');
-    } finally {
-      setIsSavingManual(false);
     }
   };
 
@@ -390,7 +242,7 @@ export const SellerOrdersPanel: React.FC<SellerOrdersPanelProps> = ({
         </div>
       </div>
 
-      {/* Main Switcher: Daftar Pesanan | Input Pesanan (Non-COD) */}
+      {/* Main Switcher: Daftar Pesanan | Input Manual */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex items-center gap-1 p-1 bg-neutral-100 rounded-2xl border border-neutral-200/70">
           <button
@@ -418,7 +270,7 @@ export const SellerOrdersPanel: React.FC<SellerOrdersPanelProps> = ({
             }`}
           >
             <FilePlus2 className="w-3.5 h-3.5 shrink-0" />
-            <span>Input Pesanan (Non-COD)</span>
+            <span>Input Manual</span>
           </button>
         </div>
 
@@ -456,7 +308,7 @@ export const SellerOrdersPanel: React.FC<SellerOrdersPanelProps> = ({
               <Package className="w-9 h-9 text-neutral-300 mx-auto" />
               <p className="text-sm font-semibold text-neutral-800">Tidak ada deal di tab ini</p>
               <p className="text-xs text-neutral-500 max-w-md mx-auto">
-                Deal dari obrolan chat atau pesanan manual non-COD yang Anda catat akan muncul di sini.
+                Deal dari obrolan chat atau pesanan yang Anda catat akan muncul di sini.
               </p>
               <button
                 type="button"
@@ -464,7 +316,7 @@ export const SellerOrdersPanel: React.FC<SellerOrdersPanelProps> = ({
                 className="inline-flex items-center gap-1.5 px-4 py-2 bg-neutral-900 hover:bg-black text-white text-xs font-semibold rounded-full cursor-pointer"
               >
                 <FilePlus2 className="w-3.5 h-3.5" />
-                <span>Input Pesanan / Resi Manual</span>
+                <span>Input Manual</span>
               </button>
             </div>
           ) : (
@@ -518,7 +370,7 @@ export const SellerOrdersPanel: React.FC<SellerOrdersPanelProps> = ({
                       </p>
                     </div>
 
-                    <div className="text-right">
+                    <div className="text-right shrink-0 flex flex-col items-end">
                       <p className="text-sm font-bold text-neutral-900 tabular-nums">
                         Rp {order.totalAmount.toLocaleString('id-ID')}
                       </p>
@@ -669,49 +521,16 @@ export const SellerOrdersPanel: React.FC<SellerOrdersPanelProps> = ({
         </div>
       )}
 
-      {/* Tab 2: Input Pesanan & Resi Manual (Non-COD Only) */}
+      {/* Tab 2: Input Manual (Resi Entry Form) */}
       {panelTab === 'input' && (
-        <section className="bg-white rounded-3xl border border-neutral-200/80 shadow-xs overflow-hidden">
-          <div className="px-5 sm:px-7 py-4 border-b border-neutral-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h3 className="text-sm sm:text-base font-bold text-neutral-900">
-                Input Pesanan &amp; Resi Manual (Non-COD)
-              </h3>
-              <p className="text-xs text-neutral-500 mt-0.5">
-                Catat pesanan pengiriman baru atau masukkan resi manual untuk pesanan non-COD menggunakan semua ekspedisi Indonesia.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-2 gap-1 p-1 bg-neutral-100 rounded-xl border border-neutral-200/70 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setInputMode('new_order');
-                  setFormError('');
-                }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                  inputMode === 'new_order'
-                    ? 'bg-white text-neutral-900 shadow-2xs'
-                    : 'text-neutral-600 hover:text-neutral-900'
-                }`}
-              >
-                Pesanan Baru
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setInputMode('existing_order');
-                  setFormError('');
-                }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap tabular-nums ${
-                  inputMode === 'existing_order'
-                    ? 'bg-white text-neutral-900 shadow-2xs'
-                    : 'text-neutral-600 hover:text-neutral-900'
-                }`}
-              >
-                Order Diproses ({eligibleNonCodOrders.length})
-              </button>
-            </div>
+        <section className="bg-white rounded-3xl border border-neutral-200/80 shadow-xs overflow-hidden max-w-2xl mx-auto">
+          <div className="px-5 sm:px-7 py-5 border-b border-neutral-100">
+            <h3 className="text-sm sm:text-base font-bold text-neutral-900">
+              Input Manual Resi Pengiriman
+            </h3>
+            <p className="text-xs text-neutral-500 mt-0.5">
+              Pilih pesanan yang perlu dikirim, pilih ekspedisi, dan masukkan nomor resi pengiriman manual.
+            </p>
           </div>
 
           <div className="p-5 sm:p-7 space-y-5">
@@ -722,384 +541,93 @@ export const SellerOrdersPanel: React.FC<SellerOrdersPanelProps> = ({
               </div>
             )}
 
-            {inputMode === 'existing_order' ? (
-              eligibleNonCodOrders.length === 0 ? (
-                <div className="py-10 px-4 text-center rounded-2xl bg-neutral-50 border border-neutral-200/70 space-y-2.5">
-                  <Truck className="w-8 h-8 text-neutral-300 mx-auto" />
-                  <p className="text-xs font-semibold text-neutral-800">
-                    Tidak ada pesanan Non-COD yang menunggu resi
-                  </p>
-                  <p className="text-[11px] text-neutral-500 max-w-md mx-auto">
-                    Anda tetap dapat mencatat pesanan baru beserta nomor resinya pada mode &ldquo;Pesanan Baru&rdquo;.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setInputMode('new_order')}
-                    className="px-4 py-2 bg-neutral-900 text-white text-xs font-semibold rounded-full hover:bg-black cursor-pointer"
+            {eligibleOrders.length === 0 ? (
+              <div className="py-10 px-4 text-center rounded-2xl bg-neutral-50 border border-neutral-200/70 space-y-2.5">
+                <Truck className="w-8 h-8 text-neutral-300 mx-auto" />
+                <p className="text-xs font-semibold text-neutral-800">
+                  Tidak ada pesanan yang menunggu input resi
+                </p>
+                <p className="text-[11px] text-neutral-500 max-w-md mx-auto">
+                  Semua pesanan aktif telah dikirimkan atau belum ada pesanan baru yang perlu diproses.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setPanelTab('list')}
+                  className="px-4 py-2 bg-neutral-900 text-white text-xs font-semibold rounded-full hover:bg-black cursor-pointer"
+                >
+                  Lihat Daftar Pesanan
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handleAssignManualResiSubmit} className="space-y-4 text-xs">
+                <div>
+                  <label className="font-semibold text-neutral-700 block mb-1.5">
+                    Pilih Pesanan <span className="text-red-500">*</span>
+                  </label>
+                  <select
+                    required
+                    value={selectedOrderId}
+                    onChange={(e) => {
+                      const id = e.target.value;
+                      setSelectedOrderId(id);
+                      const found = eligibleOrders.find((o) => o.id === id);
+                      if (found) {
+                        setSelectedCourier(found.courier || '');
+                        setManualResi(found.trackingNumber || '');
+                      }
+                    }}
+                    className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-neutral-900 font-medium focus:bg-white focus:outline-none"
                   >
-                    Catat Pesanan Baru
-                  </button>
+                    <option value="">-- Pilih Pesanan --</option>
+                    {eligibleOrders.map((ord) => (
+                      <option key={ord.id} value={ord.id}>
+                        #{ord.orderNumber} · {ord.customerName} · Rp {ord.totalAmount.toLocaleString('id-ID')} ({formatPaymentMethod(ord.paymentMethod)})
+                      </option>
+                    ))}
+                  </select>
                 </div>
-              ) : (
-                <form onSubmit={handleAssignExistingOrderResi} className="space-y-4 max-w-2xl text-xs">
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="font-semibold text-neutral-700 block mb-1.5">
-                      Pilih Pesanan Non-COD <span className="text-red-500">*</span>
+                      Ekspedisi Pengiriman <span className="text-red-500">*</span>
                     </label>
-                    <select
+                    <CourierSearchSelect
+                      value={selectedCourier}
+                      onChange={setSelectedCourier}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="font-semibold text-neutral-700 block mb-1.5">
+                      Nomor Resi Manual <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="text"
                       required
-                      value={selectedExistingOrderId}
-                      onChange={(e) => {
-                        const id = e.target.value;
-                        setSelectedExistingOrderId(id);
-                        const found = eligibleNonCodOrders.find((o) => o.id === id);
-                        if (found) {
-                          setExistingCourier(found.courier || '');
-                          setExistingResi(found.trackingNumber || '');
-                        }
-                      }}
-                      className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-neutral-900 font-medium focus:bg-white focus:outline-none"
-                    >
-                      <option value="">-- Pilih Nomor Pesanan --</option>
-                      {eligibleNonCodOrders.map((ord) => (
-                        <option key={ord.id} value={ord.id}>
-                          #{ord.orderNumber} · {ord.customerName} · Rp {ord.totalAmount.toLocaleString('id-ID')} ({formatPaymentMethod(ord.paymentMethod)})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <label className="font-semibold text-neutral-700 block mb-1.5">
-                        Ekspedisi Indonesia <span className="text-red-500">*</span>
-                      </label>
-                      <CourierSearchSelect
-                        value={existingCourier}
-                        onChange={setExistingCourier}
-                      />
-                    </div>
-
-                    <div>
-                      <label className="font-semibold text-neutral-700 block mb-1.5">
-                        Nomor Resi Manual <span className="text-red-500">*</span>
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={existingResi}
-                        onChange={(e) => setExistingResi(e.target.value)}
-                        placeholder="Contoh: JP8829104421"
-                        className="w-full min-h-[40px] px-3.5 py-2 bg-neutral-50 border border-neutral-200 rounded-xl font-mono text-xs text-neutral-900 focus:bg-white focus:outline-none focus:border-neutral-900"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="pt-2 flex justify-end">
-                    <button
-                      type="submit"
-                      disabled={Boolean(updatingOrderId)}
-                      className="inline-flex items-center gap-1.5 px-5 py-2.5 bg-neutral-900 hover:bg-black disabled:opacity-50 text-white text-xs font-semibold rounded-xl cursor-pointer transition-all active:scale-95"
-                    >
-                      <Truck className="w-3.5 h-3.5" />
-                      <span>{updatingOrderId ? 'Menyimpan...' : 'Simpan Resi & Tandai Dikirim'}</span>
-                    </button>
-                  </div>
-                </form>
-              )
-            ) : (
-              <form onSubmit={handleCreateNewManualOrder} className="space-y-5 text-xs">
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                  {/* Left: Barang & Pembayaran Non-COD */}
-                  <div className="space-y-4">
-                    <h4 className="text-xs font-bold text-neutral-900 border-b border-neutral-100 pb-2">
-                      1. Detail Barang &amp; Pembayaran Non-COD
-                    </h4>
-
-                    <div>
-                      <label className="font-semibold text-neutral-700 block mb-1">
-                        Pilih dari Listing Anda (Opsional)
-                      </label>
-                      <select
-                        value={selectedProductId}
-                        onChange={(e) => {
-                          const pid = e.target.value;
-                          setSelectedProductId(pid);
-                          const prod = products.find((p) => p.id === pid);
-                          if (prod) {
-                            setCustomProductName(prod.name);
-                            setCustomPrice(String(prod.price));
-                          }
-                        }}
-                        className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-neutral-900 font-medium focus:bg-white focus:outline-none"
-                      >
-                        <option value="">-- Input Barang Manual / Pilih Listing --</option>
-                        {products.map((prod) => (
-                          <option key={prod.id} value={prod.id}>
-                            {prod.name} (Rp {prod.price.toLocaleString('id-ID')})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      <div className="sm:col-span-2">
-                        <label className="font-semibold text-neutral-700 block mb-1">
-                          Nama Barang <span className="text-red-500">*</span>
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={selectedProduct ? selectedProduct.name : customProductName}
-                          onChange={(e) => {
-                            if (selectedProductId) setSelectedProductId('');
-                            setCustomProductName(e.target.value);
-                          }}
-                          placeholder="Contoh: Jaket Denim Vintage Selvedge"
-                          className="w-full px-3.5 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-neutral-900 focus:bg-white focus:outline-none focus:border-neutral-900"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="font-semibold text-neutral-700 block mb-1">
-                          Jumlah <span className="text-red-500">*</span>
-                        </label>
-                        <input
-                          type="number"
-                          min={1}
-                          max={99}
-                          required
-                          value={quantity}
-                          onChange={(e) => setQuantity(Math.max(1, Number(e.target.value) || 1))}
-                          className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-neutral-900 tabular-nums focus:bg-white focus:outline-none focus:border-neutral-900"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="font-semibold text-neutral-700 block mb-1">
-                          Harga Satuan (Rp) <span className="text-red-500">*</span>
-                        </label>
-                        <input
-                          type="number"
-                          min={1000}
-                          required
-                          value={selectedProduct ? selectedProduct.price : customPrice}
-                          onChange={(e) => {
-                            if (selectedProductId) setSelectedProductId('');
-                            setCustomPrice(e.target.value);
-                          }}
-                          placeholder="250000"
-                          className="w-full px-3.5 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-neutral-900 tabular-nums font-semibold focus:bg-white focus:outline-none focus:border-neutral-900"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="font-semibold text-neutral-700 block mb-1">
-                          Ongkos Kirim (Rp)
-                        </label>
-                        <input
-                          type="number"
-                          min={0}
-                          value={shippingFee}
-                          onChange={(e) => setShippingFee(e.target.value)}
-                          placeholder="0"
-                          className="w-full px-3.5 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-neutral-900 tabular-nums focus:bg-white focus:outline-none focus:border-neutral-900"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="font-semibold text-neutral-700 block mb-1">
-                          Metode Pembayaran (Non-COD) <span className="text-red-500">*</span>
-                        </label>
-                        <select
-                          value={paymentMethod}
-                          onChange={(e) =>
-                            setPaymentMethod(
-                              e.target.value as Exclude<PaymentMethod, 'cod' | 'chat_direct'>
-                            )
-                          }
-                          className="w-full px-3.5 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-neutral-900 font-medium focus:bg-white focus:outline-none"
-                        >
-                          {NON_COD_PAYMENT_OPTIONS.map((opt) => (
-                            <option key={opt.id} value={opt.id}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="font-semibold text-neutral-700 block mb-1">
-                          Status Pembayaran
-                        </label>
-                        <div className="grid grid-cols-2 gap-1 p-1 bg-neutral-100 rounded-xl border border-neutral-200/70">
-                          <button
-                            type="button"
-                            onClick={() => setPaymentStatus('paid')}
-                            className={`py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                              paymentStatus === 'paid'
-                                ? 'bg-white text-emerald-700 shadow-2xs'
-                                : 'text-neutral-600'
-                            }`}
-                          >
-                            Sudah Lunas
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setPaymentStatus('pending')}
-                            className={`py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-                              paymentStatus === 'pending'
-                                ? 'bg-white text-amber-700 shadow-2xs'
-                                : 'text-neutral-600'
-                            }`}
-                          >
-                            Menunggu
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Right: Pembeli, Ekspedisi Indonesia & Resi */}
-                  <div className="space-y-4">
-                    <div className="flex items-center justify-between border-b border-neutral-100 pb-2 gap-2">
-                      <h4 className="text-xs font-bold text-neutral-900">
-                        2. Tujuan Pembeli, Ekspedisi &amp; No. Resi
-                      </h4>
-                      {chatBuyerOptions.length > 0 && (
-                        <select
-                          value=""
-                          onChange={(e) => {
-                            const found = chatBuyerOptions.find((c) => c.key === e.target.value);
-                            if (found) {
-                              setBuyerName(found.buyerName);
-                              setBuyerId(found.buyerId || '');
-                            }
-                          }}
-                          className="text-[11px] px-2.5 py-1 bg-neutral-100 border border-neutral-200 rounded-lg text-neutral-700 font-medium max-w-[180px]"
-                        >
-                          <option value="">Isi dari Chat Pembeli...</option>
-                          {chatBuyerOptions.map((opt) => (
-                            <option key={opt.key} value={opt.key}>
-                              {opt.buyerName} ({opt.productName})
-                            </option>
-                          ))}
-                        </select>
-                      )}
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="font-semibold text-neutral-700 block mb-1">
-                          Nama Pembeli <span className="text-red-500">*</span>
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={buyerName}
-                          onChange={(e) => setBuyerName(e.target.value)}
-                          placeholder="Nama lengkap penerima"
-                          className="w-full px-3.5 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-neutral-900 focus:bg-white focus:outline-none focus:border-neutral-900"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="font-semibold text-neutral-700 block mb-1">
-                          Nomor HP / WhatsApp <span className="text-red-500">*</span>
-                        </label>
-                        <input
-                          type="tel"
-                          required
-                          value={buyerPhone}
-                          onChange={(e) => setBuyerPhone(e.target.value)}
-                          placeholder="0812xxxxxxxx"
-                          className="w-full px-3.5 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-neutral-900 tabular-nums focus:bg-white focus:outline-none focus:border-neutral-900"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      <div>
-                        <label className="font-semibold text-neutral-700 block mb-1">
-                          Kota Tujuan <span className="text-red-500">*</span>
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={buyerCity}
-                          onChange={(e) => setBuyerCity(e.target.value)}
-                          placeholder="Contoh: Bandung"
-                          className="w-full px-3.5 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-neutral-900 focus:bg-white focus:outline-none focus:border-neutral-900"
-                        />
-                      </div>
-
-                      <div className="sm:col-span-2">
-                        <label className="font-semibold text-neutral-700 block mb-1">
-                          Alamat Lengkap Penerima <span className="text-red-500">*</span>
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={buyerAddress}
-                          onChange={(e) => setBuyerAddress(e.target.value)}
-                          placeholder="Jl. Merdeka No. 12, Kecamatan..."
-                          className="w-full px-3.5 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-neutral-900 focus:bg-white focus:outline-none focus:border-neutral-900"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="font-semibold text-neutral-700 block mb-1">
-                          Ekspedisi Pengiriman <span className="text-red-500">*</span>
-                        </label>
-                        <CourierSearchSelect
-                          value={manualCourier}
-                          onChange={setManualCourier}
-                        />
-                      </div>
-
-                      <div>
-                        <label className="font-semibold text-neutral-700 block mb-1">
-                          Nomor Resi Manual <span className="text-red-500">*</span>
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={manualResi}
-                          onChange={(e) => setManualResi(e.target.value)}
-                          placeholder="Masukkan no. resi ekspedisi"
-                          className="w-full min-h-[40px] px-3.5 py-2 bg-neutral-50 border border-neutral-200 rounded-xl font-mono text-xs text-neutral-900 focus:bg-white focus:outline-none focus:border-neutral-900"
-                        />
-                      </div>
-                    </div>
+                      value={manualResi}
+                      onChange={(e) => setManualResi(e.target.value)}
+                      placeholder="Contoh: JP8829104421"
+                      className="w-full min-h-[40px] px-3.5 py-2 bg-neutral-50 border border-neutral-200 rounded-xl font-mono text-xs text-neutral-900 focus:bg-white focus:outline-none focus:border-neutral-900"
+                    />
                   </div>
                 </div>
 
-                <div className="pt-4 border-t border-neutral-100 flex flex-wrap items-center justify-between gap-3">
-                  <p className="text-[11px] text-neutral-500">
-                    Total Pesanan:{' '}
-                    <strong className="text-neutral-900 tabular-nums">
-                      Rp{' '}
-                      {(
-                        (selectedProduct ? selectedProduct.price : Number(customPrice) || 0) *
-                          Math.max(1, Number(quantity) || 1) +
-                        Math.max(0, Number(shippingFee) || 0)
-                      ).toLocaleString('id-ID')}
-                    </strong>{' '}
-                    · Non-COD
-                  </p>
+                <div className="pt-4 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPanelTab('list')}
+                    className="px-4 py-2.5 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-xs font-semibold rounded-xl cursor-pointer"
+                  >
+                    Batal
+                  </button>
                   <button
                     type="submit"
-                    disabled={isSavingManual || !onCreateManualOrder}
+                    disabled={Boolean(updatingOrderId)}
                     className="inline-flex items-center gap-1.5 px-5 py-2.5 bg-neutral-900 hover:bg-black disabled:opacity-50 text-white text-xs font-semibold rounded-xl cursor-pointer transition-all active:scale-95"
                   >
                     <Truck className="w-3.5 h-3.5" />
-                    <span>{isSavingManual ? 'Menyimpan...' : 'Simpan Pesanan & Resi'}</span>
+                    <span>{updatingOrderId ? 'Menyimpan...' : 'Simpan Resi & Kirim'}</span>
                   </button>
                 </div>
               </form>

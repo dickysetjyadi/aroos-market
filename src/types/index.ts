@@ -53,6 +53,8 @@ export interface Product {
   likesCount?: number;
   allowMeetup?: boolean;
   meetupArea?: string;
+  shopeeLink?: string;
+  tokopediaLink?: string;
   description: string;
   rating: number;
   reviewsCount: number;
@@ -72,6 +74,7 @@ export interface Review {
   buyerId?: string;
   orderId?: string;
   author: string;
+  authorAvatar?: string;
   city: string;
   rating: number;
   comment: string;
@@ -83,6 +86,32 @@ export interface Review {
   images?: string[];
   userStats?: string;
   createdAtIso?: string;
+}
+
+export type BuyerReviewOutcome =
+  | 'Deal Lancar'
+  | 'Fast Response'
+  | 'Slow Response'
+  | 'No-Show / Hit & Run';
+
+export interface BuyerReview {
+  id: string;
+  conversationId: string;
+  buyerId: string;
+  buyerName: string;
+  buyerAvatar?: string;
+  sellerId: string;
+  sellerName: string;
+  sellerAvatar?: string;
+  productId: string;
+  productName: string;
+  agreedPrice?: number;
+  rating: number;
+  outcomeTag: BuyerReviewOutcome;
+  comment: string;
+  date: string;
+  createdAtIso: string;
+  updatedAtIso?: string;
 }
 
 export interface ChatProductContext {
@@ -192,6 +221,19 @@ export interface OrderItem {
   image: string;
 }
 
+export interface CartItem {
+  productId: string;
+  name: string;
+  price: number;
+  image: string;
+  brand: string;
+  sellerId?: string;
+  size: string;
+  color: string;
+  quantity: number;
+  stock: number;
+}
+
 export interface Order {
   id: string;
   orderNumber: string;
@@ -273,6 +315,7 @@ export interface UserAccount {
   email: string;
   avatarUrl?: string;
   phone?: string;
+  phoneVerified?: boolean;
   password?: string;
   roles: UserRole[];
   activeRole: UserRole;
@@ -290,6 +333,7 @@ export interface UserProfile {
   name: string;
   avatarUrl?: string;
   phone: string;
+  phoneVerified?: boolean;
   email: string;
   isSeller: boolean;
   brandName?: string;

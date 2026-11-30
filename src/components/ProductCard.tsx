@@ -153,12 +153,12 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
 
   const handlePrevSlide = (e: React.MouseEvent) => {
     e.stopPropagation();
-    setSlideIndex((prev) => (prev - 1 + galleryImages.length) % galleryImages.length);
+    setSlideIndex((prev) => Math.max(0, prev - 1));
   };
 
   const handleNextSlide = (e: React.MouseEvent) => {
     e.stopPropagation();
-    setSlideIndex((prev) => (prev + 1) % galleryImages.length);
+    setSlideIndex((prev) => Math.min(galleryImages.length - 1, prev + 1));
   };
 
   const handleTouchStart = (e: React.TouchEvent) => {
@@ -255,7 +255,7 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
       >
         {galleryImages.length > 0 ? (
           <div
-            className="flex w-full h-full transition-transform duration-300 ease-out"
+            className="flex w-full h-full transition-transform duration-300 ease-out will-change-transform"
             style={{ transform: `translateX(-${slideIndex * 100}%)` }}
           >
             {galleryImages.map((imgUrl, idx) => (
@@ -271,7 +271,7 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
                       !hasMultipleImages ? 'group-hover:scale-[1.03]' : ''
                     } ${isSoldOut ? 'opacity-55 grayscale-[35%]' : ''}`}
                     referrerPolicy="no-referrer"
-                    loading={idx === 0 ? 'lazy' : 'eager'}
+                    loading="eager"
                     decoding="async"
                     draggable={false}
                   />

@@ -3,6 +3,7 @@ import { SlidersHorizontal, MapPin, Check, X, Search, Users, UserCheck, ChevronL
 import { motion, AnimatePresence } from 'motion/react';
 import { Product, ProductCategory, ProductGender } from '../types';
 import { CATEGORY_LIST, GENDER_OPTIONS, PRICE_PRESETS, getCategorySpec } from '../data/categorySpecs';
+import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 
 export type CatalogCondition = 'Semua' | 'Baru' | 'Pre-loved';
 export type CatalogSortBy = 'baru' | 'murah' | 'mahal' | 'lama';
@@ -81,6 +82,20 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
   onEscapeSearch,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false
+  );
+
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 767px)');
+    const syncViewport = () => setIsMobileViewport(mq.matches);
+    syncViewport();
+    mq.addEventListener('change', syncViewport);
+    return () => mq.removeEventListener('change', syncViewport);
+  }, []);
+
+  useBodyScrollLock(isOpen && isMobileViewport);
+
   const categoryScrollRef = useRef<HTMLDivElement>(null);
   const categoryItemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const [canScrollLeft, setCanScrollLeft] = useState(false);

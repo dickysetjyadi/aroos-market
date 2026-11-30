@@ -8,6 +8,7 @@ import {
   AROOS_MODAL_TRANSITION,
   AROOS_MODAL_VARIANTS,
 } from '../utils/motionPresets';
+import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 
 export interface ReservedBuyerCandidate {
   key: string;
@@ -41,6 +42,7 @@ export const ReservedBuyerModal: React.FC<ReservedBuyerModalProps> = ({
   onUnreserve,
 }) => {
   const [selectedKey, setSelectedKey] = useState<string>('');
+  useBodyScrollLock(isOpen && Boolean(product));
 
   const candidates = useMemo<ReservedBuyerCandidate[]>(() => {
     if (!product) return [];

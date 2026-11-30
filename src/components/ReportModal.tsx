@@ -8,6 +8,7 @@ import {
   AROOS_MODAL_TRANSITION,
   AROOS_MODAL_VARIANTS,
 } from '../utils/motionPresets';
+import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 
 export interface ReportTarget {
   reportedUserId: string;
@@ -46,6 +47,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({
   const [details, setDetails] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  useBodyScrollLock(isOpen && Boolean(target));
 
   useEffect(() => {
     if (isOpen) {

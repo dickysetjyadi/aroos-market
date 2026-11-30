@@ -12,6 +12,7 @@ import {
   AROOS_MODAL_TRANSITION,
   AROOS_MODAL_VARIANTS,
 } from '../utils/motionPresets';
+import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 
 interface OrdersModalProps {
   isOpen: boolean;
@@ -20,7 +21,7 @@ interface OrdersModalProps {
   onConfirmReceived: (orderId: string) => Promise<void> | void;
   onCancelOrder?: (orderId: string, reason?: string) => Promise<void> | void;
   onOpenChat?: (brandName: string, productContext?: ChatProductContext) => void;
-  onReviewProduct?: (productId: string) => void;
+  onReviewProduct?: (order: Order, productId: string) => void;
   reviewedOrderItemKeys?: string[];
 }
 
@@ -35,6 +36,7 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({
   reviewedOrderItemKeys = [],
 }) => {
   const confirm = useConfirm();
+  useBodyScrollLock(isOpen);
   const [filter, setFilter] = useState<'all' | 'active' | 'completed' | 'cancelled'>('all');
   const [copiedResiId, setCopiedResiId] = useState<string | null>(null);
   const [confirmingOrderId, setConfirmingOrderId] = useState<string | null>(null);
@@ -444,7 +446,7 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({
                                   type="button"
                                   onClick={() => {
                                     onClose();
-                                    onReviewProduct(item.productId);
+                                    onReviewProduct(order, item.productId);
                                   }}
                                   className="w-full sm:w-auto justify-center px-4 py-2.5 sm:py-2 bg-neutral-100 hover:bg-neutral-200 text-neutral-900 text-xs font-semibold rounded-xl transition-all cursor-pointer flex items-center gap-1.5"
                                 >

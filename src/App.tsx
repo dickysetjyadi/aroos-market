@@ -52,12 +52,13 @@ import {
 type PendingAuthIntent =
   | { type: 'sell' }
   | { type: 'wishlist'; product: Product }
-  | { type: 'chat'; storeName: string; productContext?: ChatProductContext; sellerId?: string }
+  | { type: 'chat'; storeName: string; productContext?: ChatProductContext; sellerId?: string; openOffer?: boolean }
   | { type: 'review'; product: Product }
   | { type: 'store_review'; storeTarget: { brandName: string; sellerId?: string } | null }
   | { type: 'follow'; brandName: string; sellerId?: string };
 
 const DEMO_USER_IDS = new Set(['usr-buyer-001', 'usr-seller-001']);
+const CATALOG_PAGE_SIZE = 24;
 
 const getWishlistStorageKey = (accountId?: string | null) =>
   accountId ? `nura_wishlist_${accountId}` : null;
@@ -74,6 +75,19 @@ function loadAccountWishlist(accountId?: string | null): string[] {
   }
 }
 
+const getHelpfulStorageKey = (accountId?: string | null) =>
+  `aroos_helpful_v1_${accountId || 'guest'}`;
+
+function loadHelpfulVotedIds(accountId?: string | null): string[] {
+  try {
+    const raw = localStorage.getItem(getHelpfulStorageKey(accountId));
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
 import { 
   subscribeToLiveProducts, 
   saveProductToFirestore, 
@@ -81,10 +95,12 @@ import {
   deleteProductFromFirestore, 
   updateProductListingInFirestore,
   toggleProductLikesTransaction,
+  syncSellerProfileToProductsInFirestore,
   getDeletedProductIds,
 } from './services/productService';
 import {
   createOrderAndDecrementStockTransaction,
+  cancelOrderAndRestoreStockTransaction,
   updateOrderInFirestore,
   subscribeToLiveOrders,
   createNotificationInFirestore,
@@ -105,7 +121,12 @@ import {
   getRoleInConversation,
   getLocalMessagesMap,
 } from './services/chatService';
-import { createReviewInFirestore, getLocalReviews, subscribeToLiveReviews } from './services/reviewService';
+import {
+  createReviewInFirestore,
+  getLocalReviews,
+  incrementReviewHelpfulTransaction,
+  subscribeToLiveReviews,
+} from './services/reviewService';
 import { subscribeToAllUsers } from './services/adminService';
 import { subscribeToAllPresences, updateUserPresence } from './services/presenceService';
 import { subscribeToLoginLogs } from './services/telemetryService';
@@ -117,6 +138,7 @@ import { HeroBanner, AiSearchResult } from './components/HeroBanner';
 import { CatalogFilterBar } from './components/CatalogFilterBar';
 import { ProductCard } from './components/ProductCard';
 import { MobileNav } from './components/MobileNav';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import type { SellerTabId } from './components/SellerStudio/SellerHeader';
 
 const ProductDetailModal = lazy(() =>
@@ -149,14 +171,15 @@ const InventoryManager = lazy(() =>
 const SellerOrdersPanel = lazy(() =>
   import('./components/SellerStudio/SellerOrdersPanel').then((m) => ({ default: m.SellerOrdersPanel }))
 );
-const ReportExporter = lazy(() =>
-  import('./components/SellerStudio/ReportExporter').then((m) => ({ default: m.ReportExporter }))
-);
+
 const PostOrderReviewModal = lazy(() =>
   import('./components/PostOrderReviewModal').then((m) => ({ default: m.PostOrderReviewModal }))
 );
 const ReportModal = lazy(() =>
   import('./components/ReportModal').then((m) => ({ default: m.ReportModal }))
+);
+const ProfileSettingsModal = lazy(() =>
+  import('./components/ProfileSettingsModal').then((m) => ({ default: m.ProfileSettingsModal }))
 );
 const SuperadminPanel = lazy(() =>
   import('./components/Admin/SuperadminPanel').then((m) => ({ default: m.SuperadminPanel }))
@@ -241,32 +264,23 @@ export default function App() {
 
   const [reviews, setReviews] = useState<Review[]>(() => getLocalReviews());
 
-  // Superadmin, Presence, Telemetry & Report States
+  // Superadmin session is strictly memory-only (no persistent token in localStorage)
   const [adminSession, setAdminSession] = useState<{
     token: string;
     expiresAt: number;
     name: string;
-  } | null>(() => {
+  } | null>(null);
+
+  useEffect(() => {
     try {
-      const saved = localStorage.getItem('nura_admin_session');
-      if (!saved) return null;
-      const parsed = JSON.parse(saved);
-      if (parsed && typeof parsed.expiresAt === 'number' && parsed.expiresAt > Date.now()) {
-        return parsed;
-      }
       localStorage.removeItem('nura_admin_session');
     } catch {}
-    return null;
-  });
+  }, []);
 
   const handleSetAdminSession = (sess: { token: string; expiresAt: number; name: string; } | null) => {
     setAdminSession(sess);
     try {
-      if (sess) {
-        localStorage.setItem('nura_admin_session', JSON.stringify(sess));
-      } else {
-        localStorage.removeItem('nura_admin_session');
-      }
+      localStorage.removeItem('nura_admin_session');
     } catch {}
   };
   const [allUsersList, setAllUsersList] = useState<UserAccount[]>(() => getAllUsersFromDb());
@@ -274,6 +288,7 @@ export default function App() {
   const [userReports, setUserReports] = useState<UserReport[]>([]);
   const [presenceMap, setPresenceMap] = useState<Record<string, UserPresence>>({});
   const [postOrderReviewTarget, setPostOrderReviewTarget] = useState<Order | null>(null);
+  const [postOrderReviewInitialProductId, setPostOrderReviewInitialProductId] = useState<string | null>(null);
   const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
 
   const [allLiveOrders, setAllLiveOrders] = useState<Order[]>(() => getLocalSharedOrders());
@@ -312,7 +327,7 @@ export default function App() {
       const itemIds = (order.items || []).map((item) => item.productId).filter(Boolean);
       if (order.orderStatus === 'selesai') {
         itemIds.forEach((id) => completed.add(id));
-      } else {
+      } else if (order.orderStatus !== 'dibatalkan') {
         itemIds.forEach((id) => pending.add(id));
       }
     });
@@ -374,6 +389,12 @@ export default function App() {
   const [catalogSearch, setCatalogSearch] = useState<string>('');
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [sortBy, setSortBy] = useState<'baru' | 'murah' | 'mahal' | 'lama'>('baru');
+  const [visibleCatalogLimit, setVisibleCatalogLimit] = useState<number>(CATALOG_PAGE_SIZE);
+
+  // Helpful Votes State
+  const [helpfulVotedIds, setHelpfulVotedIds] = useState<string[]>(() =>
+    loadHelpfulVotedIds(currentUserAccount?.id)
+  );
 
   // Wishlist State with per-account LocalStorage + Firestore Persistence
   const [wishlistIds, setWishlistIds] = useState<string[]>(() => {
@@ -427,6 +448,15 @@ export default function App() {
   }, [wishlistIds, currentUserAccount?.id]);
 
   useEffect(() => {
+    try {
+      localStorage.setItem(
+        getHelpfulStorageKey(currentUserAccount?.id),
+        JSON.stringify(helpfulVotedIds)
+      );
+    } catch {}
+  }, [helpfulVotedIds, currentUserAccount?.id]);
+
+  useEffect(() => {
     if (!currentUserAccount?.id) return;
     saveFollowingStores(currentUserAccount.id, followingStores);
   }, [followingStores, currentUserAccount?.id]);
@@ -434,6 +464,25 @@ export default function App() {
   useEffect(() => {
     saveRecentlyViewedIds(currentUserAccount?.id, recentlyViewedIds);
   }, [recentlyViewedIds, currentUserAccount?.id]);
+
+  // Reset pagination whenever filters or search criteria change
+  useEffect(() => {
+    setVisibleCatalogLimit(CATALOG_PAGE_SIZE);
+  }, [
+    selectedCategory,
+    selectedSubCategory,
+    selectedSizes,
+    selectedGender,
+    minPrice,
+    maxPrice,
+    selectedCondition,
+    selectedCity,
+    catalogSearch,
+    sortBy,
+    isWishlistOnly,
+    isFollowingOnly,
+    aiSearchResult,
+  ]);
 
   // Modals & Full-Page Storefront Target
   const [isOrdersOpen, setIsOrdersOpen] = useState<boolean>(false);
@@ -454,9 +503,17 @@ export default function App() {
   // Live Chat States
   const [isChatOpen, setIsChatOpen] = useState<boolean>(false);
   const isChatOpenRef = useRef<boolean>(false);
+  const recentlyViewedSyncTimerRef = useRef<number | null>(null);
   useEffect(() => {
     isChatOpenRef.current = isChatOpen;
   }, [isChatOpen]);
+  useEffect(() => {
+    return () => {
+      if (recentlyViewedSyncTimerRef.current !== null) {
+        window.clearTimeout(recentlyViewedSyncTimerRef.current);
+      }
+    };
+  }, []);
   const [chatStoreName, setChatStoreName] = useState<string>('');
   const [chatProductContext, setChatProductContext] = useState<ChatProductContext | null>(null);
   const [unreadChatCount, setUnreadChatCount] = useState<number>(0);
@@ -469,10 +526,13 @@ export default function App() {
     return false;
   };
 
+  const [chatOpenOffer, setChatOpenOffer] = useState(false);
+
   const handleOpenChatWithStore = (
     storeName?: string,
     productContext?: ChatProductContext,
-    targetSellerId?: string
+    targetSellerId?: string,
+    options?: { openOffer?: boolean }
   ) => {
     if (
       !requireAuth({
@@ -480,6 +540,7 @@ export default function App() {
         storeName: storeName || '',
         productContext,
         sellerId: targetSellerId,
+        openOffer: options?.openOffer,
       })
     ) {
       return;
@@ -501,6 +562,7 @@ export default function App() {
 
     setChatStoreName(storeName || '');
     setChatProductContext(productContext || null);
+    setChatOpenOffer(Boolean(options?.openOffer));
     setIsChatOpen(true);
   };
 
@@ -526,6 +588,8 @@ export default function App() {
     } catch {}
   }, [reviews]);
 
+  const isAdminActive = Boolean(adminSession);
+
   // Real-time Cloud Firestore subscription for active seller catalogs & reviews
   useEffect(() => {
     const unsubProducts = subscribeToLiveProducts((liveList) => {
@@ -534,15 +598,22 @@ export default function App() {
     const unsubReviews = subscribeToLiveReviews((liveReviews) => {
       setReviews(liveReviews);
     });
-    const unsubUsers = subscribeToAllUsers((liveUsers) => {
-      setAllUsersList(liveUsers);
-    });
     return () => {
       unsubProducts();
       unsubReviews();
-      unsubUsers();
     };
   }, []);
+
+  // Subscribe to public storefront profiles for shoppers, or full user records only for active Superadmin
+  useEffect(() => {
+    const unsubUsers = subscribeToAllUsers(
+      (liveUsers) => {
+        setAllUsersList(liveUsers);
+      },
+      { includePrivatePii: isAdminActive }
+    );
+    return () => unsubUsers();
+  }, [isAdminActive]);
 
   // Enforce blocked/banned/deleted user restriction in real time
   useEffect(() => {
@@ -600,7 +671,7 @@ export default function App() {
     return () => unsubscribe();
   }, [currentUserAccount?.id]);
 
-  // Live User Presence heartbeat & tab lifecycle
+  // Live User Presence heartbeat & tab lifecycle (throttled to minimize Firestore writes)
   useEffect(() => {
     const uid = userProfile.isRegistered ? userProfile.id : undefined;
     if (!uid) return;
@@ -610,9 +681,8 @@ export default function App() {
       if (document.visibilityState === 'visible') {
         void updateUserPresence(uid, true);
       }
-    }, 60_000);
+    }, 300_000);
 
-    const handleFocus = () => void updateUserPresence(uid, true);
     const handleVisibility = () => {
       void updateUserPresence(uid, document.visibilityState === 'visible');
     };
@@ -620,14 +690,12 @@ export default function App() {
       void updateUserPresence(uid, false);
     };
 
-    window.addEventListener('focus', handleFocus);
     document.addEventListener('visibilitychange', handleVisibility);
     window.addEventListener('pagehide', handleOffline);
     window.addEventListener('beforeunload', handleOffline);
 
     return () => {
       window.clearInterval(intervalId);
-      window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('pagehide', handleOffline);
       window.removeEventListener('beforeunload', handleOffline);
@@ -647,25 +715,31 @@ export default function App() {
     };
   }, [adminSession]);
 
-  // Real-time conversation & unread chat count listener
+  const userProfileRef = useRef(userProfile);
   useEffect(() => {
-    if (!userProfile.isRegistered) {
+    userProfileRef.current = userProfile;
+  }, [userProfile]);
+
+  // Real-time conversation & unread chat count listener (stable primitive deps prevent re-subscribing)
+  useEffect(() => {
+    const activeProfile = userProfileRef.current;
+    if (!activeProfile.isRegistered) {
       setUnreadChatCount(0);
       setLiveConversations([]);
       return;
     }
 
-    const computeTotalUnread = (convs: typeof INITIAL_CHAT_CONVERSATIONS) => {
+    const computeTotalUnread = (convs: typeof INITIAL_CHAT_CONVERSATIONS, profileSnap: UserProfile) => {
       const localMsgs = getLocalMessagesMap();
       return convs.reduce((sum, conv) => {
-        const baseUnread = getUnreadCountForUser(conv, userProfile);
-        const role = getRoleInConversation(conv, userProfile);
+        const baseUnread = getUnreadCountForUser(conv, profileSnap);
+        const role = getRoleInConversation(conv, profileSnap);
         const msgs = localMsgs[conv.id];
         if (!msgs || msgs.length === 0) return sum + baseUnread;
         const unreadIncoming = msgs.filter((m) => {
           const isOwn =
-            m.senderId && userProfile.id
-              ? m.senderId === userProfile.id
+            m.senderId && profileSnap.id
+              ? m.senderId === profileSnap.id
               : role === 'seller'
                 ? m.sender === 'store'
                 : m.sender === 'user';
@@ -675,9 +749,10 @@ export default function App() {
       }, 0);
     };
 
-    const unsubscribe = subscribeToLiveConversations(userProfile, (convs) => {
+    const unsubscribe = subscribeToLiveConversations(activeProfile, (convs) => {
+      const latestProfile = userProfileRef.current;
       let merged = convs;
-      if (userProfile.id === 'usr-buyer-001') {
+      if (latestProfile.id === 'usr-buyer-001') {
         const existingIds = new Set(convs.map((c) => c.id));
         const hiddenIds = new Set<string>();
         convs.forEach((c) => {
@@ -699,26 +774,58 @@ export default function App() {
       }
       setLiveConversations(merged);
       if (!isChatOpenRef.current) {
-        setUnreadChatCount(computeTotalUnread(merged));
+        setUnreadChatCount(computeTotalUnread(merged, latestProfile));
       }
     });
 
     return () => unsubscribe();
-  }, [userProfile]);
+  }, [
+    userProfile.isRegistered,
+    userProfile.id,
+    userProfile.brandName,
+    userProfile.sellerProfile?.brandName,
+    userProfile.name,
+  ]);
 
-  // Real-time Cloud Firestore subscriptions for cross-user orders & notifications
+  // Real-time Cloud Firestore subscriptions for orders & notifications (scoped to current user unless admin)
   useEffect(() => {
+    if (!userProfile.isRegistered && !isAdminActive) {
+      setAllLiveOrders([]);
+      setAllLiveNotifications([]);
+      return;
+    }
+    const brandNames = Array.from(
+      new Set(
+        [userProfile.brandName, userProfile.sellerProfile?.brandName, userProfile.name]
+          .map((v) => (v || '').trim())
+          .filter(Boolean)
+      )
+    );
+    const scope = {
+      isAdmin: isAdminActive,
+      userId: userProfile.id,
+      userEmail: userProfile.email,
+      brandNames,
+    };
     const unsubOrders = subscribeToLiveOrders((liveOrders) => {
       setAllLiveOrders(liveOrders);
-    });
+    }, scope);
     const unsubNotifs = subscribeToLiveNotifications((liveNotifs) => {
       setAllLiveNotifications(liveNotifs);
-    });
+    }, scope);
     return () => {
       unsubOrders();
       unsubNotifs();
     };
-  }, []);
+  }, [
+    userProfile.isRegistered,
+    userProfile.id,
+    userProfile.email,
+    userProfile.brandName,
+    userProfile.sellerProfile?.brandName,
+    userProfile.name,
+    isAdminActive,
+  ]);
 
   const persistBuyerSocialFields = async (patch: {
     wishlistIds?: string[];
@@ -735,7 +842,9 @@ export default function App() {
         ...patch,
       },
     };
-    const saved = await saveUserToFirestore(nextAccount);
+    const saved = await saveUserToFirestore(nextAccount, {
+      skipPublicProfileSync: !('followingStores' in patch),
+    });
     currentUserAccountRef.current = saved;
     setCurrentUserAccountState(saved);
     setCurrentUserAccount(saved);
@@ -841,6 +950,7 @@ export default function App() {
 
     setIsUserAuthOpen(false);
     setPendingAuthIntent(null);
+    setHelpfulVotedIds(loadHelpfulVotedIds(account.id));
 
     if (intent?.type === 'sell') {
       setSelectedStoreTarget(null);
@@ -884,6 +994,7 @@ export default function App() {
       } else {
         setChatStoreName(intent.storeName);
         setChatProductContext(intent.productContext || null);
+        setChatOpenOffer(Boolean(intent.openOffer));
         setIsChatOpen(true);
       }
     } else if (intent?.type === 'review') {
@@ -925,6 +1036,7 @@ export default function App() {
     setWishlistIds([]);
     setFollowingStores([]);
     setRecentlyViewedIds(loadRecentlyViewedIds(null));
+    setHelpfulVotedIds(loadHelpfulVotedIds(null));
     setSessionNotifications([]);
     setLiveConversations([]);
     setUnreadChatCount(0);
@@ -934,6 +1046,7 @@ export default function App() {
     setIsSellerDirectoryOpen(false);
     setFollowersModal(null);
     setPostOrderReviewTarget(null);
+    setPostOrderReviewInitialProductId(null);
     setReportTarget(null);
     syncUrlParams({ toko: null, sid: null });
     triggerToast('Sudah Keluar', 'Anda telah keluar dari akun.', 'system', false);
@@ -1527,6 +1640,69 @@ export default function App() {
     return orderNumber;
   };
 
+  // Atomic Order Cancellation & Stock Restore (Buyer & Seller)
+  const handleCancelOrder = async (
+    orderId: string,
+    reason?: string,
+    actor: 'buyer' | 'seller' = 'buyer'
+  ) => {
+    const res = await cancelOrderAndRestoreStockTransaction(orderId, actor, reason);
+    setAllLiveOrders(getLocalSharedOrders());
+
+    if (res.restoredProducts.length > 0) {
+      const restoreMap = new Map(res.restoredProducts.map((p) => [p.productId, p]));
+      setProducts((prev) =>
+        prev.map((p) => {
+          const restored = restoreMap.get(p.id);
+          if (!restored) return p;
+          return {
+            ...p,
+            stock: restored.nextStock,
+            listingStatus: restored.nextStatus,
+          };
+        })
+      );
+    }
+
+    const cancelledOrder = res.order;
+    const nowIso = new Date().toISOString();
+    if (actor === 'buyer' && (cancelledOrder.sellerId || cancelledOrder.sellerBrandName)) {
+      void createNotificationInFirestore({
+        id: `notif-cancel-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        type: 'order',
+        title: `Pesanan Dibatalkan Pembeli (#${cancelledOrder.orderNumber})`,
+        message: `${cancelledOrder.customerName} membatalkan pesanan. Stok produk telah dikembalikan.`,
+        time: 'Baru saja',
+        read: false,
+        recipientUserId: cancelledOrder.sellerId,
+        recipientBrandName: cancelledOrder.sellerBrandName,
+        orderId: cancelledOrder.id,
+        targetRole: 'seller',
+        createdAtIso: nowIso,
+      }).catch(() => {});
+    } else if (actor === 'seller' && cancelledOrder.buyerId) {
+      void createNotificationInFirestore({
+        id: `notif-cancels-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        type: 'order',
+        title: `Pesanan Dibatalkan Penjual (#${cancelledOrder.orderNumber})`,
+        message: `${cancelledOrder.sellerBrandName || 'Penjual'} membatalkan pesanan sebelum pengiriman.`,
+        time: 'Baru saja',
+        read: false,
+        recipientUserId: cancelledOrder.buyerId,
+        orderId: cancelledOrder.id,
+        targetRole: 'buyer',
+        createdAtIso: nowIso,
+      }).catch(() => {});
+    }
+
+    triggerToast(
+      'Pesanan Dibatalkan',
+      `Pesanan #${cancelledOrder.orderNumber} dibatalkan dan stok produk telah dipulihkan.`,
+      'order',
+      false
+    );
+  };
+
   // Listing Controls (Synced to Cloud Firestore & Local)
   const handleUpdateProductListing = async (productId: string, updates: Partial<Product>) => {
     await updateProductListingInFirestore(productId, updates);
@@ -1626,7 +1802,15 @@ export default function App() {
     const nextRecent = pushRecentlyViewedId(recentlyViewedIds, product.id);
     setRecentlyViewedIds(nextRecent);
     if (userProfile.isRegistered && currentUserAccountRef.current) {
-      void persistBuyerSocialFields({ recentlyViewedIds: nextRecent }).catch(() => {});
+      if (recentlyViewedSyncTimerRef.current !== null) {
+        window.clearTimeout(recentlyViewedSyncTimerRef.current);
+      }
+      recentlyViewedSyncTimerRef.current = window.setTimeout(() => {
+        recentlyViewedSyncTimerRef.current = null;
+        if (currentUserAccountRef.current) {
+          void persistBuyerSocialFields({ recentlyViewedIds: nextRecent }).catch(() => {});
+        }
+      }, 12_000);
     }
     syncUrlParams({ item: product.id, toko: null, sid: null });
   };
@@ -1640,7 +1824,11 @@ export default function App() {
     let resolvedSellerId = (sellerId || '').trim() || undefined;
     if (!resolvedSellerId) {
       const targetKey = normalizeStoreKey(brandName);
-      const matches = sellerDirectory.filter((s) => normalizeStoreKey(s.brandName) === targetKey);
+      const matches = sellerDirectory.filter(
+        (s) =>
+          normalizeStoreKey(s.brandName) === targetKey ||
+          (s.ownerName ? normalizeStoreKey(s.ownerName) === targetKey : false)
+      );
       if (matches.length === 1 && matches[0].sellerId) {
         resolvedSellerId = matches[0].sellerId;
       }
@@ -1772,16 +1960,16 @@ export default function App() {
   const handleAddReview = async (newReviewData: Omit<Review, 'id' | 'date' | 'helpfulCount'>) => {
     const targetProduct = products.find((p) => p.id === newReviewData.productId);
     const matchingCompletedOrder =
-      buyerOrders.find(
-        (o) =>
-          o.orderStatus === 'selesai' &&
-          (o.items || []).some((item) => item.productId === newReviewData.productId)
-      ) ||
       (postOrderReviewTarget &&
       postOrderReviewTarget.orderStatus === 'selesai' &&
       (postOrderReviewTarget.items || []).some((item) => item.productId === newReviewData.productId)
         ? postOrderReviewTarget
-        : undefined);
+        : undefined) ||
+      buyerOrders.find(
+        (o) =>
+          o.orderStatus === 'selesai' &&
+          (o.items || []).some((item) => item.productId === newReviewData.productId)
+      );
 
     if (
       !userProfile.isRegistered ||
@@ -1802,6 +1990,7 @@ export default function App() {
       helpfulCount: 1,
       verifiedPurchase: true,
       buyerId: userProfile.id,
+      authorAvatar: userProfile.avatarUrl,
       orderId: matchingCompletedOrder.id,
       createdAtIso: new Date().toISOString(),
     };
@@ -1815,6 +2004,36 @@ export default function App() {
       const msg = err instanceof Error ? err.message : 'Gagal mempublikasikan ulasan ke server.';
       triggerToast('Ulasan Gagal Dikirim', msg, 'system', false);
       throw err;
+    }
+  };
+
+  const handleToggleHelpfulReview = async (reviewId: string) => {
+    const alreadyVoted = helpfulVotedIds.includes(reviewId);
+    const delta: 1 | -1 = alreadyVoted ? -1 : 1;
+    const prevVotes = helpfulVotedIds;
+    const prevReviews = reviews;
+
+    const nextVotes = alreadyVoted
+      ? prevVotes.filter((id) => id !== reviewId)
+      : [...prevVotes, reviewId];
+    setHelpfulVotedIds(nextVotes);
+    setReviews((prev) =>
+      prev.map((r) =>
+        r.id === reviewId
+          ? { ...r, helpfulCount: Math.max(0, (Number(r.helpfulCount) || 0) + delta) }
+          : r
+      )
+    );
+
+    try {
+      const serverCount = await incrementReviewHelpfulTransaction(reviewId, delta);
+      setReviews((prev) =>
+        prev.map((r) => (r.id === reviewId ? { ...r, helpfulCount: serverCount } : r))
+      );
+    } catch {
+      setHelpfulVotedIds(prevVotes);
+      setReviews(prevReviews);
+      triggerToast('Gagal Memperbarui', 'Gagal memperbarui suara membantu ulasan.', 'system', false);
     }
   };
 
@@ -2127,6 +2346,54 @@ export default function App() {
     );
   }, [allUsersList]);
 
+  const productsWithLiveSeller = useMemo(() => {
+    const avatarBySellerId = new Map<string, string>();
+    const accountsByBrandKey = new Map<string, UserAccount[]>();
+
+    allUsersList.forEach((u) => {
+      if (u.id && u.avatarUrl) {
+        avatarBySellerId.set(u.id, u.avatarUrl);
+      }
+      const bKey = normalizeStoreKey(u.sellerProfile?.brandName || u.name || '');
+      if (bKey) {
+        const list = accountsByBrandKey.get(bKey) || [];
+        list.push(u);
+        accountsByBrandKey.set(bKey, list);
+      }
+    });
+
+    if (userProfile.isRegistered && userProfile.id) {
+      if (userProfile.avatarUrl) {
+        avatarBySellerId.set(userProfile.id, userProfile.avatarUrl);
+      } else {
+        avatarBySellerId.delete(userProfile.id);
+      }
+    }
+
+    return products.map((p) => {
+      let liveAvatar: string | undefined;
+      if (isProductOwnedByUser(p, userProfile)) {
+        liveAvatar = userProfile.avatarUrl || undefined;
+      } else if (p.sellerId && avatarBySellerId.has(p.sellerId)) {
+        liveAvatar = avatarBySellerId.get(p.sellerId);
+      } else if (!p.sellerId) {
+        const bKey = normalizeStoreKey(p.sellerBrandName || p.brand || '');
+        const matches = bKey ? accountsByBrandKey.get(bKey) || [] : [];
+        if (matches.length === 1 && matches[0].avatarUrl) {
+          liveAvatar = matches[0].avatarUrl;
+        }
+      }
+
+      if (!liveAvatar || liveAvatar === p.sellerAvatar) {
+        return p;
+      }
+      return {
+        ...p,
+        sellerAvatar: liveAvatar,
+      };
+    });
+  }, [products, allUsersList, userProfile]);
+
   const filteredCatalog = useMemo(() => {
     const matchedOrder = aiSearchResult
       ? new Map(aiSearchResult.matchedProductIds.map((id, idx) => [id, idx]))
@@ -2135,7 +2402,7 @@ export default function App() {
     const minPriceNum = minPrice.trim() ? Number(minPrice) : null;
     const maxPriceNum = maxPrice.trim() ? Number(maxPrice) : null;
 
-    const result = products.filter(p => {
+    const result = productsWithLiveSeller.filter(p => {
       // Automatic hide: inactive catalog items or banned sellers are excluded
       if (p.isActive === false) return false;
       if (p.sellerId && bannedSellerIds.has(p.sellerId)) return false;
@@ -2191,17 +2458,24 @@ export default function App() {
       return true;
     });
 
+    const getProductTimestamp = (p: Product): number => {
+      const parsed = p.createdAt ? Date.parse(p.createdAt) : NaN;
+      return Number.isFinite(parsed) ? parsed : 0;
+    };
+
     const sorted = [...result];
     if (sortBy === 'murah') sorted.sort((a, b) => a.price - b.price);
     else if (sortBy === 'mahal') sorted.sort((a, b) => b.price - a.price);
     else if (matchedOrder && sortBy === 'baru') {
       sorted.sort((a, b) => (matchedOrder.get(a.id) ?? 999) - (matchedOrder.get(b.id) ?? 999));
+    } else if (sortBy === 'baru') {
+      sorted.sort((a, b) => getProductTimestamp(b) - getProductTimestamp(a) || b.id.localeCompare(a.id));
+    } else if (sortBy === 'lama') {
+      sorted.sort((a, b) => getProductTimestamp(a) - getProductTimestamp(b) || a.id.localeCompare(b.id));
     }
-    else if (sortBy === 'baru') sorted.sort((a, b) => b.id.localeCompare(a.id));
-    else if (sortBy === 'lama') sorted.sort((a, b) => a.id.localeCompare(b.id));
     return sorted;
   }, [
-    products,
+    productsWithLiveSeller,
     bannedSellerIds,
     aiSearchResult,
     selectedCategory,
@@ -2222,10 +2496,10 @@ export default function App() {
 
   const sellerDirectory = useMemo(
     () =>
-      buildSellerDirectory(products, allUsersList, userProfile).filter(
+      buildSellerDirectory(productsWithLiveSeller, allUsersList, userProfile).filter(
         (s) => !s.sellerId || !bannedSellerIds.has(s.sellerId)
       ),
-    [products, allUsersList, bannedSellerIds, userProfile, currentUserAccount]
+    [productsWithLiveSeller, allUsersList, bannedSellerIds, userProfile, currentUserAccount]
   );
 
   const matchingSellers = useMemo(() => {
@@ -2240,16 +2514,18 @@ export default function App() {
   }, [sellerDirectory, catalogSearch]);
 
   const recentlyViewedProducts = useMemo(() => {
-    const prodMap = new Map(products.filter((p) => p.isActive !== false).map((p) => [p.id, p]));
+    const prodMap = new Map(
+      productsWithLiveSeller.filter((p) => p.isActive !== false).map((p) => [p.id, p])
+    );
     return recentlyViewedIds
       .map((id) => prodMap.get(id))
       .filter((p): p is Product => Boolean(p));
-  }, [products, recentlyViewedIds]);
+  }, [productsWithLiveSeller, recentlyViewedIds]);
 
   const activeSelectedProduct = useMemo(() => {
     if (!selectedProduct) return null;
-    return products.find((p) => p.id === selectedProduct.id) || selectedProduct;
-  }, [selectedProduct, products]);
+    return productsWithLiveSeller.find((p) => p.id === selectedProduct.id) || selectedProduct;
+  }, [selectedProduct, productsWithLiveSeller]);
 
   const activeProfileIsOwn = useMemo(() => {
     if (!selectedStoreTarget) return true;
@@ -2270,7 +2546,11 @@ export default function App() {
       if (byId) return byId;
     }
     const targetNameKey = normalizeStoreKey(selectedStoreTarget.brandName);
-    const byName = sellerDirectory.filter((s) => normalizeStoreKey(s.brandName) === targetNameKey);
+    const byName = sellerDirectory.filter(
+      (s) =>
+        normalizeStoreKey(s.brandName) === targetNameKey ||
+        (s.ownerName ? normalizeStoreKey(s.ownerName) === targetNameKey : false)
+    );
     return byName.length === 1 ? byName[0] : byName[0] || null;
   }, [selectedStoreTarget, sellerDirectory, userProfile.isRegistered]);
 
@@ -2323,8 +2603,117 @@ export default function App() {
     setFollowersModal({ brandName, sellerId, tab });
   };
 
-  const activeOrdersCount = buyerOrders.filter(o => o.orderStatus !== 'selesai').length;
+  const activeOrdersCount = buyerOrders.filter(
+    (o) => o.orderStatus !== 'selesai' && o.orderStatus !== 'dibatalkan'
+  ).length;
   const pendingSellerOrdersCount = sellerIncomingOrders.filter(o => o.orderStatus === 'diproses').length;
+
+  const reviewedOrderItemKeys = useMemo(() => {
+    if (!userProfile.isRegistered) return [];
+    const keys = new Set<string>();
+    reviews.forEach((r) => {
+      if (
+        r.orderId &&
+        r.productId &&
+        (r.buyerId === userProfile.id ||
+          (!r.buyerId && r.author.toLowerCase() === userProfile.name.toLowerCase()))
+      ) {
+        keys.add(`${r.orderId}__${r.productId}`);
+      }
+    });
+    return Array.from(keys);
+  }, [reviews, userProfile.isRegistered, userProfile.id, userProfile.name]);
+
+  const alreadyReviewedSelectedProduct = useMemo(() => {
+    if (!activeSelectedProduct || !userProfile.isRegistered) return false;
+    return reviews.some(
+      (r) =>
+        r.productId === activeSelectedProduct.id &&
+        (r.buyerId === userProfile.id ||
+          (!r.buyerId && r.author.toLowerCase() === userProfile.name.toLowerCase()))
+    );
+  }, [activeSelectedProduct, reviews, userProfile.isRegistered, userProfile.id, userProfile.name]);
+
+  // Browser / Mobile Back Button Layer Handling
+  const prevNavDepthRef = useRef<number>(0);
+  const currentNavDepth = useMemo(() => {
+    let depth = activeMode !== 'shopper' ? 1 : 0;
+    if (selectedProduct) depth += 1;
+    if (isChatOpen) depth += 1;
+    if (isOrdersOpen) depth += 1;
+    if (isSellerDirectoryOpen) depth += 1;
+    if (isUserAuthOpen) depth += 1;
+    if (isProfileSettingsOpen) depth += 1;
+    if (followersModal) depth += 1;
+    if (postOrderReviewTarget) depth += 1;
+    if (reportTarget) depth += 1;
+    return depth;
+  }, [
+    activeMode,
+    selectedProduct,
+    isChatOpen,
+    isOrdersOpen,
+    isSellerDirectoryOpen,
+    isUserAuthOpen,
+    isProfileSettingsOpen,
+    followersModal,
+    postOrderReviewTarget,
+    reportTarget,
+  ]);
+
+  useEffect(() => {
+    if (currentNavDepth > prevNavDepthRef.current) {
+      try {
+        window.history.pushState({ aroosNavDepth: currentNavDepth }, '', window.location.href);
+      } catch {}
+    }
+    prevNavDepthRef.current = currentNavDepth;
+  }, [currentNavDepth]);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      if (reportTarget) {
+        setReportTarget(null);
+      } else if (postOrderReviewTarget) {
+        setPostOrderReviewTarget(null);
+        setPostOrderReviewInitialProductId(null);
+      } else if (followersModal) {
+        setFollowersModal(null);
+      } else if (isProfileSettingsOpen) {
+        setIsProfileSettingsOpen(false);
+      } else if (isUserAuthOpen) {
+        setIsUserAuthOpen(false);
+        setPendingAuthIntent(null);
+      } else if (isSellerDirectoryOpen) {
+        setIsSellerDirectoryOpen(false);
+      } else if (isOrdersOpen) {
+        setIsOrdersOpen(false);
+      } else if (isChatOpen) {
+        setIsChatOpen(false);
+        setChatOpenOffer(false);
+      } else if (selectedProduct) {
+        setSelectedProduct(null);
+        syncUrlParams({ item: null });
+      } else if (activeMode !== 'shopper') {
+        setActiveMode('shopper');
+        setSelectedStoreTarget(null);
+        syncUrlParams({ toko: null, sid: null });
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [
+    reportTarget,
+    postOrderReviewTarget,
+    followersModal,
+    isProfileSettingsOpen,
+    isUserAuthOpen,
+    isSellerDirectoryOpen,
+    isOrdersOpen,
+    isChatOpen,
+    selectedProduct,
+    activeMode,
+  ]);
 
   const openAuthModal = (mode: 'login' | 'register' = 'login') => {
     setAuthMode(mode);
@@ -2389,7 +2778,7 @@ export default function App() {
 
   if (adminSession) {
     return (
-      <>
+      <ErrorBoundary onReset={() => handleSetAdminSession(null)}>
         <AnimatePresence>
           {activeToast && (
             <motion.div
@@ -2440,11 +2829,12 @@ export default function App() {
             }
           />
         </Suspense>
-      </>
+      </ErrorBoundary>
     );
   }
 
   return (
+    <ErrorBoundary onReset={handleGoHome}>
     <div className="min-h-screen flex flex-col bg-[#fafafa] text-neutral-900 antialiased selection:bg-neutral-800 selection:text-white">
       {/* Universal Top Navigation */}
       <Navbar
@@ -2554,11 +2944,36 @@ export default function App() {
                   currentUserAccount={currentUserAccount}
                   onProfileUpdated={(updatedAccount) => {
                     setCurrentUserAccountState(updatedAccount);
-                    setUserProfile(userAccountToProfile(updatedAccount));
+                    const nextProfile = userAccountToProfile(updatedAccount);
+                    setUserProfile(nextProfile);
+                    const nextBrand =
+                      updatedAccount.sellerProfile?.brandName || updatedAccount.name;
+                    const nextCity =
+                      updatedAccount.sellerProfile?.brandCity ||
+                      updatedAccount.buyerProfile?.city;
+                    setProducts((prev) =>
+                      prev.map((p) =>
+                        isProductOwnedByUser(p, nextProfile)
+                          ? {
+                              ...p,
+                              ...(nextBrand
+                                ? { brand: nextBrand, sellerBrandName: nextBrand }
+                                : {}),
+                              ...(nextCity ? { brandCity: nextCity } : {}),
+                              sellerAvatar: updatedAccount.avatarUrl || undefined,
+                            }
+                          : p
+                      )
+                    );
+                    void syncSellerProfileToProductsInFirestore(updatedAccount.id, {
+                      brandName: nextBrand,
+                      brandCity: nextCity,
+                      avatarUrl: updatedAccount.avatarUrl || '',
+                    });
                     triggerToast('Profil Diperbarui', 'Data profil & alamat Anda telah berhasil disimpan.', 'system');
                   }}
                   onGoHome={handleGoHome}
-                  products={products}
+                  products={productsWithLiveSeller}
                   onSelectProduct={handleSelectProduct}
                   wishlistIds={userProfile.isRegistered ? wishlistIds : []}
                   onToggleWishlist={handleToggleWishlist}
@@ -2611,6 +3026,8 @@ export default function App() {
                     requireAuth({ type: 'store_review', storeTarget: selectedStoreTarget });
                   }}
                   onReportStore={handleOpenReportModal}
+                  onToggleHelpful={handleToggleHelpfulReview}
+                  helpfulVotedIds={helpfulVotedIds}
                 />
               </Suspense>
             </motion.div>
@@ -2622,7 +3039,7 @@ export default function App() {
               animate="animate"
               exit="exit"
               transition={AROOS_PAGE_TRANSITION}
-              className="space-y-8 pb-8 sm:pb-12"
+              className="space-y-2 pb-8 sm:pb-12"
             >
               {/* Search by AI Header */}
               <HeroBanner
@@ -2906,18 +3323,36 @@ export default function App() {
                     </button>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-x-3 sm:gap-x-5 lg:gap-x-6 gap-y-6 sm:gap-y-8 lg:gap-y-10">
-                    {filteredCatalog.map(prod => (
-                      <ProductCard
-                        key={prod.id}
-                        product={prod}
-                        onSelect={handleSelectProduct}
-                        isWishlisted={userProfile.isRegistered && wishlistIds.includes(prod.id)}
-                        isOwnProduct={isProductOwnedByUser(prod, userProfile)}
-                        onToggleWishlist={handleToggleWishlist}
-                        onOpenStore={handleOpenStorefront}
-                      />
-                    ))}
+                  <div className="space-y-6">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-x-3 sm:gap-x-5 lg:gap-x-6 gap-y-6 sm:gap-y-8 lg:gap-y-10">
+                      {filteredCatalog.slice(0, visibleCatalogLimit).map(prod => (
+                        <ProductCard
+                          key={prod.id}
+                          product={prod}
+                          onSelect={handleSelectProduct}
+                          isWishlisted={userProfile.isRegistered && wishlistIds.includes(prod.id)}
+                          isOwnProduct={isProductOwnedByUser(prod, userProfile)}
+                          onToggleWishlist={handleToggleWishlist}
+                          onOpenStore={handleOpenStorefront}
+                        />
+                      ))}
+                    </div>
+
+                    {filteredCatalog.length > visibleCatalogLimit && (
+                      <div className="flex flex-col items-center gap-2 pt-2">
+                        <p className="text-[11px] text-neutral-500 tabular-nums">
+                          Menampilkan {Math.min(visibleCatalogLimit, filteredCatalog.length)} dari{' '}
+                          {filteredCatalog.length} produk
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setVisibleCatalogLimit((prev) => prev + CATALOG_PAGE_SIZE)}
+                          className="px-6 py-2.5 bg-white hover:bg-neutral-50 text-neutral-900 border border-neutral-300 rounded-full text-xs font-semibold shadow-xs transition-all active:scale-[0.98] cursor-pointer"
+                        >
+                          Muat Lebih Banyak
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -2931,7 +3366,7 @@ export default function App() {
               animate="animate"
               exit="exit"
               transition={AROOS_PAGE_TRANSITION}
-              className="pb-24 md:pb-20 space-y-8"
+              className="pb-24 md:pb-20 space-y-1.5"
             >
               <Suspense
                 fallback={
@@ -2945,28 +3380,9 @@ export default function App() {
                   setActiveTab={setActiveSellerTab}
                   listingsCount={products.filter((p) => isProductOwnedByUser(p, userProfile)).length}
                   pendingOrdersCount={pendingSellerOrdersCount}
-                  brandName={userProfile.brandName || userProfile.name || 'Lapak Saya'}
-                  brandCity={userProfile.brandCity || 'Indonesia'}
-                  followerCount={getStoreFollowerCount({
-                    brandName: userProfile.brandName || userProfile.name || 'Lapak Saya',
-                    sellerId: userProfile.id,
-                    users: allUsersList,
-                    currentProfile: userProfile,
-                    followingStores: userProfile.isRegistered ? followingStores : [],
-                  })}
-                  followingCount={userProfile.isRegistered ? followingStores.length : 0}
-                  onOpenProfile={handleOpenOwnProfile}
-                  onOpenFollowers={(tab = 'followers') =>
-                    handleOpenFollowersModal(
-                      (userProfile.brandName || userProfile.name || 'Lapak Saya').trim(),
-                      tab,
-                      userProfile.id
-                    )
-                  }
-                  onBackToCatalog={() => handleChangeMode('shopper')}
                 />
 
-                <div className="w-full max-w-[1840px] mx-auto px-3.5 sm:px-6 lg:px-8 xl:px-10 space-y-8">
+                <div className="w-full max-w-[1840px] mx-auto px-3.5 sm:px-6 lg:px-8 xl:px-10 space-y-4">
                   <AnimatePresence mode="wait">
                     {(activeSellerTab === 'sell' || activeSellerTab === 'listings') && (
                       <motion.div
@@ -3015,25 +3431,11 @@ export default function App() {
                           sellerBrandCity={userProfile.brandCity || 'Indonesia'}
                           sellerId={userProfile.id}
                           onUpdateOrder={handleSellerUpdateOrder}
+                          onCancelOrder={(orderId, reason) =>
+                            handleCancelOrder(orderId, reason, 'seller')
+                          }
                           onCreateManualOrder={handleCreateManualSellerOrder}
                           triggerToast={triggerToast}
-                        />
-                      </motion.div>
-                    )}
-
-                    {activeSellerTab === 'reports' && (
-                      <motion.div
-                        key="seller-tab-reports"
-                        variants={AROOS_TAB_VARIANTS}
-                        initial="initial"
-                        animate="animate"
-                        exit="exit"
-                        transition={AROOS_TAB_TRANSITION}
-                      >
-                        <ReportExporter
-                          orders={sellerIncomingOrders}
-                          products={products}
-                          brandName={userProfile.brandName || userProfile.name || 'Lapak AROOS'}
                         />
                       </motion.div>
                     )}
@@ -3056,7 +3458,9 @@ export default function App() {
               reviews={reviews}
               onAddReview={handleAddReview}
               onOpenStore={handleOpenStorefront}
-              onOpenChat={(brand, ctx) => handleOpenChatWithStore(brand, ctx)}
+              onOpenChat={(brand, ctx, opts) =>
+                handleOpenChatWithStore(brand, ctx, activeSelectedProduct.sellerId, opts)
+              }
               isRegistered={userProfile.isRegistered}
               isOwnProduct={isProductOwnedByUser(activeSelectedProduct, userProfile)}
               canWriteReview={Boolean(
@@ -3064,11 +3468,14 @@ export default function App() {
                   !isProductOwnedByUser(activeSelectedProduct, userProfile) &&
                   purchasedProductIds.has(activeSelectedProduct.id)
               )}
+              alreadyReviewed={alreadyReviewedSelectedProduct}
               hasPendingPurchase={Boolean(
                 userProfile.isRegistered &&
                   !isProductOwnedByUser(activeSelectedProduct, userProfile) &&
                   pendingPurchaseProductIds.has(activeSelectedProduct.id)
               )}
+              helpfulVotedIds={helpfulVotedIds}
+              onToggleHelpfulReview={handleToggleHelpfulReview}
               currentUserName={userProfile.name}
               currentUserCity={userProfile.buyerProfile?.city || userProfile.brandCity || 'Jakarta'}
               onRequireAuthForReview={() => {
@@ -3176,10 +3583,15 @@ export default function App() {
             onClose={() => setIsOrdersOpen(false)}
             orders={buyerOrders}
             onConfirmReceived={handleConfirmOrderReceived}
+            onCancelOrder={(orderId, reason) =>
+              handleCancelOrder(orderId, reason, 'buyer')
+            }
             onOpenChat={(brand, ctx) => handleOpenChatWithStore(brand, ctx)}
-            onReviewProduct={(productId) => {
-              const found = products.find(p => p.id === productId);
-              if (found) handleSelectProduct(found);
+            reviewedOrderItemKeys={reviewedOrderItemKeys}
+            onReviewProduct={(order, productId) => {
+              setIsOrdersOpen(false);
+              setPostOrderReviewTarget(order);
+              setPostOrderReviewInitialProductId(productId);
             }}
           />
         </Suspense>
@@ -3236,12 +3648,17 @@ export default function App() {
         <Suspense fallback={null}>
           <ChatModal
             isOpen={isChatOpen}
-            onClose={() => setIsChatOpen(false)}
+            onClose={() => {
+              setIsChatOpen(false);
+              setChatOpenOffer(false);
+            }}
             initialStoreName={chatStoreName}
             initialProductContext={chatProductContext}
+            initialOpenOffer={chatOpenOffer}
             userProfile={userProfile}
             currentUserAccount={currentUserAccount}
             products={products}
+            users={allUsersList}
             onSelectProduct={(productId) => {
               setIsChatOpen(false);
               const found = products.find(p => p.id === productId);
@@ -3255,6 +3672,7 @@ export default function App() {
             onCreateChatDeal={handleCreateChatDeal}
             onNotifyUser={handleNotifyFromChat}
             onReportUser={handleOpenReportModal}
+            sharedConversations={liveConversations}
           />
         </Suspense>
       )}
@@ -3265,7 +3683,12 @@ export default function App() {
           <PostOrderReviewModal
             isOpen={Boolean(postOrderReviewTarget)}
             order={postOrderReviewTarget}
-            onClose={() => setPostOrderReviewTarget(null)}
+            initialProductId={postOrderReviewInitialProductId}
+            reviewedOrderItemKeys={reviewedOrderItemKeys}
+            onClose={() => {
+              setPostOrderReviewTarget(null);
+              setPostOrderReviewInitialProductId(null);
+            }}
             reviewerName={userProfile.name || 'Pembeli AROOS'}
             reviewerCity={userProfile.buyerProfile?.city || 'Indonesia'}
             onSubmitReview={async (rev) => {
@@ -3295,6 +3718,36 @@ export default function App() {
         </Suspense>
       )}
 
+      {/* Account & Profile Settings Modal */}
+      {isProfileSettingsOpen && (
+        <Suspense fallback={null}>
+          <ProfileSettingsModal
+            isOpen={isProfileSettingsOpen}
+            onClose={() => setIsProfileSettingsOpen(false)}
+            userProfile={userProfile}
+            currentUserAccount={currentUserAccount}
+            onProfileUpdated={(updatedAccount) => {
+              setCurrentUserAccountState(updatedAccount);
+              setCurrentUserAccount(updatedAccount);
+              setUserProfile(userAccountToProfile(updatedAccount));
+              setAllUsersList((prev) =>
+                prev.map((u) => (u.id === updatedAccount.id ? updatedAccount : u))
+              );
+              triggerToast('Profil Diperbarui', 'Data profil & alamat Anda telah berhasil disimpan.', 'system');
+            }}
+            onAccountDeleted={() => {
+              handleLogout();
+              triggerToast(
+                'Akun Dihapus',
+                'Akun Anda telah dihapus secara permanen dari AROOS.',
+                'system',
+                false
+              );
+            }}
+          />
+        </Suspense>
+      )}
+
       {/* Clean & Minimalist Footer */}
       <footer className="bg-white border-t border-neutral-200 mt-auto py-2.5 pb-16 md:py-4 md:pb-5">
         <div className="w-full max-w-[1840px] mx-auto px-3.5 sm:px-6 lg:px-8 xl:px-10 flex items-center justify-between gap-3 text-xs text-neutral-500">
@@ -3313,5 +3766,6 @@ export default function App() {
       </footer>
 
     </div>
+    </ErrorBoundary>
   );
 }

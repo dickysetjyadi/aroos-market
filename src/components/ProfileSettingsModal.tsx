@@ -1,11 +1,18 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
-  X, Camera, Check, Eye, EyeOff, Loader2, MapPin
+  X, Camera, Check, Eye, EyeOff, Loader2, MapPin, ShieldCheck, Mail, Trash2
 } from 'lucide-react';
 import { UserAccount, UserProfile } from '../types';
 import { setCurrentUserAccount, getCurrentUserAccount } from '../utils/userDb';
-import { saveUserToFirestore } from '../services/phoneAuthService';
+import {
+  deleteOwnUserAccount,
+  saveUserToFirestore,
+  sendFirebasePhoneOtp,
+  updateUserEmailWithRegistry,
+  verifyPhoneOtpCode,
+} from '../services/phoneAuthService';
+import type { ConfirmationResult } from 'firebase/auth';
 import { hashPassword } from '../utils/passwordHash';
 import { compressImageForUpload } from '../utils/imageCompression';
 import { useConfirm } from './ConfirmDialogContext';
@@ -14,6 +21,7 @@ import {
   AROOS_MODAL_TRANSITION,
   AROOS_MODAL_VARIANTS,
 } from '../utils/motionPresets';
+import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 
 interface ProfileSettingsModalProps {
   isOpen: boolean;
@@ -22,6 +30,7 @@ interface ProfileSettingsModalProps {
   currentUserAccount: UserAccount | null;
   onProfileUpdated: (updatedAccount: UserAccount) => void;
   onOpenSellerUpgrade?: () => void;
+  onAccountDeleted?: () => void;
 }
 
 export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
@@ -30,10 +39,17 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
   userProfile,
   currentUserAccount,
   onProfileUpdated,
+  onAccountDeleted,
 }) => {
   const confirm = useConfirm();
+  useBodyScrollLock(isOpen);
   const [name, setName] = useState(userProfile.name || '');
   const [brandName, setBrandName] = useState(userProfile.brandName || userProfile.name || '');
+  const [brandDescription, setBrandDescription] = useState(
+    currentUserAccount?.sellerProfile?.brandDescription ||
+      userProfile.sellerProfile?.brandDescription ||
+      ''
+  );
   const [phone, setPhone] = useState(currentUserAccount?.phone || userProfile.phone || '');
   const [city, setCity] = useState(
     currentUserAccount?.buyerProfile?.city ||
@@ -56,10 +72,40 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
   const [successMessage, setSuccessMessage] = useState('');
   const [avatarError, setAvatarError] = useState(false);
 
+  // Phone OTP verification
+  const [showOtpBox, setShowOtpBox] = useState(false);
+  const [otpCode, setOtpCode] = useState('');
+  const [otpSending, setOtpSending] = useState(false);
+  const [otpVerifying, setOtpVerifying] = useState(false);
+  const [otpConfirmation, setOtpConfirmation] = useState<ConfirmationResult | undefined>(undefined);
+  const [otpSessionHint, setOtpSessionHint] = useState('');
+
+  // Email change collapsible
+  const [showEmailChange, setShowEmailChange] = useState(false);
+  const [nextEmail, setNextEmail] = useState('');
+  const [emailPassword, setEmailPassword] = useState('');
+  const [isUpdatingEmail, setIsUpdatingEmail] = useState(false);
+
+  // Account deletion collapsible
+  const [showDeleteAccount, setShowDeleteAccount] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
+
+  const storedPhone = currentUserAccount?.phone || userProfile.phone || '';
+  const isPhoneVerified =
+    Boolean(currentUserAccount?.phoneVerified ?? userProfile.phoneVerified) &&
+    phone.replace(/\D/g, '') === storedPhone.replace(/\D/g, '') &&
+    phone.trim().length > 0;
+
   useEffect(() => {
     if (!isOpen) return;
     setName(userProfile.name || '');
     setBrandName(userProfile.brandName || userProfile.name || '');
+    setBrandDescription(
+      currentUserAccount?.sellerProfile?.brandDescription ||
+        userProfile.sellerProfile?.brandDescription ||
+        ''
+    );
     setPhone(currentUserAccount?.phone || userProfile.phone || '');
     setCity(
       currentUserAccount?.buyerProfile?.city ||
@@ -78,6 +124,15 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
     setNewPassword('');
     setErrorMessage('');
     setSuccessMessage('');
+    setShowOtpBox(false);
+    setOtpCode('');
+    setOtpConfirmation(undefined);
+    setOtpSessionHint('');
+    setShowEmailChange(false);
+    setNextEmail('');
+    setEmailPassword('');
+    setShowDeleteAccount(false);
+    setDeletePassword('');
   }, [isOpen, userProfile, currentUserAccount]);
 
   const handleAvatarFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -92,15 +147,142 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
 
     try {
       const compressed = await compressImageForUpload(file, {
-        maxDimension: 420,
-        quality: 0.78,
-        maxDataUrlLength: 350_000,
+        maxDimension: 360,
+        quality: 0.72,
+        maxDataUrlLength: 195_000,
       });
       setAvatarUrl(compressed);
       setAvatarError(false);
       setErrorMessage('');
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Gagal memproses foto profil.');
+    }
+  };
+
+  const handleSendPhoneOtp = async () => {
+    setErrorMessage('');
+    setSuccessMessage('');
+    if (phone.replace(/\D/g, '').length < 8) {
+      setErrorMessage('Masukkan nomor HP yang valid terlebih dahulu.');
+      return;
+    }
+    setOtpSending(true);
+    try {
+      const res = await sendFirebasePhoneOtp(phone);
+      setOtpConfirmation(res.confirmationResult);
+      setShowOtpBox(true);
+      if (res.testCode) {
+        setOtpSessionHint(`Kode sesi Anda: ${res.testCode}`);
+      } else {
+        setOtpSessionHint(`Kode OTP dikirim ke ${res.e164Phone}`);
+      }
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'Gagal mengirim OTP.');
+    } finally {
+      setOtpSending(false);
+    }
+  };
+
+  const handleVerifyPhoneOtp = async () => {
+    setErrorMessage('');
+    setSuccessMessage('');
+    if (!otpCode.trim()) {
+      setErrorMessage('Masukkan 6 digit kode OTP.');
+      return;
+    }
+    setOtpVerifying(true);
+    try {
+      const result = await verifyPhoneOtpCode(otpCode, otpConfirmation);
+      if (!result.success) {
+        setErrorMessage(result.error || 'Kode OTP tidak cocok.');
+        return;
+      }
+      const currentAcc = currentUserAccount || getCurrentUserAccount();
+      if (!currentAcc) {
+        throw new Error('Akun pengguna tidak ditemukan.');
+      }
+      const saved = await saveUserToFirestore({
+        ...currentAcc,
+        phone: phone.trim().slice(0, 30),
+        phoneVerified: true,
+      });
+      setCurrentUserAccount(saved);
+      onProfileUpdated(saved);
+      setShowOtpBox(false);
+      setOtpCode('');
+      setOtpSessionHint('');
+      setSuccessMessage('Nomor HP berhasil diverifikasi.');
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'Verifikasi OTP gagal.');
+    } finally {
+      setOtpVerifying(false);
+    }
+  };
+
+  const handleEmailUpdate = async () => {
+    setErrorMessage('');
+    setSuccessMessage('');
+    const currentAcc = currentUserAccount || getCurrentUserAccount();
+    if (!currentAcc) {
+      setErrorMessage('Akun tidak ditemukan.');
+      return;
+    }
+    const ok = await confirm({
+      title: 'Ubah Alamat Email',
+      message: `Ubah email akun menjadi ${nextEmail.trim()}?`,
+      confirmLabel: 'Ubah Email',
+      tone: 'warning',
+    });
+    if (!ok) return;
+
+    setIsUpdatingEmail(true);
+    try {
+      const updated = await updateUserEmailWithRegistry(
+        currentAcc,
+        nextEmail,
+        emailPassword
+      );
+      setCurrentUserAccount(updated);
+      onProfileUpdated(updated);
+      setShowEmailChange(false);
+      setNextEmail('');
+      setEmailPassword('');
+      setSuccessMessage('Alamat email berhasil diperbarui.');
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'Gagal mengubah email.');
+    } finally {
+      setIsUpdatingEmail(false);
+    }
+  };
+
+  const handleDeleteAccount = async () => {
+    setErrorMessage('');
+    const currentAcc = currentUserAccount || getCurrentUserAccount();
+    if (!currentAcc) {
+      setErrorMessage('Akun tidak ditemukan.');
+      return;
+    }
+    if (!deletePassword) {
+      setErrorMessage('Masukkan kata sandi saat ini untuk menghapus akun.');
+      return;
+    }
+    const ok = await confirm({
+      title: 'Hapus Akun Permanen',
+      message: 'Semua data profil dan listing aktif toko Anda akan dinonaktifkan permanen. Lanjutkan?',
+      confirmLabel: 'Hapus Akun',
+      tone: 'danger',
+    });
+    if (!ok) return;
+
+    setIsDeletingAccount(true);
+    try {
+      await deleteOwnUserAccount(currentAcc, deletePassword);
+      onClose();
+      onAccountDeleted?.();
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'Gagal menghapus akun.');
+    } finally {
+      setIsDeletingAccount(false);
     }
   };
 
@@ -146,10 +328,14 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
         ? await hashPassword(newPassword)
         : currentAcc.password;
 
+      const phoneChanged =
+        phone.trim().replace(/\D/g, '') !== (currentAcc.phone || '').replace(/\D/g, '');
+
       const updatedAccount: UserAccount = {
         ...currentAcc,
         name: name.trim().slice(0, 80),
         phone: (phone.trim() || currentAcc.phone || '').slice(0, 30),
+        phoneVerified: phoneChanged ? false : Boolean(currentAcc.phoneVerified),
         avatarUrl: avatarUrl.trim(),
         password: nextPassword?.slice(0, 200),
         roles: Array.from(new Set([...(currentAcc.roles || ['buyer']), 'seller'])),
@@ -163,6 +349,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
         sellerProfile: {
           brandName: (brandName.trim() || name.trim()).slice(0, 80),
           brandCity: (trimmedCity || currentAcc.sellerProfile?.brandCity || 'Bandung').slice(0, 80),
+          brandDescription: brandDescription.trim().slice(0, 300),
           planId: currentAcc.sellerProfile?.planId || 'starter',
           registeredAt: currentAcc.sellerProfile?.registeredAt || new Date().toISOString().split('T')[0],
           verifiedBrand: true,
@@ -300,12 +487,22 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
               </div>
             </div>
 
-            {/* Email Field (Read-Only Account Identity) */}
+            {/* Email Field + Ubah Email */}
             {userProfile.email && (
-              <div>
-                <label className="font-semibold text-neutral-700 block mb-1">
-                  Email Terdaftar
-                </label>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="font-semibold text-neutral-700">
+                    Email Terdaftar
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowEmailChange((p) => !p)}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-neutral-700 hover:text-neutral-950 hover:underline cursor-pointer"
+                  >
+                    <Mail className="w-3 h-3" />
+                    <span>{showEmailChange ? 'Tutup' : 'Ubah Email'}</span>
+                  </button>
+                </div>
                 <input
                   type="email"
                   value={userProfile.email}
@@ -313,6 +510,32 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                   disabled
                   className="w-full px-3.5 py-2.5 bg-neutral-100 border border-neutral-200/80 rounded-2xl text-neutral-500 cursor-not-allowed font-medium"
                 />
+                {showEmailChange && (
+                  <div className="p-3 bg-neutral-50 border border-neutral-200 rounded-2xl space-y-2">
+                    <input
+                      type="email"
+                      value={nextEmail}
+                      onChange={(e) => setNextEmail(e.target.value)}
+                      placeholder="Alamat email baru"
+                      className="w-full px-3 py-2 bg-white border border-neutral-200 rounded-xl text-neutral-900 font-medium focus:outline-none"
+                    />
+                    <input
+                      type="password"
+                      value={emailPassword}
+                      onChange={(e) => setEmailPassword(e.target.value)}
+                      placeholder="Masukkan kata sandi saat ini"
+                      className="w-full px-3 py-2 bg-white border border-neutral-200 rounded-xl text-neutral-900 font-medium focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={isUpdatingEmail}
+                      onClick={handleEmailUpdate}
+                      className="w-full py-2 bg-neutral-900 hover:bg-black text-white rounded-xl font-semibold text-[11px] transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      {isUpdatingEmail ? 'Memperbarui Email...' : 'Simpan Email Baru'}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -331,18 +554,33 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
               />
             </div>
 
-            {/* Brand Name Field */}
-            <div>
-              <label className="font-semibold text-neutral-700 block mb-1">
-                Nama Brand / Toko Anda
-              </label>
-              <input
-                type="text"
-                value={brandName}
-                onChange={(e) => setBrandName(e.target.value)}
-                placeholder="Contoh: KALA Studio"
-                className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-400/40 transition-all font-medium"
-              />
+            {/* Brand Name & Description */}
+            <div className="space-y-3">
+              <div>
+                <label className="font-semibold text-neutral-700 block mb-1">
+                  Nama Brand / Toko Anda
+                </label>
+                <input
+                  type="text"
+                  value={brandName}
+                  onChange={(e) => setBrandName(e.target.value)}
+                  placeholder="Contoh: KALA Studio"
+                  className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-400/40 transition-all font-medium"
+                />
+              </div>
+              <div>
+                <label className="font-semibold text-neutral-700 block mb-1">
+                  Deskripsi Singkat Toko (Opsional)
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={300}
+                  value={brandDescription}
+                  onChange={(e) => setBrandDescription(e.target.value)}
+                  placeholder="Ceritakan koleksi, gaya busana, atau catatan pengiriman toko Anda..."
+                  className="w-full px-3.5 py-2 bg-neutral-50 border border-neutral-200 rounded-2xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-400/40 transition-all font-medium resize-none"
+                />
+              </div>
             </div>
 
             {/* Saved Address Section for One-Click Chat Sharing */}
@@ -361,9 +599,26 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
-                  <label className="font-semibold text-neutral-700 block mb-1">
-                    Nomor HP / WhatsApp
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="font-semibold text-neutral-700">
+                      Nomor HP / WhatsApp
+                    </label>
+                    {isPhoneVerified ? (
+                      <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-emerald-700">
+                        <ShieldCheck className="w-3 h-3" />
+                        Terverifikasi
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={otpSending}
+                        onClick={handleSendPhoneOtp}
+                        className="text-[10px] font-semibold text-neutral-700 hover:text-neutral-950 hover:underline cursor-pointer disabled:opacity-50"
+                      >
+                        {otpSending ? 'Mengirim...' : 'Verifikasi OTP'}
+                      </button>
+                    )}
+                  </div>
                   <input
                     type="tel"
                     value={phone}
@@ -385,6 +640,33 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                   />
                 </div>
               </div>
+
+              {showOtpBox && !isPhoneVerified && (
+                <div className="p-3 bg-neutral-50 border border-neutral-200 rounded-2xl space-y-2">
+                  {otpSessionHint && (
+                    <p className="text-[11px] text-neutral-600 font-medium">{otpSessionHint}</p>
+                  )}
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={otpCode}
+                      onChange={(e) => setOtpCode(e.target.value)}
+                      placeholder="6 digit OTP"
+                      className="flex-1 px-3 py-2 bg-white border border-neutral-200 rounded-xl text-neutral-900 font-mono text-xs focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={otpVerifying}
+                      onClick={handleVerifyPhoneOtp}
+                      className="px-4 py-2 bg-neutral-900 hover:bg-black text-white rounded-xl text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {otpVerifying ? 'Cek...' : 'Verifikasi'}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <div>
                 <label className="font-semibold text-neutral-700 block mb-1">
@@ -457,6 +739,43 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
               </button>
             </div>
           </form>
+
+          {/* Permanent Account Deletion */}
+          {onAccountDeleted && (
+            <div className="mt-4 pt-3 border-t border-neutral-100 text-xs">
+              <button
+                type="button"
+                onClick={() => setShowDeleteAccount((p) => !p)}
+                className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-red-600 hover:text-red-700 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{showDeleteAccount ? 'Batal Hapus Akun' : 'Hapus Akun Permanen'}</span>
+              </button>
+
+              {showDeleteAccount && (
+                <div className="mt-2.5 p-3 bg-red-50/70 border border-red-200 rounded-2xl space-y-2">
+                  <p className="text-[11px] text-red-700 leading-snug">
+                    Penghapusan bersifat permanen dan menonaktifkan semua listing aktif toko Anda.
+                  </p>
+                  <input
+                    type="password"
+                    value={deletePassword}
+                    onChange={(e) => setDeletePassword(e.target.value)}
+                    placeholder="Konfirmasi kata sandi saat ini"
+                    className="w-full px-3 py-2 bg-white border border-red-200 rounded-xl text-neutral-900 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={isDeletingAccount}
+                    onClick={handleDeleteAccount}
+                    className="w-full py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl font-semibold text-[11px] transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {isDeletingAccount ? 'Menghapus Akun...' : 'Hapus Akun Sekarang'}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </motion.div>
         </motion.div>
       )}

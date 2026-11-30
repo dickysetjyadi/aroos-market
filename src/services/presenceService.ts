@@ -1,14 +1,21 @@
 import {
   collection,
   doc,
+  documentId,
+  query,
   setDoc,
+  where,
   onSnapshot,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { UserPresence } from '../types';
 
 const LOCAL_PRESENCE_KEY = 'aroos_user_presence_cache_v1';
-const ONLINE_FRESH_MS = 120_000;
+const ONLINE_FRESH_MS = 360_000;
+const MIN_ONLINE_HEARTBEAT_GAP_MS = 240_000;
+const MIN_OFFLINE_GAP_MS = 10_000;
+
+const lastPresenceWriteByUser = new Map<string, { isOnline: boolean; sentAt: number }>();
 
 function getLocalPresenceMap(): Record<string, UserPresence> {
   try {
@@ -46,6 +53,18 @@ export async function updateUserPresence(
 
   saveLocalPresenceEntry(payload);
 
+  const prev = lastPresenceWriteByUser.get(cleanId);
+  if (prev) {
+    const elapsed = now - prev.sentAt;
+    if (isOnline && prev.isOnline && elapsed < MIN_ONLINE_HEARTBEAT_GAP_MS) {
+      return;
+    }
+    if (!isOnline && !prev.isOnline && elapsed < MIN_OFFLINE_GAP_MS) {
+      return;
+    }
+  }
+  lastPresenceWriteByUser.set(cleanId, { isOnline, sentAt: now });
+
   try {
     await setDoc(doc(db, 'user_presence', cleanId), payload, { merge: true });
   } catch (err) {
@@ -67,6 +86,52 @@ export function subscribeToAllPresences(
   try {
     return onSnapshot(
       collection(db, 'user_presence'),
+      (snapshot) => {
+        const map: Record<string, UserPresence> = {};
+        snapshot.forEach((docSnap) => {
+          const data = docSnap.data() as UserPresence;
+          if (data && (data.userId || docSnap.id)) {
+            const uid = data.userId || docSnap.id;
+            map[uid] = { ...data, userId: uid };
+          }
+        });
+        emitMerged(map);
+      },
+      () => {
+        emitMerged({});
+      }
+    );
+  } catch {
+    emitMerged({});
+    return () => {};
+  }
+}
+
+export function subscribeToPresencesForUserIds(
+  userIds: string[],
+  onUpdate: (presenceMap: Record<string, UserPresence>) => void
+): () => void {
+  const uniqueIds = Array.from(
+    new Set(userIds.map((id) => (id || '').trim()).filter(Boolean))
+  ).slice(0, 30);
+
+  const emitMerged = (firestoreMap: Record<string, UserPresence>) => {
+    const merged: Record<string, UserPresence> = {
+      ...getLocalPresenceMap(),
+      ...firestoreMap,
+    };
+    onUpdate(merged);
+  };
+
+  if (uniqueIds.length === 0) {
+    emitMerged({});
+    return () => {};
+  }
+
+  try {
+    const q = query(collection(db, 'user_presence'), where(documentId(), 'in', uniqueIds));
+    return onSnapshot(
+      q,
       (snapshot) => {
         const map: Record<string, UserPresence> = {};
         snapshot.forEach((docSnap) => {

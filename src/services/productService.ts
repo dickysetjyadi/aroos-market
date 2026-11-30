@@ -18,6 +18,7 @@ import {
   resolveBundledAssetList,
   resolveBundledAssetUrl,
 } from '../assets/productAssets';
+import { sanitizeExternalUrl } from '../utils/safeExternalUrl';
 
 const STORAGE_KEY = 'nura_products';
 const DELETED_IDS_KEY = 'nura_deleted_products';
@@ -284,7 +285,7 @@ function sanitizeProductForFirestore(product: Product): Product {
         : '';
 
   let safeSellerAvatar =
-    typeof product.sellerAvatar === 'string' && product.sellerAvatar.length <= 250000
+    typeof product.sellerAvatar === 'string' && product.sellerAvatar.length <= 295000
       ? product.sellerAvatar
       : undefined;
 
@@ -336,6 +337,18 @@ function sanitizeProductForFirestore(product: Product): Product {
           : undefined,
       allowMeetup: product.allowMeetup !== undefined ? Boolean(product.allowMeetup) : undefined,
       meetupArea: product.meetupArea ? String(product.meetupArea).slice(0, 120) : undefined,
+      shopeeLink:
+        product.shopeeLink !== undefined
+          ? product.shopeeLink.trim() === ''
+            ? ''
+            : sanitizeExternalUrl(product.shopeeLink) ?? ''
+          : undefined,
+      tokopediaLink:
+        product.tokopediaLink !== undefined
+          ? product.tokopediaLink.trim() === ''
+            ? ''
+            : sanitizeExternalUrl(product.tokopediaLink) ?? ''
+          : undefined,
       description: product.description ? String(product.description).slice(0, 4000) : undefined,
       rating:
         product.rating !== undefined
@@ -650,7 +663,15 @@ export async function syncSellerProfileToProductsInFirestore(
   if (!sellerId) return;
   const cleanBrand = updates.brandName?.trim().slice(0, 100);
   const cleanCity = updates.brandCity?.trim().slice(0, 80);
-  const cleanAvatar = updates.avatarUrl?.trim();
+  const rawAvatar = updates.avatarUrl?.trim();
+  const cleanAvatar =
+    rawAvatar === undefined
+      ? undefined
+      : rawAvatar === ''
+        ? ''
+        : rawAvatar.length <= 295000
+          ? rawAvatar
+          : undefined;
   const nowIso = new Date().toISOString();
 
   const localUpdated = getLocalProducts().map((p) => {
@@ -659,7 +680,7 @@ export async function syncSellerProfileToProductsInFirestore(
       ...p,
       ...(cleanBrand ? { brand: cleanBrand, sellerBrandName: cleanBrand } : {}),
       ...(cleanCity ? { brandCity: cleanCity } : {}),
-      ...(cleanAvatar !== undefined ? { sellerAvatarUrl: cleanAvatar || undefined } : {}),
+      ...(cleanAvatar !== undefined ? { sellerAvatar: cleanAvatar || undefined } : {}),
     };
   });
   saveLocalProducts(localUpdated);
@@ -677,7 +698,7 @@ export async function syncSellerProfileToProductsInFirestore(
       payload.brandCity = cleanCity;
     }
     if (cleanAvatar !== undefined) {
-      payload.sellerAvatarUrl = cleanAvatar;
+      payload.sellerAvatar = cleanAvatar;
     }
 
     await Promise.all(
