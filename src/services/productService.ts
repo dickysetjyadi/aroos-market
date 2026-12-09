@@ -317,7 +317,22 @@ function sanitizeProductForFirestore(product: Product): Product {
       fit: product.fit ? String(product.fit).slice(0, 80) : undefined,
       measurements:
         product.measurements && typeof product.measurements === 'object'
-          ? product.measurements
+          ? (() => {
+              const m = product.measurements;
+              const clampM = (v?: number) =>
+                typeof v === 'number' && Number.isFinite(v) && v >= 0
+                  ? Math.min(500, Math.round(v * 10) / 10)
+                  : undefined;
+              const sanitizedM = stripUndefined({
+                panjangBaju: clampM(m.panjangBaju),
+                lebarDada: clampM(m.lebarDada),
+                lebarBahu: clampM(m.lebarBahu),
+                panjangCelana: clampM(m.panjangCelana),
+                lebarPinggang: clampM(m.lebarPinggang),
+                openLeg: clampM(m.openLeg),
+              });
+              return Object.keys(sanitizedM).length > 0 ? sanitizedM : undefined;
+            })()
           : undefined,
       price: Math.max(0, Number(product.price) || 0),
       originalPrice:
@@ -328,10 +343,10 @@ function sanitizeProductForFirestore(product: Product): Product {
       sku: product.sku ? String(product.sku).slice(0, 80) : undefined,
       barcode: product.barcode ? String(product.barcode).slice(0, 80) : undefined,
       sizes: Array.isArray(product.sizes)
-        ? product.sizes.map((s) => String(s)).slice(0, 30)
+        ? product.sizes.map((s) => String(s).trim().slice(0, 40)).filter(Boolean).slice(0, 30)
         : undefined,
       colors: Array.isArray(product.colors)
-        ? product.colors.map((c) => String(c)).slice(0, 30)
+        ? product.colors.map((c) => String(c).trim().slice(0, 50)).filter(Boolean).slice(0, 30)
         : undefined,
       material: product.material ? String(product.material).slice(0, 200) : undefined,
       image: safePrimaryImage,

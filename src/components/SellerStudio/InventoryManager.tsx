@@ -104,6 +104,8 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
 }) => {
   const confirm = useConfirm();
   const photoBoxRef = useRef<HTMLDivElement>(null);
+  const titleInputRef = useRef<HTMLInputElement>(null);
+  const priceInputRef = useRef<HTMLInputElement>(null);
 
   // "Jual Barang" form state
   const [title, setTitle] = useState('');
@@ -126,6 +128,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
   const [description, setDescription] = useState('');
   const [uploadedImages, setUploadedImages] = useState<string[]>([]);
   const [photoFormError, setPhotoFormError] = useState<string | null>(null);
+  const [publishFormError, setPublishFormError] = useState<string | null>(null);
   const [isProcessingPhoto, setIsProcessingPhoto] = useState(false);
   const [isProcessingEditPhoto, setIsProcessingEditPhoto] = useState(false);
   const [isSubmittingListing, setIsSubmittingListing] = useState(false);
@@ -303,7 +306,8 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
   ): GarmentMeasurements | undefined => {
     const parseCm = (raw: string): number | undefined => {
       const n = Number(raw.trim());
-      return Number.isFinite(n) && n > 0 ? Math.round(n * 10) / 10 : undefined;
+      if (!Number.isFinite(n) || n <= 0) return undefined;
+      return Math.min(500, Math.round(n * 10) / 10);
     };
     const obj: GarmentMeasurements = {};
     if (mType === 'top') {
@@ -425,11 +429,12 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
     }
 
     setPhotoFormError(null);
+    setPublishFormError(null);
     setIsProcessingPhoto(true);
     try {
       for (const file of selectedFiles) {
-        if (file.size > 5 * 1024 * 1024) {
-          setPhotoFormError('Ukuran setiap foto maksimal 5MB.');
+        if (file.size > 25 * 1024 * 1024) {
+          setPhotoFormError('Ukuran setiap foto maksimal 25MB.');
           continue;
         }
         try {
@@ -481,8 +486,8 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
     setIsProcessingEditPhoto(true);
     try {
       for (const file of selectedFiles) {
-        if (file.size > 5 * 1024 * 1024) {
-          setEditPhotoError('Ukuran setiap foto maksimal 5MB.');
+        if (file.size > 25 * 1024 * 1024) {
+          setEditPhotoError('Ukuran setiap foto maksimal 25MB.');
           continue;
         }
         try {
@@ -526,8 +531,10 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
 
   const handleCreateListing = async (e: React.FormEvent) => {
     e.preventDefault();
+    setPublishFormError(null);
+
     const cleanTitle = title.trim();
-    const numericPrice = Math.max(1000, Number(price) || 0);
+    const parsedPrice = Number(price);
     const finalSizes = activeSpec.supportsSize
       ? sizes.length > 0
         ? sizes
@@ -535,22 +542,46 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
       : [];
     const finalStock = 1;
 
+    if (isProcessingPhoto) {
+      setPublishFormError('Foto masih diproses. Tunggu sebentar lalu coba lagi.');
+      return;
+    }
+
     if (uploadedImages.length === 0) {
-      setPhotoFormError('Unggah minimal 1 foto produk sebelum melanjutkan.');
+      const msg = 'Unggah minimal 1 foto produk sebelum melanjutkan.';
+      setPhotoFormError(msg);
+      setPublishFormError(msg);
       photoBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
     }
 
-    if (!cleanTitle || numericPrice <= 0) return;
+    if (!cleanTitle) {
+      setPublishFormError('Judul barang wajib diisi.');
+      titleInputRef.current?.focus();
+      titleInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+
+    if (!Number.isFinite(parsedPrice) || parsedPrice < 1000) {
+      setPublishFormError('Harga barang minimal Rp 1.000.');
+      priceInputRef.current?.focus();
+      priceInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+    const numericPrice = Math.round(parsedPrice);
 
     const shopeeCheck = validateMarketplaceUrl(shopeeLink, 'shopee');
     if (!shopeeCheck.valid) {
-      setMarketplaceLinkError(shopeeCheck.error || 'Link Shopee tidak valid.');
+      const errMsg = shopeeCheck.error || 'Link Shopee tidak valid.';
+      setMarketplaceLinkError(errMsg);
+      setPublishFormError(errMsg);
       return;
     }
     const tokopediaCheck = validateMarketplaceUrl(tokopediaLink, 'tokopedia');
     if (!tokopediaCheck.valid) {
-      setMarketplaceLinkError(tokopediaCheck.error || 'Link Tokopedia tidak valid.');
+      const errMsg = tokopediaCheck.error || 'Link Tokopedia tidak valid.';
+      setMarketplaceLinkError(errMsg);
+      setPublishFormError(errMsg);
       return;
     }
     setMarketplaceLinkError(null);
@@ -637,6 +668,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
       setMarketplaceLinkError(null);
       setUploadedImages([]);
       setPhotoFormError(null);
+      setPublishFormError(null);
       setPanjangBaju('');
       setLebarDada('');
       setLebarBahu('');
@@ -665,6 +697,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
           ? err.message
           : 'Gagal menyimpan produk ke server. Silakan coba lagi.';
       setPhotoFormError(msg);
+      setPublishFormError(msg);
       triggerToast('Gagal Menayangkan Barang', msg, 'system');
     } finally {
       setIsSubmittingListing(false);
@@ -743,6 +776,11 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
     e.preventDefault();
     if (!editingProduct || !onUpdateProduct) return;
 
+    if (isProcessingEditPhoto) {
+      setEditPhotoError('Foto masih diproses. Tunggu sebentar lalu coba lagi.');
+      return;
+    }
+
     if (editImages.length === 0) {
       setEditPhotoError('Minimal harus ada 1 foto barang.');
       return;
@@ -761,7 +799,12 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
     setEditMarketplaceLinkError(null);
 
     const nextName = editName.trim() || editingProduct.name;
-    const nextPrice = Math.max(1000, Number(editPrice) || editingProduct.price);
+    const parsedEditPrice = Number(editPrice);
+    if (!Number.isFinite(parsedEditPrice) || parsedEditPrice < 1000) {
+      setEditPhotoError('Harga barang minimal Rp 1.000.');
+      return;
+    }
+    const nextPrice = Math.round(parsedEditPrice);
     const nextSizes = editSpec.supportsSize
       ? editSizes.length > 0
         ? editSizes
@@ -981,7 +1024,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
             )}
           </div>
 
-          <form onSubmit={handleCreateListing} className="p-5 sm:p-7 grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <form onSubmit={handleCreateListing} noValidate className="p-5 sm:p-7 grid grid-cols-1 lg:grid-cols-12 gap-6">
             {/* Left: Photos */}
             <div ref={photoBoxRef} className="lg:col-span-5 space-y-3">
               <div className="flex items-center justify-between text-xs">
@@ -1069,7 +1112,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                       {isProcessingPhoto ? 'Memproses & mengompres foto...' : 'Unggah Foto Barang Asli'}
                     </p>
                     <p className="text-[11px] text-neutral-400 mt-0.5">
-                      Klik untuk pilih hingga 5 foto (maks. 25MB/foto)
+                      Klik untuk pilih hingga 10 foto (maks. 25MB/foto)
                     </p>
                   </div>
                 </button>
@@ -1090,10 +1133,14 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                   Judul Barang
                 </label>
                 <input
+                  ref={titleInputRef}
                   type="text"
                   required
                   value={title}
-                  onChange={(e) => setTitle(e.target.value)}
+                  onChange={(e) => {
+                    setTitle(e.target.value);
+                    if (publishFormError) setPublishFormError(null);
+                  }}
                   placeholder={activeSpec.titlePlaceholder}
                   className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-900/10"
                 />
@@ -1429,12 +1476,16 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                 <div>
                   <label className="font-semibold text-neutral-800 block mb-1.5">Harga (Rp)</label>
                   <input
+                    ref={priceInputRef}
                     type="number"
                     required
                     min="1000"
-                    step="1000"
+                    step="1"
                     value={price}
-                    onChange={(e) => setPrice(e.target.value)}
+                    onChange={(e) => {
+                      setPrice(e.target.value);
+                      if (publishFormError) setPublishFormError(null);
+                    }}
                     className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-neutral-900 font-bold tabular-nums focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-900/10"
                   />
                 </div>
@@ -1710,6 +1761,12 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                 )}
               </div>
 
+              {publishFormError && (
+                <p className="text-xs font-medium text-red-600 bg-red-50 border border-red-200/80 rounded-xl px-3.5 py-2.5">
+                  {publishFormError}
+                </p>
+              )}
+
               {/* Submit Bar */}
               <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-neutral-100">
                 <label className="inline-flex items-center gap-2.5 cursor-pointer select-none">
@@ -1726,16 +1783,18 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
 
                 <button
                   type="submit"
-                  disabled={isSubmittingListing}
+                  disabled={isSubmittingListing || isProcessingPhoto}
                   className="inline-flex items-center justify-center gap-2 px-6 py-2.5 bg-neutral-900 hover:bg-black disabled:opacity-60 text-white text-xs font-semibold rounded-full shadow-xs transition-all active:scale-[0.97] cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <Plus className="w-4 h-4" />
                   <span>
-                    {isSubmittingListing
-                      ? 'Menyimpan...'
-                      : publishImmediately
-                        ? 'Tayangkan Sekarang'
-                        : 'Simpan Draft'}
+                    {isProcessingPhoto
+                      ? 'Memproses foto...'
+                      : isSubmittingListing
+                        ? 'Menyimpan...'
+                        : publishImmediately
+                          ? 'Tayangkan Sekarang'
+                          : 'Simpan Draft'}
                   </span>
                 </button>
               </div>
@@ -2022,7 +2081,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleSaveEdit} className="flex flex-col flex-1 min-h-0 text-xs">
+            <form onSubmit={handleSaveEdit} noValidate className="flex flex-col flex-1 min-h-0 text-xs">
               <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-4">
               {/* Photo Management in Edit Modal */}
               <div className="space-y-2">
@@ -2348,7 +2407,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                   <input
                     type="number"
                     min="1000"
-                    step="1000"
+                    step="1"
                     required
                     value={editPrice}
                     onChange={(e) => setEditPrice(Number(e.target.value))}
