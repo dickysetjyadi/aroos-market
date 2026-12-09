@@ -1095,7 +1095,22 @@ export default function App() {
   // Real-time Cloud Firestore subscription for active seller catalogs & reviews
   useEffect(() => {
     const unsubProducts = subscribeToLiveProducts((liveList) => {
-      setProducts(liveList);
+      setProducts((prev) => {
+        if (
+          prev.length === liveList.length &&
+          prev.every(
+            (p, i) =>
+              p.id === liveList[i]?.id &&
+              p.updatedAt === liveList[i]?.updatedAt &&
+              p.price === liveList[i]?.price &&
+              p.listingStatus === liveList[i]?.listingStatus &&
+              p.isActive === liveList[i]?.isActive
+          )
+        ) {
+          return prev;
+        }
+        return liveList;
+      });
     });
     const unsubReviews = subscribeToLiveReviews((liveReviews) => {
       setReviews(liveReviews);

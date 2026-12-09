@@ -131,6 +131,9 @@ export function getLocalProducts(): Product[] {
           image: resolveBundledAssetUrl(item.image) || item.image,
           images: item.images ? resolveBundledAssetList(item.images) : item.images,
         }));
+      if (filtered.length !== parsed.length) {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(filtered));
+      }
       return filtered.length > 0 ? filtered : INITIAL_PRODUCTS;
     }
   } catch {
