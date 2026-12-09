@@ -388,6 +388,15 @@ export default function App() {
     name: string;
   } | null>(null);
 
+  const [isSplashLoading, setIsSplashLoading] = useState(true);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setIsSplashLoading(false);
+    }, 2000);
+    return () => window.clearTimeout(timer);
+  }, []);
+
   useEffect(() => {
     try {
       localStorage.removeItem('nura_admin_session');
@@ -3310,8 +3319,32 @@ export default function App() {
     <div
       className={`${
         isChatOpen ? 'h-[100dvh] overflow-hidden' : 'min-h-screen'
-      } flex flex-col bg-[#fafafa] text-neutral-900 antialiased selection:bg-neutral-800 selection:text-white`}
+      } flex flex-col bg-[#fafafa] text-neutral-900 antialiased selection:bg-neutral-800 selection:text-white relative`}
     >
+      <AnimatePresence>
+        {isSplashLoading && (
+          <motion.div
+            key="aroos-splash"
+            initial={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.6, ease: [0.22, 1, 0.36, 1] }}
+            className="fixed inset-0 z-[300] bg-white flex flex-col items-center justify-center p-4 select-none"
+          >
+            <motion.div
+              initial={{ scale: 0.92, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
+              className="flex flex-col items-center gap-2.5"
+            >
+              <span className="text-3xl sm:text-4xl font-black tracking-[-0.05em] uppercase text-neutral-900 font-sans">
+                AROOS
+              </span>
+              <div className="w-8 h-0.5 bg-neutral-900/15 rounded-full animate-pulse" />
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Universal Top Navigation */}
       <Navbar
         activeMode={activeMode}
