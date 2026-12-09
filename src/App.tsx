@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useState, useEffect, useMemo, useRef } from 'react';
+import React, { Suspense, useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { 
   motion, 
   AnimatePresence 
@@ -6,13 +6,13 @@ import {
 import { 
   ShoppingBag, ShieldCheck, 
   CheckCircle2, AlertTriangle, X,
-  RefreshCw, MessageSquare, Clock, Users, UserPlus, UserCheck, MapPin
+  RefreshCw, MessageSquare, Clock, Users, UserPlus, UserCheck, MapPin, Search
 } from 'lucide-react';
 
 import { 
   Product, ProductGender, Review, Order, OrderStatus, 
   NotificationItem, UserProfile, UserAccount,
-  ChatConversation, ChatProductContext, PaymentMethod,
+  ChatConversation, ChatMessage, ChatProductContext, PaymentMethod,
   LoginLogEntry, UserPresence, UserReport,
 } from './types';
 import { 
@@ -43,11 +43,18 @@ import {
 } from './utils/marketplaceSocial';
 import { resolveBundledAssetList, resolveBundledAssetUrl } from './assets/productAssets';
 import {
+  AROOS_COLLAPSE_TRANSITION,
+  AROOS_COLLAPSE_VARIANTS,
   AROOS_PAGE_TRANSITION,
   AROOS_PAGE_VARIANTS,
   AROOS_TAB_TRANSITION,
   AROOS_TAB_VARIANTS,
 } from './utils/motionPresets';
+import {
+  initChatSoundUnlock,
+  playGlassyBubblePopSound,
+  getRandomChatToastCopy,
+} from './utils/chatSound';
 
 type PendingAuthIntent =
   | { type: 'sell' }
@@ -88,6 +95,160 @@ function loadHelpfulVotedIds(accountId?: string | null): string[] {
   }
 }
 
+const getRecentSearchStorageKey = (accountId?: string | null) =>
+  `aroos_recent_searches_v1_${accountId || 'guest'}`;
+
+function loadRecentSearches(accountId?: string | null): string[] {
+  try {
+    const raw = localStorage.getItem(getRecentSearchStorageKey(accountId));
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed)
+      ? parsed.filter((q): q is string => typeof q === 'string' && q.trim().length > 0).slice(0, 5)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentSearches(accountId: string | null | undefined, list: string[]): void {
+  try {
+    localStorage.setItem(getRecentSearchStorageKey(accountId), JSON.stringify(list.slice(0, 5)));
+  } catch {}
+}
+
+const getSavedSearchStorageKey = (accountId?: string | null) =>
+  accountId ? `aroos_saved_searches_v1_${accountId}` : null;
+
+function loadSavedSearchPresets(accountId?: string | null): SavedSearchPreset[] {
+  const key = getSavedSearchStorageKey(accountId);
+  if (!key) return [];
+  try {
+    const raw = localStorage.getItem(key);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed)
+      ? parsed.filter(
+          (item): item is SavedSearchPreset =>
+            Boolean(item && typeof item === 'object' && typeof item.id === 'string' && typeof item.label === 'string')
+        ).slice(0, 8)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveSavedSearchPresets(accountId: string | null | undefined, list: SavedSearchPreset[]): void {
+  const key = getSavedSearchStorageKey(accountId);
+  if (!key) return;
+  try {
+    localStorage.setItem(key, JSON.stringify(list.slice(0, 8)));
+  } catch {}
+}
+
+function formatCompactPriceLabel(raw: string): string {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return raw;
+  if (num >= 1_000_000) {
+    const jt = num / 1_000_000;
+    return `${Number.isInteger(jt) ? jt : jt.toFixed(1)}jt`;
+  }
+  if (num >= 1_000) {
+    return `${Math.round(num / 1_000)}rb`;
+  }
+  return `Rp${num}`;
+}
+
+function getSearchPresetSignature(input: {
+  query: string;
+  category: 'Semua' | Product['category'];
+  subCategory: string;
+  sizes: string[];
+  gender: 'Semua' | ProductGender;
+  minPrice: string;
+  maxPrice: string;
+  condition: CatalogCondition;
+  city: string;
+  onlyAvailable: boolean;
+  isFollowingOnly: boolean;
+  sortBy: CatalogSortBy;
+}): string {
+  return JSON.stringify({
+    q: input.query.trim().toLowerCase(),
+    cat: input.category,
+    sub: input.subCategory || 'Semua',
+    sizes: [...input.sizes].sort(),
+    gen: input.gender,
+    min: input.minPrice.trim(),
+    max: input.maxPrice.trim(),
+    cond: input.condition,
+    city: input.city,
+    avail: input.onlyAvailable,
+    follow: input.isFollowingOnly,
+    sort: input.sortBy,
+  });
+}
+
+function buildSavedSearchLabel(input: {
+  query: string;
+  category: 'Semua' | Product['category'];
+  subCategory: string;
+  sizes: string[];
+  gender: 'Semua' | ProductGender;
+  minPrice: string;
+  maxPrice: string;
+  condition: CatalogCondition;
+  city: string;
+  onlyAvailable: boolean;
+  isFollowingOnly: boolean;
+  sortBy: CatalogSortBy;
+}): string {
+  const parts: string[] = [];
+  if (input.query.trim()) {
+    parts.push(`"${input.query.trim()}"`);
+  }
+  if (input.category !== 'Semua') {
+    parts.push(
+      input.subCategory && input.subCategory !== 'Semua'
+        ? input.subCategory
+        : getCategorySpec(input.category).label
+    );
+  }
+  if (input.sizes.length > 0) {
+    parts.push(`Uk. ${input.sizes.slice(0, 3).join('/')}${input.sizes.length > 3 ? '+' : ''}`);
+  }
+  if (input.gender !== 'Semua') {
+    parts.push(input.gender);
+  }
+  if (input.minPrice.trim() && input.maxPrice.trim()) {
+    parts.push(`${formatCompactPriceLabel(input.minPrice)}–${formatCompactPriceLabel(input.maxPrice)}`);
+  } else if (input.maxPrice.trim()) {
+    parts.push(`<${formatCompactPriceLabel(input.maxPrice)}`);
+  } else if (input.minPrice.trim()) {
+    parts.push(`>${formatCompactPriceLabel(input.minPrice)}`);
+  }
+  if (input.condition !== 'Semua') {
+    parts.push(input.condition);
+  }
+  if (input.city !== 'Semua Kota') {
+    parts.push(input.city);
+  }
+  if (input.onlyAvailable) {
+    parts.push('Tersedia');
+  }
+  if (input.isFollowingOnly) {
+    parts.push('Diikuti');
+  }
+  if (input.sortBy !== 'baru') {
+    parts.push(
+      input.sortBy === 'murah'
+        ? 'Termurah'
+        : input.sortBy === 'mahal'
+        ? 'Termahal'
+        : 'Terlama'
+    );
+  }
+  return parts.join(' · ') || 'Semua Produk';
+}
+
 import { 
   subscribeToLiveProducts, 
   saveProductToFirestore, 
@@ -120,6 +281,10 @@ import {
   getUnreadCountForUser,
   getRoleInConversation,
   getLocalMessagesMap,
+  buildConversationId,
+  saveConversationInFirestore,
+  updateConversationInFirestore,
+  sendChatMessageInFirestore,
 } from './services/chatService';
 import {
   createReviewInFirestore,
@@ -134,58 +299,67 @@ import { subscribeToUserReports } from './services/reportService';
 import type { ReportTarget } from './components/ReportModal';
 
 import { Navbar } from './components/Navbar';
-import { HeroBanner, AiSearchResult } from './components/HeroBanner';
-import { CatalogFilterBar } from './components/CatalogFilterBar';
+import {
+  CatalogFilterBar,
+  CatalogCondition,
+  CatalogSortBy,
+  SavedSearchPreset,
+} from './components/CatalogFilterBar';
 import { ProductCard } from './components/ProductCard';
 import { MobileNav } from './components/MobileNav';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { ProfilePage } from './components/ProfilePage';
+import { useConfirm } from './components/ConfirmDialogContext';
 import type { SellerTabId } from './components/SellerStudio/SellerHeader';
+import { lazyWithRetry } from './utils/lazyWithRetry';
+import { isFirestoreQuotaExhausted } from './utils/firestoreGuard';
 
-const ProductDetailModal = lazy(() =>
+const ProductDetailModal = lazyWithRetry(() =>
   import('./components/ProductDetailModal').then((m) => ({ default: m.ProductDetailModal }))
 );
-const OrdersModal = lazy(() =>
+const OrdersModal = lazyWithRetry(() =>
   import('./components/OrdersModal').then((m) => ({ default: m.OrdersModal }))
 );
-const UserAuthModal = lazy(() =>
+const UserAuthModal = lazyWithRetry(() =>
   import('./components/UserAuthModal').then((m) => ({ default: m.UserAuthModal }))
 );
-const ProfilePage = lazy(() =>
-  import('./components/ProfilePage').then((m) => ({ default: m.ProfilePage }))
-);
-const ChatModal = lazy(() =>
+const ChatModal = lazyWithRetry(() =>
   import('./components/ChatModal').then((m) => ({ default: m.ChatModal }))
 );
-const SellerDirectoryModal = lazy(() =>
+const SellerDirectoryModal = lazyWithRetry(() =>
   import('./components/SellerDirectoryModal').then((m) => ({ default: m.SellerDirectoryModal }))
 );
-const FollowersModal = lazy(() =>
+const FollowersModal = lazyWithRetry(() =>
   import('./components/FollowersModal').then((m) => ({ default: m.FollowersModal }))
 );
-const SellerHeader = lazy(() =>
+const SellerHeader = lazyWithRetry(() =>
   import('./components/SellerStudio/SellerHeader').then((m) => ({ default: m.SellerHeader }))
 );
-const InventoryManager = lazy(() =>
+const InventoryManager = lazyWithRetry(() =>
   import('./components/SellerStudio/InventoryManager').then((m) => ({ default: m.InventoryManager }))
 );
-const SellerOrdersPanel = lazy(() =>
+const SellerOrdersPanel = lazyWithRetry(() =>
   import('./components/SellerStudio/SellerOrdersPanel').then((m) => ({ default: m.SellerOrdersPanel }))
 );
 
-const PostOrderReviewModal = lazy(() =>
+const PostOrderReviewModal = lazyWithRetry(() =>
   import('./components/PostOrderReviewModal').then((m) => ({ default: m.PostOrderReviewModal }))
 );
-const ReportModal = lazy(() =>
+const ReportModal = lazyWithRetry(() =>
   import('./components/ReportModal').then((m) => ({ default: m.ReportModal }))
 );
-const ProfileSettingsModal = lazy(() =>
+const ProfileSettingsModal = lazyWithRetry(() =>
   import('./components/ProfileSettingsModal').then((m) => ({ default: m.ProfileSettingsModal }))
 );
-const SuperadminPanel = lazy(() =>
+const SuperadminPanel = lazyWithRetry(() =>
   import('./components/Admin/SuperadminPanel').then((m) => ({ default: m.SuperadminPanel }))
+);
+const SavedBookmarksModal = lazyWithRetry(() =>
+  import('./components/SavedBookmarksModal').then((m) => ({ default: m.SavedBookmarksModal }))
 );
 
 export default function App() {
+  const confirm = useConfirm();
   // Current user account & profile state from Database
   const [currentUserAccount, setCurrentUserAccountState] = useState<UserAccount | null>(() => {
     return getCurrentUserAccount();
@@ -289,7 +463,25 @@ export default function App() {
   const [presenceMap, setPresenceMap] = useState<Record<string, UserPresence>>({});
   const [postOrderReviewTarget, setPostOrderReviewTarget] = useState<Order | null>(null);
   const [postOrderReviewInitialProductId, setPostOrderReviewInitialProductId] = useState<string | null>(null);
+  const [lastPostOrderReview, setLastPostOrderReview] = useState<{
+    order: Order;
+    initialProductId: string | null;
+  } | null>(null);
   const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
+  const [lastReportTarget, setLastReportTarget] = useState<ReportTarget | null>(null);
+  useEffect(() => {
+    if (postOrderReviewTarget) {
+      setLastPostOrderReview({
+        order: postOrderReviewTarget,
+        initialProductId: postOrderReviewInitialProductId,
+      });
+    }
+  }, [postOrderReviewTarget, postOrderReviewInitialProductId]);
+  useEffect(() => {
+    if (reportTarget) {
+      setLastReportTarget(reportTarget);
+    }
+  }, [reportTarget]);
 
   const [allLiveOrders, setAllLiveOrders] = useState<Order[]>(() => getLocalSharedOrders());
   const [allLiveNotifications, setAllLiveNotifications] = useState<NotificationItem[]>(() =>
@@ -372,12 +564,6 @@ export default function App() {
   }, [allLiveNotifications, sessionNotifications, readNotificationIds, userProfile]);
 
   // Shopper Interaction States
-  const [aiSearchQuery, setAiSearchQuery] = useState<string>('');
-  const [aiSearchResult, setAiSearchResult] = useState<AiSearchResult | null>(null);
-  const [isAiSearching, setIsAiSearching] = useState<boolean>(false);
-  const [aiSearchError, setAiSearchError] = useState<string | null>(null);
-  const aiSearchAbortRef = useRef<AbortController | null>(null);
-  const aiSearchCacheRef = useRef<Map<string, AiSearchResult>>(new Map());
   const [selectedCategory, setSelectedCategory] = useState<'Semua' | Product['category']>('Semua');
   const [selectedSubCategory, setSelectedSubCategory] = useState<string>('Semua');
   const [selectedSizes, setSelectedSizes] = useState<string[]>([]);
@@ -387,9 +573,19 @@ export default function App() {
   const [selectedCondition, setSelectedCondition] = useState<'Semua' | 'Baru' | 'Pre-loved'>('Semua');
   const [selectedCity, setSelectedCity] = useState<string>('Semua Kota');
   const [catalogSearch, setCatalogSearch] = useState<string>('');
+  const [onlyAvailable, setOnlyAvailable] = useState<boolean>(false);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [sortBy, setSortBy] = useState<'baru' | 'murah' | 'mahal' | 'lama'>('baru');
   const [visibleCatalogLimit, setVisibleCatalogLimit] = useState<number>(CATALOG_PAGE_SIZE);
+  const [recentSearches, setRecentSearches] = useState<string[]>(() =>
+    loadRecentSearches(currentUserAccount?.id)
+  );
+  const [savedSearches, setSavedSearches] = useState<SavedSearchPreset[]>(() => {
+    if (!currentUserAccount?.id) return [];
+    const remote = currentUserAccount.buyerProfile?.savedSearches;
+    return Array.isArray(remote) ? remote : loadSavedSearchPresets(currentUserAccount.id);
+  });
+  const [remindedOrderIds, setRemindedOrderIds] = useState<string[]>([]);
 
   // Helpful Votes State
   const [helpfulVotedIds, setHelpfulVotedIds] = useState<string[]>(() =>
@@ -418,9 +614,261 @@ export default function App() {
     currentUserAccountRef.current = currentUserAccount;
   }, [currentUserAccount]);
   const [isCatalogSearchFocused, setIsCatalogSearchFocused] = useState<boolean>(false);
+  const [isBookmarksModalOpen, setIsBookmarksModalOpen] = useState<boolean>(false);
+  const [hasMountedBookmarks, setHasMountedBookmarks] = useState<boolean>(false);
+  useEffect(() => {
+    if (isBookmarksModalOpen) setHasMountedBookmarks(true);
+  }, [isBookmarksModalOpen]);
   const catalogSearchBoxRef = useRef<HTMLDivElement | null>(null);
   const recentlyViewedSectionRef = useRef<HTMLDivElement | null>(null);
   const handledDeepLinkRef = useRef<boolean>(false);
+
+  const pushRecentSearch = (rawTerm: string) => {
+    const clean = rawTerm.trim();
+    if (clean.length < 2) return;
+    setRecentSearches((prev) => {
+      const next = [
+        clean,
+        ...prev.filter((item) => item.toLowerCase() !== clean.toLowerCase()),
+      ].slice(0, 5);
+      saveRecentSearches(currentUserAccountRef.current?.id, next);
+      return next;
+    });
+  };
+
+  const removeRecentSearch = (term: string) => {
+    setRecentSearches((prev) => {
+      const next = prev.filter((item) => item.toLowerCase() !== term.toLowerCase());
+      saveRecentSearches(currentUserAccountRef.current?.id, next);
+      return next;
+    });
+  };
+
+  const clearRecentSearches = () => {
+    setRecentSearches([]);
+    saveRecentSearches(currentUserAccountRef.current?.id, []);
+  };
+
+  const currentSearchSignature = useMemo(
+    () =>
+      getSearchPresetSignature({
+        query: catalogSearch,
+        category: selectedCategory,
+        subCategory: selectedSubCategory,
+        sizes: selectedSizes,
+        gender: selectedGender,
+        minPrice,
+        maxPrice,
+        condition: selectedCondition,
+        city: selectedCity,
+        onlyAvailable,
+        isFollowingOnly,
+        sortBy,
+      }),
+    [
+      catalogSearch,
+      selectedCategory,
+      selectedSubCategory,
+      selectedSizes,
+      selectedGender,
+      minPrice,
+      maxPrice,
+      selectedCondition,
+      selectedCity,
+      onlyAvailable,
+      isFollowingOnly,
+      sortBy,
+    ]
+  );
+
+  const activeSavedSearchPreset = useMemo(
+    () =>
+      userProfile.isRegistered
+        ? savedSearches.find(
+            (preset) => getSearchPresetSignature(preset) === currentSearchSignature
+          ) || null
+        : null,
+    [userProfile.isRegistered, savedSearches, currentSearchSignature]
+  );
+
+  const hasSaveableCriteria = Boolean(
+    catalogSearch.trim() ||
+      selectedCategory !== 'Semua' ||
+      (selectedSubCategory && selectedSubCategory !== 'Semua') ||
+      selectedSizes.length > 0 ||
+      selectedGender !== 'Semua' ||
+      minPrice.trim() ||
+      maxPrice.trim() ||
+      selectedCondition !== 'Semua' ||
+      selectedCity !== 'Semua Kota' ||
+      onlyAvailable ||
+      isFollowingOnly ||
+      sortBy !== 'baru'
+  );
+
+  const currentSearchLabel = useMemo(
+    () =>
+      buildSavedSearchLabel({
+        query: catalogSearch,
+        category: selectedCategory,
+        subCategory: selectedSubCategory,
+        sizes: selectedSizes,
+        gender: selectedGender,
+        minPrice,
+        maxPrice,
+        condition: selectedCondition,
+        city: selectedCity,
+        onlyAvailable,
+        isFollowingOnly,
+        sortBy,
+      }),
+    [
+      catalogSearch,
+      selectedCategory,
+      selectedSubCategory,
+      selectedSizes,
+      selectedGender,
+      minPrice,
+      maxPrice,
+      selectedCondition,
+      selectedCity,
+      onlyAvailable,
+      isFollowingOnly,
+      sortBy,
+    ]
+  );
+
+  const handleToggleSaveSearch = async () => {
+    const accountId = currentUserAccountRef.current?.id;
+    if (!userProfile.isRegistered || !accountId) {
+      openAuthModal('login');
+      triggerToast(
+        'Masuk untuk Menyimpan',
+        'Silakan masuk akun terlebih dahulu untuk menyimpan kata kunci & filter pencarian.',
+        'system'
+      );
+      return;
+    }
+
+    if (!hasSaveableCriteria) {
+      setIsBookmarksModalOpen(true);
+      return;
+    }
+
+    if (activeSavedSearchPreset) {
+      setIsBookmarksModalOpen(true);
+      return;
+    }
+
+    const label = currentSearchLabel.slice(0, 200);
+
+    const ok = await confirm({
+      title: 'Simpan Bookmark Pencarian',
+      message: `Simpan pencarian "${label}" beserta filternya ke bookmark?`,
+      confirmLabel: 'Simpan',
+    });
+    if (!ok) return;
+
+    const newPreset: SavedSearchPreset = {
+      id: `saved-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      label,
+      query: catalogSearch.trim().slice(0, 120),
+      category: selectedCategory,
+      subCategory: selectedSubCategory || 'Semua',
+      sizes: [...selectedSizes],
+      gender: selectedGender,
+      minPrice: minPrice.trim().slice(0, 30),
+      maxPrice: maxPrice.trim().slice(0, 30),
+      condition: selectedCondition,
+      city: selectedCity || 'Semua Kota',
+      onlyAvailable,
+      isFollowingOnly,
+      sortBy,
+      savedAt: new Date().toISOString(),
+    };
+
+    const prevSaved = savedSearches;
+    const next = [
+      newPreset,
+      ...prevSaved.filter((item) => getSearchPresetSignature(item) !== currentSearchSignature),
+    ].slice(0, 8);
+    setSavedSearches(next);
+    saveSavedSearchPresets(accountId, next);
+
+    try {
+      await persistBuyerSocialFields({ savedSearches: next });
+      triggerToast('Bookmark Disimpan', `"${label}" tersimpan dan siap dipakai kapan saja.`, 'system');
+    } catch (err) {
+      setSavedSearches(prevSaved);
+      saveSavedSearchPresets(accountId, prevSaved);
+      triggerToast(
+        'Gagal Menyimpan Bookmark',
+        err instanceof Error ? err.message : 'Gagal menyinkronkan bookmark ke server.',
+        'system',
+        false
+      );
+    }
+  };
+
+  const handleApplySavedSearch = (preset: SavedSearchPreset) => {
+    const cleanQuery = (preset.query || '').trim();
+    setCatalogSearch(cleanQuery);
+    setSelectedCategory(preset.category || 'Semua');
+    setSelectedSubCategory(preset.subCategory || 'Semua');
+    setSelectedSizes(Array.isArray(preset.sizes) ? preset.sizes : []);
+    setSelectedGender(preset.gender || 'Semua');
+    setMinPrice(preset.minPrice || '');
+    setMaxPrice(preset.maxPrice || '');
+    setSelectedCondition(preset.condition || 'Semua');
+    setSelectedCity(preset.city || 'Semua Kota');
+    setOnlyAvailable(Boolean(preset.onlyAvailable));
+    setIsFollowingOnly(Boolean(preset.isFollowingOnly && userProfile.isRegistered));
+    setSortBy(preset.sortBy || 'baru');
+    setIsWishlistOnly(false);
+    setVisibleCatalogLimit(CATALOG_PAGE_SIZE);
+    setIsCatalogSearchFocused(false);
+    setIsBookmarksModalOpen(false);
+    if (cleanQuery.length >= 2) {
+      pushRecentSearch(cleanQuery);
+    }
+    triggerToast(
+      'Pencarian Diterapkan',
+      `Menampilkan hasil untuk "${preset.label}".`,
+      'system',
+      false
+    );
+  };
+
+  const handleDeleteSavedSearch = async (preset: SavedSearchPreset) => {
+    const accountId = currentUserAccountRef.current?.id;
+    if (!userProfile.isRegistered || !accountId) return;
+    const ok = await confirm({
+      title: 'Hapus Bookmark',
+      message: `Hapus "${preset.label}" dari daftar bookmark pencarian?`,
+      confirmLabel: 'Hapus',
+      tone: 'danger',
+    });
+    if (!ok) return;
+
+    const prevSaved = savedSearches;
+    const next = prevSaved.filter((item) => item.id !== preset.id);
+    setSavedSearches(next);
+    saveSavedSearchPresets(accountId, next);
+
+    try {
+      await persistBuyerSocialFields({ savedSearches: next });
+      triggerToast('Bookmark Dihapus', 'Bookmark pencarian berhasil dihapus.', 'system');
+    } catch (err) {
+      setSavedSearches(prevSaved);
+      saveSavedSearchPresets(accountId, prevSaved);
+      triggerToast(
+        'Gagal Menghapus Bookmark',
+        err instanceof Error ? err.message : 'Gagal menyinkronkan bookmark ke server.',
+        'system',
+        false
+      );
+    }
+  };
 
   useEffect(() => {
     if (!isCatalogSearchFocused) return;
@@ -478,17 +926,21 @@ export default function App() {
     selectedCondition,
     selectedCity,
     catalogSearch,
+    onlyAvailable,
     sortBy,
     isWishlistOnly,
     isFollowingOnly,
-    aiSearchResult,
   ]);
 
   // Modals & Full-Page Storefront Target
   const [isOrdersOpen, setIsOrdersOpen] = useState<boolean>(false);
+  const [hasMountedOrders, setHasMountedOrders] = useState<boolean>(false);
   const [isUserAuthOpen, setIsUserAuthOpen] = useState<boolean>(false);
+  const [hasMountedUserAuth, setHasMountedUserAuth] = useState<boolean>(false);
   const [isProfileSettingsOpen, setIsProfileSettingsOpen] = useState<boolean>(false);
+  const [hasMountedProfileSettings, setHasMountedProfileSettings] = useState<boolean>(false);
   const [isSellerDirectoryOpen, setIsSellerDirectoryOpen] = useState<boolean>(false);
+  const [hasMountedSellerDirectory, setHasMountedSellerDirectory] = useState<boolean>(false);
   const [selectedStoreTarget, setSelectedStoreTarget] = useState<{
     brandName: string;
     sellerId?: string;
@@ -498,23 +950,41 @@ export default function App() {
     sellerId?: string;
     tab: 'followers' | 'following';
   } | null>(null);
+  const [lastFollowersModal, setLastFollowersModal] = useState<{
+    brandName: string;
+    sellerId?: string;
+    tab: 'followers' | 'following';
+  } | null>(null);
+  useEffect(() => {
+    if (isOrdersOpen) setHasMountedOrders(true);
+  }, [isOrdersOpen]);
+  useEffect(() => {
+    if (isUserAuthOpen) setHasMountedUserAuth(true);
+  }, [isUserAuthOpen]);
+  useEffect(() => {
+    if (isProfileSettingsOpen) setHasMountedProfileSettings(true);
+  }, [isProfileSettingsOpen]);
+  useEffect(() => {
+    if (isSellerDirectoryOpen) setHasMountedSellerDirectory(true);
+  }, [isSellerDirectoryOpen]);
+  useEffect(() => {
+    if (followersModal) setLastFollowersModal(followersModal);
+  }, [followersModal]);
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
 
   // Live Chat States
   const [isChatOpen, setIsChatOpen] = useState<boolean>(false);
   const isChatOpenRef = useRef<boolean>(false);
-  const recentlyViewedSyncTimerRef = useRef<number | null>(null);
   useEffect(() => {
     isChatOpenRef.current = isChatOpen;
   }, [isChatOpen]);
   useEffect(() => {
-    return () => {
-      if (recentlyViewedSyncTimerRef.current !== null) {
-        window.clearTimeout(recentlyViewedSyncTimerRef.current);
-      }
-    };
+    return initChatSoundUnlock();
   }, []);
+
+  const [chatConvId, setChatConvId] = useState<string | null>(null);
   const [chatStoreName, setChatStoreName] = useState<string>('');
+  const [chatSellerId, setChatSellerId] = useState<string>('');
   const [chatProductContext, setChatProductContext] = useState<ChatProductContext | null>(null);
   const [unreadChatCount, setUnreadChatCount] = useState<number>(0);
   const [liveConversations, setLiveConversations] = useState<ChatConversation[]>([]);
@@ -555,15 +1025,23 @@ export default function App() {
         triggerToast('Listing Milik Anda', 'Anda tidak dapat mengirim pesan ke listing milik Anda sendiri.', 'system');
         return;
       }
-    } else if (storeName && isStoreOwnedByUser(storeName, targetSellerId, userProfile)) {
+    } else if ((storeName || targetSellerId) && isStoreOwnedByUser(storeName, targetSellerId, userProfile)) {
       triggerToast('Toko Milik Anda', 'Anda sedang melihat etalase toko Anda sendiri.', 'system');
       return;
     }
 
+    setSelectedProduct(null);
+    setIsOrdersOpen(false);
+    setIsSellerDirectoryOpen(false);
+    setFollowersModal(null);
+    syncUrlParams({ item: null });
+    setChatConvId(null);
     setChatStoreName(storeName || '');
+    setChatSellerId(targetSellerId || productContext?.sellerId || '');
     setChatProductContext(productContext || null);
     setChatOpenOffer(Boolean(options?.openOffer));
     setIsChatOpen(true);
+    window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
   // Real-time Toast State
@@ -572,20 +1050,27 @@ export default function App() {
     title: string;
     message: string;
     type: 'order' | 'low_stock' | 'social_sync' | 'system' | 'chat';
+    onClick?: () => void;
   } | null>(null);
 
-  // Sync products to localStorage and listen to real-time Firestore catalog updates
+  // Sync products to localStorage (debounced to keep typing/transitions smooth on mobile)
   useEffect(() => {
-    try {
-      localStorage.setItem('nura_products', JSON.stringify(products));
-    } catch {}
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem('nura_products', JSON.stringify(products));
+      } catch {}
+    }, 350);
+    return () => window.clearTimeout(timer);
   }, [products]);
 
-  // Sync reviews to localStorage
+  // Sync reviews to localStorage (debounced)
   useEffect(() => {
-    try {
-      localStorage.setItem('nura_reviews', JSON.stringify(reviews));
-    } catch {}
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem('nura_reviews', JSON.stringify(reviews));
+      } catch {}
+    }, 350);
+    return () => window.clearTimeout(timer);
   }, [reviews]);
 
   const isAdminActive = Boolean(adminSession);
@@ -666,39 +1151,50 @@ export default function App() {
             prev.length === remoteR.length && prev.every((v, i) => v === remoteR[i]) ? prev : remoteR
           );
         }
+        if (Array.isArray(remoteAccount.buyerProfile?.savedSearches)) {
+          const remoteS = remoteAccount.buyerProfile.savedSearches;
+          saveSavedSearchPresets(remoteAccount.id, remoteS);
+          setSavedSearches((prev) =>
+            prev.length === remoteS.length &&
+            prev.every((v, i) => v.id === remoteS[i]?.id && v.savedAt === remoteS[i]?.savedAt)
+              ? prev
+              : remoteS
+          );
+        }
       }
     );
     return () => unsubscribe();
   }, [currentUserAccount?.id]);
 
-  // Live User Presence heartbeat & tab lifecycle (throttled to minimize Firestore writes)
+  // Live User Presence heartbeat (throttled & delayed so reloads don't spike writes)
   useEffect(() => {
     const uid = userProfile.isRegistered ? userProfile.id : undefined;
     if (!uid) return;
-    void updateUserPresence(uid, true);
+
+    const initialTimerId = window.setTimeout(() => {
+      if (document.visibilityState === 'visible') {
+        void updateUserPresence(uid, true).catch(() => {});
+      }
+    }, 3000);
 
     const intervalId = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        void updateUserPresence(uid, true);
+        void updateUserPresence(uid, true).catch(() => {});
       }
-    }, 300_000);
+    }, 600_000);
 
     const handleVisibility = () => {
-      void updateUserPresence(uid, document.visibilityState === 'visible');
-    };
-    const handleOffline = () => {
-      void updateUserPresence(uid, false);
+      if (document.visibilityState === 'visible') {
+        void updateUserPresence(uid, true).catch(() => {});
+      }
     };
 
     document.addEventListener('visibilitychange', handleVisibility);
-    window.addEventListener('pagehide', handleOffline);
-    window.addEventListener('beforeunload', handleOffline);
 
     return () => {
+      window.clearTimeout(initialTimerId);
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', handleVisibility);
-      window.removeEventListener('pagehide', handleOffline);
-      window.removeEventListener('beforeunload', handleOffline);
     };
   }, [userProfile.isRegistered, userProfile.id]);
 
@@ -749,6 +1245,12 @@ export default function App() {
       }, 0);
     };
 
+    let hasInitialSnapshot = false;
+    let prevConvSnapshots: Record<
+      string,
+      { unread: number; updatedAt: string; lastMessage: string }
+    > = {};
+
     const unsubscribe = subscribeToLiveConversations(activeProfile, (convs) => {
       const latestProfile = userProfileRef.current;
       let merged = convs;
@@ -772,9 +1274,65 @@ export default function App() {
           ...demoSeed.filter((c) => !existingIds.has(c.id) && !hiddenIds.has(c.id)),
         ];
       }
+
+      const nextSnapshots: Record<
+        string,
+        { unread: number; updatedAt: string; lastMessage: string }
+      > = {};
+      let newlyIncomingConv: ChatConversation | null = null;
+
+      merged.forEach((conv) => {
+        const unread = getUnreadCountForUser(conv, latestProfile);
+        const updatedAt = conv.updatedAtIso || conv.lastTimestamp || '';
+        const lastMessage = conv.lastMessage || '';
+        nextSnapshots[conv.id] = { unread, updatedAt, lastMessage };
+
+        if (hasInitialSnapshot && unread > 0) {
+          const prev = prevConvSnapshots[conv.id];
+          const isNewMessage =
+            !prev ||
+            unread > prev.unread ||
+            (updatedAt !== prev.updatedAt && lastMessage !== prev.lastMessage);
+          if (isNewMessage && !newlyIncomingConv) {
+            newlyIncomingConv = conv;
+          }
+        }
+      });
+
+      hasInitialSnapshot = true;
+      prevConvSnapshots = nextSnapshots;
+
       setLiveConversations(merged);
       if (!isChatOpenRef.current) {
         setUnreadChatCount(computeTotalUnread(merged, latestProfile));
+        if (newlyIncomingConv) {
+          const targetConv: ChatConversation = newlyIncomingConv;
+          const role = getRoleInConversation(targetConv, latestProfile);
+          const senderName =
+            role === 'seller'
+              ? targetConv.buyerName || 'Pembeli'
+              : targetConv.storeName || 'Penjual';
+          const isIncomingOffer =
+            role === 'seller' &&
+            targetConv.offerStatus === 'pending' &&
+            targetConv.offerUpdatedBy === 'buyer' &&
+            Boolean(targetConv.offeredPrice);
+          const copy = isIncomingOffer
+            ? {
+                title: `Tawaran Masuk Rp ${(targetConv.offeredPrice || 0).toLocaleString('id-ID')}`,
+                message: `${senderName} menawar "${targetConv.product.name}". Ketuk untuk merespons.`,
+              }
+            : getRandomChatToastCopy(senderName);
+          void playGlassyBubblePopSound();
+          triggerToast(copy.title, copy.message, 'chat', false, () => {
+            setChatStoreName('');
+            setChatSellerId('');
+            setChatProductContext(null);
+            setChatOpenOffer(false);
+            setChatConvId(targetConv.id);
+            setIsChatOpen(true);
+          });
+        }
       }
     });
 
@@ -810,8 +1368,29 @@ export default function App() {
     const unsubOrders = subscribeToLiveOrders((liveOrders) => {
       setAllLiveOrders(liveOrders);
     }, scope);
+
+    let hasInitialNotifSnapshot = false;
+    const seenNotifIds = new Set<string>();
     const unsubNotifs = subscribeToLiveNotifications((liveNotifs) => {
       setAllLiveNotifications(liveNotifs);
+      const latestProfile = userProfileRef.current;
+      const relevant = liveNotifs.filter((n) => isNotificationForUser(n, latestProfile));
+
+      if (!hasInitialNotifSnapshot) {
+        hasInitialNotifSnapshot = true;
+        relevant.forEach((n) => seenNotifIds.add(n.id));
+        return;
+      }
+
+      const freshUnread = relevant.find((n) => !n.read && !seenNotifIds.has(n.id));
+      relevant.forEach((n) => seenNotifIds.add(n.id));
+
+      if (freshUnread && (freshUnread.type === 'order' || (freshUnread.type === 'chat' && isChatOpenRef.current))) {
+        void playGlassyBubblePopSound();
+        triggerToast(freshUnread.title, freshUnread.message, freshUnread.type, false, () => {
+          handleNavigateNotification(freshUnread);
+        });
+      }
     }, scope);
     return () => {
       unsubOrders();
@@ -831,6 +1410,7 @@ export default function App() {
     wishlistIds?: string[];
     followingStores?: string[];
     recentlyViewedIds?: string[];
+    savedSearches?: SavedSearchPreset[];
   }): Promise<UserAccount | null> => {
     const baseAccount = currentUserAccountRef.current;
     if (!baseAccount) return null;
@@ -920,6 +1500,15 @@ export default function App() {
     }
     setRecentlyViewedIds(mergedRecent);
 
+    const hasRemoteSavedSearches = Array.isArray(account.buyerProfile?.savedSearches);
+    const localSavedSearches = loadSavedSearchPresets(account.id);
+    const nextSavedSearches = hasRemoteSavedSearches
+      ? (account.buyerProfile?.savedSearches || [])
+      : localSavedSearches;
+    if (!hasRemoteSavedSearches && localSavedSearches.length > 0) {
+      shouldSyncSocialToFirestore = true;
+    }
+
     const syncedAccount: UserAccount = {
       ...account,
       buyerProfile: {
@@ -928,6 +1517,7 @@ export default function App() {
         wishlistIds: nextWishlist,
         followingStores: nextFollowing,
         recentlyViewedIds: mergedRecent,
+        savedSearches: nextSavedSearches,
       },
     };
     currentUserAccountRef.current = syncedAccount;
@@ -935,7 +1525,7 @@ export default function App() {
     setCurrentUserAccount(syncedAccount);
     setUserProfile(userAccountToProfile(syncedAccount));
 
-    if (shouldSyncSocialToFirestore) {
+    if (shouldSyncSocialToFirestore && !isFirestoreQuotaExhausted()) {
       void saveUserToFirestore(syncedAccount)
         .then((saved) => {
           currentUserAccountRef.current = saved;
@@ -951,6 +1541,9 @@ export default function App() {
     setIsUserAuthOpen(false);
     setPendingAuthIntent(null);
     setHelpfulVotedIds(loadHelpfulVotedIds(account.id));
+    setRecentSearches(loadRecentSearches(account.id));
+    saveSavedSearchPresets(account.id, nextSavedSearches);
+    setSavedSearches(nextSavedSearches);
 
     if (intent?.type === 'sell') {
       setSelectedStoreTarget(null);
@@ -992,10 +1585,18 @@ export default function App() {
       if (isOwn) {
         triggerToast('Listing Milik Anda', 'Anda tidak dapat mengirim pesan ke listing milik Anda sendiri.', 'system');
       } else {
+        setSelectedProduct(null);
+        setIsOrdersOpen(false);
+        setIsSellerDirectoryOpen(false);
+        setFollowersModal(null);
+        syncUrlParams({ item: null });
+        setChatConvId(null);
         setChatStoreName(intent.storeName);
+        setChatSellerId(intent.productContext?.sellerId || intent.sellerId || '');
         setChatProductContext(intent.productContext || null);
         setChatOpenOffer(Boolean(intent.openOffer));
         setIsChatOpen(true);
+        window.scrollTo({ top: 0, behavior: 'auto' });
       }
     } else if (intent?.type === 'review') {
       if (isProductOwnedByUser(intent.product, profile)) {
@@ -1037,6 +1638,9 @@ export default function App() {
     setFollowingStores([]);
     setRecentlyViewedIds(loadRecentlyViewedIds(null));
     setHelpfulVotedIds(loadHelpfulVotedIds(null));
+    setRecentSearches(loadRecentSearches(null));
+    setSavedSearches([]);
+    setRemindedOrderIds([]);
     setSessionNotifications([]);
     setLiveConversations([]);
     setUnreadChatCount(0);
@@ -1044,6 +1648,7 @@ export default function App() {
     setIsChatOpen(false);
     setIsProfileSettingsOpen(false);
     setIsSellerDirectoryOpen(false);
+    setIsBookmarksModalOpen(false);
     setFollowersModal(null);
     setPostOrderReviewTarget(null);
     setPostOrderReviewInitialProductId(null);
@@ -1057,7 +1662,8 @@ export default function App() {
     title: string, 
     message: string, 
     type: 'order' | 'low_stock' | 'social_sync' | 'system' | 'chat' = 'system',
-    persistInBell: boolean = true
+    persistInBell: boolean = false,
+    onClick?: () => void
   ) => {
     if ((type === 'low_stock' || type === 'social_sync') && !userProfile.isRegistered) {
       return;
@@ -1076,7 +1682,7 @@ export default function App() {
     if (persistInBell && userProfile.isRegistered) {
       setSessionNotifications(prev => [newNotif, ...prev]);
     }
-    setActiveToast({ id: newNotif.id, title, message, type });
+    setActiveToast({ id: newNotif.id, title, message, type, onClick });
 
     setTimeout(() => {
       setActiveToast(current => current?.id === newNotif.id ? null : current);
@@ -1095,7 +1701,7 @@ export default function App() {
     setSessionNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
     setAllLiveNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
     if (allLiveNotifications.some((n) => n.id === id)) {
-      void markNotificationReadInFirestore(id);
+      void markNotificationReadInFirestore(id).catch(() => {});
     }
   };
 
@@ -1119,7 +1725,7 @@ export default function App() {
     );
     allLiveNotifications.forEach((n) => {
       if (unreadSet.has(n.id)) {
-        void markNotificationReadInFirestore(n.id);
+        void markNotificationReadInFirestore(n.id).catch(() => {});
       }
     });
   };
@@ -1129,9 +1735,24 @@ export default function App() {
 
     if (notification.type === 'chat') {
       setIsOrdersOpen(false);
+      setSelectedProduct(null);
+      setIsSellerDirectoryOpen(false);
+      setFollowersModal(null);
+      syncUrlParams({ item: null });
+      if (notification.actionUrl) {
+        setChatStoreName('');
+        setChatSellerId('');
+        setChatProductContext(null);
+        setChatOpenOffer(false);
+        setChatConvId(notification.actionUrl);
+      }
       setIsChatOpen(true);
+      window.scrollTo({ top: 0, behavior: 'auto' });
       return;
     }
+
+    setIsChatOpen(false);
+    setChatOpenOffer(false);
 
     if (notification.targetRole === 'buyer') {
       setActiveMode('shopper');
@@ -1155,17 +1776,28 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleToggleWishlist = async (product: Product, e: React.MouseEvent) => {
+  const wishlistIdsRef = useRef(wishlistIds);
+  wishlistIdsRef.current = wishlistIds;
+  userProfileRef.current = userProfile;
+  const requireAuthRef = useRef(requireAuth);
+  requireAuthRef.current = requireAuth;
+  const triggerToastRef = useRef(triggerToast);
+  triggerToastRef.current = triggerToast;
+  const persistBuyerSocialFieldsRef = useRef(persistBuyerSocialFields);
+  persistBuyerSocialFieldsRef.current = persistBuyerSocialFields;
+
+  const handleToggleWishlist = useCallback(async (product: Product, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (isProductOwnedByUser(product, userProfile)) {
-      triggerToast('Listing Milik Anda', 'Anda tidak dapat menyimpan listing milik Anda sendiri ke Wishlist.', 'system');
+    const activeUser = userProfileRef.current;
+    if (isProductOwnedByUser(product, activeUser)) {
+      triggerToastRef.current('Listing Milik Anda', 'Anda tidak dapat menyimpan listing milik Anda sendiri ke Wishlist.', 'system');
       return;
     }
-    if (!requireAuth({ type: 'wishlist', product })) {
+    if (!requireAuthRef.current({ type: 'wishlist', product })) {
       return;
     }
 
-    const prevWishlist = wishlistIds;
+    const prevWishlist = wishlistIdsRef.current;
     const isSaved = prevWishlist.includes(product.id);
     const delta: 1 | -1 = isSaved ? -1 : 1;
     const currentLikes = Math.max(0, Number(product.likesCount) || 0);
@@ -1182,7 +1814,7 @@ export default function App() {
     try {
       const [serverLikes] = await Promise.all([
         toggleProductLikesTransaction(product.id, delta, currentLikes),
-        persistBuyerSocialFields({ wishlistIds: nextWishlist }),
+        persistBuyerSocialFieldsRef.current({ wishlistIds: nextWishlist }),
       ]);
       setProducts((prev) =>
         prev.map((p) => (p.id === product.id ? { ...p, likesCount: serverLikes } : p))
@@ -1192,14 +1824,14 @@ export default function App() {
       setProducts((prev) =>
         prev.map((p) => (p.id === product.id ? { ...p, likesCount: currentLikes } : p))
       );
-      triggerToast(
+      triggerToastRef.current(
         'Gagal Menyimpan Wishlist',
         err instanceof Error ? err.message : 'Gagal menyinkronkan wishlist ke server.',
         'system',
         false
       );
     }
-  };
+  }, []);
 
   // Save/update user shipping address from Profile or Chat "Alamat Saya"
   const handleUpdateUserAddress = async (payload: {
@@ -1222,12 +1854,13 @@ export default function App() {
       },
     };
     try {
-      await saveUserToFirestore(updatedAccount);
-      setCurrentUserAccountState(updatedAccount);
-      setCurrentUserAccount(updatedAccount);
-      setUserProfile(userAccountToProfile(updatedAccount));
+      const savedAccount = await saveUserToFirestore(updatedAccount);
+      currentUserAccountRef.current = savedAccount;
+      setCurrentUserAccountState(savedAccount);
+      setCurrentUserAccount(savedAccount);
+      setUserProfile(userAccountToProfile(savedAccount));
       triggerToast('Alamat Tersimpan', 'Alamat lengkap Anda telah disimpan ke profil.', 'system', false);
-      return updatedAccount;
+      return savedAccount;
     } catch (err) {
       triggerToast(
         'Gagal Menyimpan Alamat',
@@ -1401,7 +2034,7 @@ export default function App() {
       time: 'Baru saja',
       read: false,
       createdAtIso: notif.createdAtIso || new Date().toISOString(),
-    });
+    }).catch(() => {});
   };
 
   // Buyer Confirm Received (Direct Deal Completion) -> Trigger Post-Order Review Popup
@@ -1459,6 +2092,115 @@ export default function App() {
         paymentStatus: 'paid',
       });
     }
+  };
+
+  // Buyer Remind Seller for Order Tracking Number (Chat message + Seller Notification)
+  const handleRemindSellerForOrder = async (order: Order) => {
+    const firstItem = order.items[0];
+    const storeBrand = order.sellerBrandName || firstItem?.brand || 'Penjual';
+    const buyerId = userProfile.id || 'buyer';
+    const productId = firstItem?.productId || `order-${order.id}`;
+    const targetProd = products.find((p) => p.id === firstItem?.productId);
+    const resolvedSellerId = order.sellerId || targetProd?.sellerId;
+
+    const existingConv = liveConversations.find(
+      (c) =>
+        (firstItem?.productId &&
+          c.product.id === firstItem.productId &&
+          getRoleInConversation(c, userProfile) === 'buyer') ||
+        (resolvedSellerId && c.sellerId === resolvedSellerId && c.buyerId === buyerId)
+    );
+
+    const convId = existingConv?.id || buildConversationId(productId, buyerId);
+    const nowIso = new Date().toISOString();
+    const itemName = firstItem?.productName || 'pesanan saya';
+    const reminderText = `Halo Kak, izin mengingatkan untuk update nomor resi pesanan #${order.orderNumber} (${itemName}). Terima kasih!`;
+
+    const msg: ChatMessage = {
+      id: `msg-remind-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      conversationId: convId,
+      sender: 'user',
+      senderId: buyerId,
+      senderName: userProfile.name || order.customerName || 'Pembeli',
+      storeId: storeBrand,
+      storeName: storeBrand,
+      text: reminderText,
+      timestamp: 'Baru saja',
+      isRead: false,
+      messageType: 'text',
+      createdAtIso: nowIso,
+    };
+
+    const baseConv: ChatConversation = existingConv || {
+      id: convId,
+      storeId: storeBrand,
+      storeName: storeBrand,
+      storeAvatar: storeBrand.slice(0, 2).toUpperCase(),
+      buyerId,
+      buyerName: userProfile.name || order.customerName || 'Pembeli',
+      sellerId: resolvedSellerId,
+      onlineStatus: 'Aktif di AROOS',
+      product: {
+        id: productId,
+        name: itemName,
+        price: firstItem?.price ?? order.totalAmount,
+        image: firstItem?.image || '',
+        brand: storeBrand,
+        sellerId: resolvedSellerId,
+        status: 'Tersedia',
+      },
+      offerStatus: null,
+      itemStatus: 'Tersedia',
+      dealOrderId: order.id,
+      lastMessage: reminderText,
+      lastTimestamp: 'Baru saja',
+      unreadCount: 1,
+      buyerUnreadCount: 0,
+      sellerUnreadCount: 1,
+      createdAtIso: nowIso,
+      updatedAtIso: nowIso,
+    };
+
+    if (existingConv) {
+      await updateConversationInFirestore(
+        convId,
+        {
+          lastMessage: reminderText,
+          lastTimestamp: 'Baru saja',
+          unreadCount: (existingConv.sellerUnreadCount ?? existingConv.unreadCount ?? 0) + 1,
+          sellerUnreadCount: (existingConv.sellerUnreadCount ?? existingConv.unreadCount ?? 0) + 1,
+          updatedAtIso: nowIso,
+        },
+        baseConv
+      );
+    } else {
+      await saveConversationInFirestore(baseConv);
+    }
+
+    await sendChatMessageInFirestore(convId, msg);
+
+    if (resolvedSellerId || storeBrand) {
+      await createNotificationInFirestore({
+        id: `notif-remind-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        type: 'order',
+        title: `Pengingat Resi #${order.orderNumber}`,
+        message: `${userProfile.name || order.customerName} mengingatkan untuk input nomor resi pesanan (${itemName}).`,
+        time: 'Baru saja',
+        read: false,
+        recipientUserId: resolvedSellerId,
+        recipientBrandName: storeBrand,
+        orderId: order.id,
+        targetRole: 'seller',
+        createdAtIso: nowIso,
+      }).catch((err) => console.warn('Notifikasi pengingat gagal dikirim:', err));
+    }
+
+    setRemindedOrderIds((prev) => (prev.includes(order.id) ? prev : [...prev, order.id]));
+    triggerToast(
+      'Pengingat Terkirim',
+      `Pengingat update resi untuk #${order.orderNumber} telah dikirim ke ${storeBrand}.`,
+      'order'
+    );
   };
 
   // Seller Order Fulfillment (Input Resi, Courier, Mark Shipped & Notify Buyer)
@@ -1734,7 +2476,7 @@ export default function App() {
           recipientUserId: reservedId,
           targetRole: 'buyer',
           createdAtIso: new Date().toISOString(),
-        });
+        }).catch(() => {});
       }
 
       triggerToast(
@@ -1742,7 +2484,8 @@ export default function App() {
         reservedName
           ? `Produk diperbarui menjadi Reserved khusus untuk ${reservedName}.`
           : 'Status produk diperbarui menjadi Reserved.',
-        'system'
+        'system',
+        true
       );
     } catch (err) {
       triggerToast(
@@ -1763,7 +2506,8 @@ export default function App() {
       triggerToast(
         'Status Reserved Dilepas',
         'Produk kini kembali berstatus Tersedia (Available) di katalog.',
-        'system'
+        'system',
+        true
       );
     } catch (err) {
       triggerToast(
@@ -1774,7 +2518,7 @@ export default function App() {
     }
   };
 
-  const syncUrlParams = (updates: {
+  const syncUrlParams = useCallback((updates: {
     item?: string | null;
     toko?: string | null;
     sid?: string | null;
@@ -1795,36 +2539,35 @@ export default function App() {
       }
       window.history.replaceState({}, '', url.toString());
     } catch {}
-  };
+  }, []);
 
-  const handleSelectProduct = (product: Product) => {
-    setSelectedProduct(product);
-    const nextRecent = pushRecentlyViewedId(recentlyViewedIds, product.id);
-    setRecentlyViewedIds(nextRecent);
-    if (userProfile.isRegistered && currentUserAccountRef.current) {
-      if (recentlyViewedSyncTimerRef.current !== null) {
-        window.clearTimeout(recentlyViewedSyncTimerRef.current);
-      }
-      recentlyViewedSyncTimerRef.current = window.setTimeout(() => {
-        recentlyViewedSyncTimerRef.current = null;
-        if (currentUserAccountRef.current) {
-          void persistBuyerSocialFields({ recentlyViewedIds: nextRecent }).catch(() => {});
-        }
-      }, 12_000);
+  const catalogSearchRef = useRef(catalogSearch);
+  catalogSearchRef.current = catalogSearch;
+  const recentlyViewedIdsRef = useRef(recentlyViewedIds);
+  recentlyViewedIdsRef.current = recentlyViewedIds;
+  const pushRecentSearchRef = useRef(pushRecentSearch);
+  pushRecentSearchRef.current = pushRecentSearch;
+
+  const handleSelectProduct = useCallback((product: Product) => {
+    if (catalogSearchRef.current.trim().length >= 2) {
+      pushRecentSearchRef.current(catalogSearchRef.current);
     }
+    setSelectedProduct(product);
+    const nextRecent = pushRecentlyViewedId(recentlyViewedIdsRef.current, product.id);
+    setRecentlyViewedIds(nextRecent);
     syncUrlParams({ item: product.id, toko: null, sid: null });
-  };
+  }, [syncUrlParams]);
 
-  const handleCloseProductDetail = () => {
+  const handleCloseProductDetail = useCallback(() => {
     setSelectedProduct(null);
     syncUrlParams({ item: null });
-  };
+  }, [syncUrlParams]);
 
-  const handleOpenStorefront = (brandName: string, sellerId?: string) => {
+  const handleOpenStorefront = useCallback((brandName: string, sellerId?: string) => {
     let resolvedSellerId = (sellerId || '').trim() || undefined;
     if (!resolvedSellerId) {
       const targetKey = normalizeStoreKey(brandName);
-      const matches = sellerDirectory.filter(
+      const matches = sellerDirectoryRef.current.filter(
         (s) =>
           normalizeStoreKey(s.brandName) === targetKey ||
           (s.ownerName ? normalizeStoreKey(s.ownerName) === targetKey : false)
@@ -1843,7 +2586,7 @@ export default function App() {
     setActiveMode('profile');
     syncUrlParams({ toko: brandName, sid: resolvedSellerId || null, item: null });
     window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
+  }, [syncUrlParams]);
 
   const handleToggleFollowStore = async (brandName: string, sellerId?: string) => {
     if (!requireAuth({ type: 'follow', brandName, sellerId })) {
@@ -1916,7 +2659,6 @@ export default function App() {
     );
 
     if (newProduct.isActive !== false) {
-      handleClearAiSearch();
       setCatalogSearch('');
       handleResetCatalogFilters();
       setIsWishlistOnly(false);
@@ -1999,7 +2741,7 @@ export default function App() {
       setReviews((prev) =>
         prev.some((r) => r.id === savedReview.id) ? prev : [savedReview, ...prev]
       );
-      triggerToast('Ulasan Terpublikasi', 'Terima kasih atas ulasan terverifikasi Anda untuk brand lokal.', 'system');
+      triggerToast('Ulasan Terpublikasi', 'Terima kasih atas ulasan terverifikasi Anda untuk brand lokal.', 'system', true);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal mempublikasikan ulasan ke server.';
       triggerToast('Ulasan Gagal Dikirim', msg, 'system', false);
@@ -2079,265 +2821,36 @@ export default function App() {
     setMaxPrice('');
     setSelectedCondition('Semua');
     setSelectedCity('Semua Kota');
+    setOnlyAvailable(false);
     setIsFollowingOnly(false);
     setSortBy('baru');
   };
 
-  const getSimilarAvailableProductIds = (source: Product, catalog: Product[]): string[] => {
-    const sourceTokens = new Set(
-      `${source.name} ${source.subCategory || ''} ${source.material || ''} ${source.itemBrand || ''}`
-        .toLowerCase()
-        .split(/\s+/)
-        .filter((t) => t.length >= 3)
-    );
-    const sourceColors = new Set((source.colors || []).map((c) => c.toLowerCase()));
-
-    const scored = catalog
-      .filter(
-        (p) =>
-          p.id !== source.id &&
-          p.isActive !== false &&
-          p.listingStatus !== 'sold' &&
-          p.stock > 0
-      )
-      .map((p) => {
-        let score = 0;
-        if (p.category === source.category) score += 50;
-        if (source.subCategory && p.subCategory === source.subCategory) score += 35;
-        if ((p.gender || 'Unisex') === (source.gender || 'Unisex') || p.gender === 'Unisex') {
-          score += 18;
-        }
-        if ((p.condition || 'Baru') === (source.condition || 'Baru')) score += 12;
-        if (source.fit && p.fit === source.fit) score += 10;
-        if ((p.colors || []).some((c) => sourceColors.has(c.toLowerCase()))) score += 12;
-        if (source.price > 0 && p.price > 0) {
-          const ratioDiff = Math.abs(p.price - source.price) / source.price;
-          if (ratioDiff <= 0.45) score += 15;
-          else if (ratioDiff <= 0.8) score += 6;
-        }
-        const candText = `${p.name} ${p.subCategory || ''} ${p.material || ''} ${p.itemBrand || ''}`.toLowerCase();
-        sourceTokens.forEach((tok) => {
-          if (candText.includes(tok)) score += 8;
-        });
-        return { id: p.id, score };
-      })
-      .filter((item) => item.score > 0)
-      .sort((a, b) => b.score - a.score);
-
-    return scored.slice(0, 12).map((item) => item.id);
-  };
-
-  const handleRunAiSearch = async (
-    overrideQuery?: string,
-    options?: {
-      excludeProductId?: string;
-      onlyAvailable?: boolean;
-      fallbackIds?: string[];
-      fallbackSummary?: string;
-    }
-  ) => {
-    const targetQuery = (overrideQuery ?? aiSearchQuery).trim();
-    if (!targetQuery) return;
-
-    aiSearchAbortRef.current?.abort();
-
-    setIsAiSearching(true);
-    setAiSearchError(null);
-    setSelectedCategory('Semua');
-    setSelectedSubCategory('Semua');
+  const handleFindSimilar = (sourceProduct: Product) => {
+    setSelectedProduct(null);
+    setSelectedStoreTarget(null);
+    syncUrlParams({ item: null, toko: null, sid: null });
+    setActiveMode('shopper');
+    setCatalogSearch('');
+    setSelectedCategory(sourceProduct.category);
+    setSelectedSubCategory(sourceProduct.subCategory || 'Semua');
     setSelectedSizes([]);
     setSelectedGender('Semua');
     setMinPrice('');
     setMaxPrice('');
     setSelectedCondition('Semua');
     setSelectedCity('Semua Kota');
+    setOnlyAvailable(true);
     setIsWishlistOnly(false);
-
-    const activeProducts = products
-      .filter((p) => {
-        if (p.isActive === false) return false;
-        if (options?.excludeProductId && p.id === options.excludeProductId) return false;
-        if (options?.onlyAvailable && (p.listingStatus === 'sold' || p.stock <= 0)) return false;
-        return true;
-      })
-      .map((p) => ({
-        id: p.id,
-        name: p.name,
-        brand: p.sellerBrandName || p.brand,
-        itemBrand: p.itemBrand,
-        brandCity: p.brandCity,
-        category: p.category,
-        subCategory: p.subCategory,
-        gender: p.gender,
-        fit: p.fit,
-        price: p.price,
-        stock: p.stock,
-        sizes: p.sizes,
-        colors: p.colors,
-        material: p.material,
-        condition: p.condition || 'Baru',
-        listingStatus: p.listingStatus || 'available',
-        allowMeetup: p.allowMeetup,
-        meetupArea: p.meetupArea,
-        description: (p.description || '').slice(0, 140),
-      }));
-
-    const availableIdSet = new Set(activeProducts.map((p) => p.id));
-
-    const cacheKey = `${targetQuery.toLowerCase()}::${options?.excludeProductId || ''}::${options?.onlyAvailable ? '1' : '0'}::${activeProducts
-      .map((p) => `${p.id}:${p.price}:${p.stock}:${p.listingStatus}`)
-      .join('|')}`;
-    const cachedResult = aiSearchCacheRef.current.get(cacheKey);
-    if (cachedResult) {
-      setAiSearchResult(cachedResult);
-      setIsAiSearching(false);
-      return;
-    }
-
-    const controller = new AbortController();
-    aiSearchAbortRef.current = controller;
-    let didTimeout = false;
-    const timeoutId = window.setTimeout(() => {
-      didTimeout = true;
-      controller.abort();
-    }, 28000);
-
-    try {
-      const res = await fetch('/api/ai-search', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify({
-          query: targetQuery,
-          products: activeProducts,
-        }),
-        signal: controller.signal,
-      });
-
-      const rawText = await res.text();
-      const contentType = res.headers.get('content-type') || '';
-      const trimmedText = rawText.trimStart();
-
-      let data: { summary?: string; matchedProductIds?: string[]; error?: string } | null = null;
-      if (trimmedText && !trimmedText.startsWith('<')) {
-        try {
-          data = JSON.parse(rawText);
-        } catch {
-          data = null;
-        }
-      }
-
-      if (!data) {
-        if (res.status >= 500) {
-          throw new Error(
-            'Server pencarian AI sedang sibuk atau baru dimuat ulang. Silakan coba lagi beberapa detik lagi.'
-          );
-        }
-        if (!contentType.includes('application/json') || trimmedText.startsWith('<')) {
-          throw new Error(
-            'Endpoint server pencarian AI belum merespons (mungkin sedang dimuat ulang atau dibuka dari pratinjau statis). Muat ulang halaman lalu coba lagi.'
-          );
-        }
-        throw new Error('Format respons layanan pencarian AI tidak valid.');
-      }
-
-      if (!res.ok) {
-        throw new Error(data.error || 'Terjadi kesalahan saat mencari dengan AI.');
-      }
-
-      let matchedIds = Array.isArray(data.matchedProductIds)
-        ? data.matchedProductIds.filter((id) => availableIdSet.has(id))
-        : [];
-      let summary = data.summary || `Ditemukan hasil untuk "${targetQuery}".`;
-
-      if (matchedIds.length === 0 && options?.fallbackIds && options.fallbackIds.length > 0) {
-        matchedIds = options.fallbackIds;
-        summary = options.fallbackSummary || summary;
-      }
-
-      const nextResult: AiSearchResult = {
-        query: targetQuery,
-        summary,
-        matchedProductIds: matchedIds,
-      };
-
-      aiSearchCacheRef.current.set(cacheKey, nextResult);
-      if (aiSearchCacheRef.current.size > 50) {
-        const firstKey = aiSearchCacheRef.current.keys().next().value;
-        if (firstKey) aiSearchCacheRef.current.delete(firstKey);
-      }
-
-      setAiSearchResult(nextResult);
-    } catch (err: unknown) {
-      if (err instanceof Error && err.name === 'AbortError' && !didTimeout) {
-        return;
-      }
-      if (options?.fallbackIds && options.fallbackIds.length > 0) {
-        const fallbackResult: AiSearchResult = {
-          query: targetQuery,
-          summary:
-            options.fallbackSummary ||
-            `Menampilkan ${options.fallbackIds.length} alternatif tersedia yang serupa.`,
-          matchedProductIds: options.fallbackIds,
-        };
-        setAiSearchError(null);
-        setAiSearchResult(fallbackResult);
-        return;
-      }
-      const msg = didTimeout
-        ? 'Pencarian AI melebihi batas waktu respons. Silakan coba lagi.'
-        : err instanceof Error
-          ? err.message
-          : 'Gagal menghubungi layanan pencarian AI.';
-      setAiSearchError(msg);
-      setAiSearchResult(null);
-    } finally {
-      window.clearTimeout(timeoutId);
-      if (aiSearchAbortRef.current === controller) {
-        aiSearchAbortRef.current = null;
-        setIsAiSearching(false);
-      }
-    }
-  };
-
-  const handleFindSimilar = (sourceProduct: Product) => {
-    const fallbackIds = getSimilarAvailableProductIds(sourceProduct, products);
-    const descriptorParts = [
-      sourceProduct.subCategory || sourceProduct.category,
-      sourceProduct.gender && sourceProduct.gender !== 'Unisex' ? sourceProduct.gender : '',
-      sourceProduct.fit || '',
-      `sekitar Rp ${sourceProduct.price.toLocaleString('id-ID')}`,
-    ].filter(Boolean);
-    const similarQuery = `Alternatif tersedia mirip "${sourceProduct.name}" (${descriptorParts.join(', ')})`;
-
-    setSelectedProduct(null);
-    setSelectedStoreTarget(null);
-    syncUrlParams({ item: null, toko: null, sid: null });
-    setActiveMode('shopper');
-    setCatalogSearch('');
-    setAiSearchQuery(similarQuery);
+    setIsFollowingOnly(false);
+    setSortBy('baru');
     window.scrollTo({ top: 0, behavior: 'smooth' });
-
-    void handleRunAiSearch(similarQuery, {
-      excludeProductId: sourceProduct.id,
-      onlyAvailable: true,
-      fallbackIds,
-      fallbackSummary:
-        fallbackIds.length > 0
-          ? `Menampilkan ${fallbackIds.length} item tersedia yang serupa dengan "${sourceProduct.name}".`
-          : `Belum ada item lain yang serupa dengan "${sourceProduct.name}" saat ini.`,
-    });
-  };
-
-  const handleClearAiSearch = () => {
-    aiSearchAbortRef.current?.abort();
-    aiSearchAbortRef.current = null;
-    setIsAiSearching(false);
-    setAiSearchQuery('');
-    setAiSearchResult(null);
-    setAiSearchError(null);
+    triggerToast(
+      'Menampilkan Produk Serupa',
+      `Menampilkan item tersedia di kategori ${sourceProduct.subCategory || getCategorySpec(sourceProduct.category).label}.`,
+      'system',
+      false
+    );
   };
 
   const bannedSellerIds = useMemo(() => {
@@ -2395,9 +2908,6 @@ export default function App() {
   }, [products, allUsersList, userProfile]);
 
   const filteredCatalog = useMemo(() => {
-    const matchedOrder = aiSearchResult
-      ? new Map(aiSearchResult.matchedProductIds.map((id, idx) => [id, idx]))
-      : null;
 
     const minPriceNum = minPrice.trim() ? Number(minPrice) : null;
     const maxPriceNum = maxPrice.trim() ? Number(maxPrice) : null;
@@ -2406,6 +2916,7 @@ export default function App() {
       // Automatic hide: inactive catalog items or banned sellers are excluded
       if (p.isActive === false) return false;
       if (p.sellerId && bannedSellerIds.has(p.sellerId)) return false;
+      if (onlyAvailable && (p.listingStatus === 'sold' || p.stock <= 0)) return false;
 
       // Filter by wishlist items if wishlist view is active
       if (isWishlistOnly && !wishlistIds.includes(p.id)) return false;
@@ -2416,8 +2927,6 @@ export default function App() {
           return false;
         }
       }
-
-      if (matchedOrder && !matchedOrder.has(p.id)) return false;
 
       if (selectedCategory !== 'Semua' && p.category !== selectedCategory) return false;
       if (selectedSubCategory !== 'Semua' && p.subCategory !== selectedSubCategory) return false;
@@ -2466,9 +2975,7 @@ export default function App() {
     const sorted = [...result];
     if (sortBy === 'murah') sorted.sort((a, b) => a.price - b.price);
     else if (sortBy === 'mahal') sorted.sort((a, b) => b.price - a.price);
-    else if (matchedOrder && sortBy === 'baru') {
-      sorted.sort((a, b) => (matchedOrder.get(a.id) ?? 999) - (matchedOrder.get(b.id) ?? 999));
-    } else if (sortBy === 'baru') {
+    else if (sortBy === 'baru') {
       sorted.sort((a, b) => getProductTimestamp(b) - getProductTimestamp(a) || b.id.localeCompare(a.id));
     } else if (sortBy === 'lama') {
       sorted.sort((a, b) => getProductTimestamp(a) - getProductTimestamp(b) || a.id.localeCompare(b.id));
@@ -2477,7 +2984,6 @@ export default function App() {
   }, [
     productsWithLiveSeller,
     bannedSellerIds,
-    aiSearchResult,
     selectedCategory,
     selectedSubCategory,
     selectedSizes,
@@ -2487,6 +2993,7 @@ export default function App() {
     selectedCondition,
     selectedCity,
     catalogSearch,
+    onlyAvailable,
     sortBy,
     isWishlistOnly,
     wishlistIds,
@@ -2501,6 +3008,8 @@ export default function App() {
       ),
     [productsWithLiveSeller, allUsersList, bannedSellerIds, userProfile, currentUserAccount]
   );
+  const sellerDirectoryRef = useRef(sellerDirectory);
+  sellerDirectoryRef.current = sellerDirectory;
 
   const matchingSellers = useMemo(() => {
     const q = catalogSearch.trim().toLowerCase();
@@ -2562,38 +3071,40 @@ export default function App() {
     ? userProfile.id
     : selectedStoreTarget?.sellerId || activeProfileSellerEntry?.sellerId;
 
+  const activeFollowersModal = followersModal || lastFollowersModal;
+
   const followersModalTargetIsOwn = useMemo(() => {
-    if (!followersModal || !userProfile.isRegistered) return false;
-    return isStoreOwnedByUser(followersModal.brandName, followersModal.sellerId, userProfile);
-  }, [followersModal, userProfile]);
+    if (!activeFollowersModal || !userProfile.isRegistered) return false;
+    return isStoreOwnedByUser(activeFollowersModal.brandName, activeFollowersModal.sellerId, userProfile);
+  }, [activeFollowersModal, userProfile]);
 
   const followersModalList = useMemo(() => {
-    if (!followersModal) return [];
+    if (!activeFollowersModal) return [];
     return getStoreFollowersList({
-      brandName: followersModal.brandName,
-      sellerId: followersModal.sellerId,
+      brandName: activeFollowersModal.brandName,
+      sellerId: activeFollowersModal.sellerId,
       users: allUsersList,
       currentProfile: userProfile,
       followingStores: userProfile.isRegistered ? followingStores : [],
     });
   }, [
-    followersModal,
+    activeFollowersModal,
     followingStores,
     allUsersList,
     userProfile,
   ]);
 
   const followersModalFollowingList = useMemo(() => {
-    if (!followersModal) return [];
+    if (!activeFollowersModal) return [];
     return getStoreFollowingList({
-      brandName: followersModal.brandName,
-      sellerId: followersModal.sellerId,
+      brandName: activeFollowersModal.brandName,
+      sellerId: activeFollowersModal.sellerId,
       ownFollowingStores: userProfile.isRegistered ? followingStores : [],
       sellers: sellerDirectory,
       users: allUsersList,
       isOwnStore: followersModalTargetIsOwn,
     });
-  }, [followersModal, followersModalTargetIsOwn, followingStores, sellerDirectory, allUsersList, userProfile.isRegistered]);
+  }, [activeFollowersModal, followersModalTargetIsOwn, followingStores, sellerDirectory, allUsersList, userProfile.isRegistered]);
 
   const handleOpenFollowersModal = (
     brandName: string,
@@ -2644,6 +3155,7 @@ export default function App() {
     if (isSellerDirectoryOpen) depth += 1;
     if (isUserAuthOpen) depth += 1;
     if (isProfileSettingsOpen) depth += 1;
+    if (isBookmarksModalOpen) depth += 1;
     if (followersModal) depth += 1;
     if (postOrderReviewTarget) depth += 1;
     if (reportTarget) depth += 1;
@@ -2656,6 +3168,7 @@ export default function App() {
     isSellerDirectoryOpen,
     isUserAuthOpen,
     isProfileSettingsOpen,
+    isBookmarksModalOpen,
     followersModal,
     postOrderReviewTarget,
     reportTarget,
@@ -2679,6 +3192,8 @@ export default function App() {
         setPostOrderReviewInitialProductId(null);
       } else if (followersModal) {
         setFollowersModal(null);
+      } else if (isBookmarksModalOpen) {
+        setIsBookmarksModalOpen(false);
       } else if (isProfileSettingsOpen) {
         setIsProfileSettingsOpen(false);
       } else if (isUserAuthOpen) {
@@ -2706,6 +3221,7 @@ export default function App() {
     reportTarget,
     postOrderReviewTarget,
     followersModal,
+    isBookmarksModalOpen,
     isProfileSettingsOpen,
     isUserAuthOpen,
     isSellerDirectoryOpen,
@@ -2713,6 +3229,7 @@ export default function App() {
     isChatOpen,
     selectedProduct,
     activeMode,
+    syncUrlParams,
   ]);
 
   const openAuthModal = (mode: 'login' | 'register' = 'login') => {
@@ -2721,6 +3238,8 @@ export default function App() {
   };
 
   const handleChangeMode = (mode: 'shopper' | 'seller' | 'profile') => {
+    setIsChatOpen(false);
+    setChatOpenOffer(false);
     setActiveMode(mode);
     if (mode !== 'profile') {
       setSelectedStoreTarget(null);
@@ -2730,6 +3249,8 @@ export default function App() {
 
   const handleOpenSellFlow = () => {
     if (!requireAuth({ type: 'sell' })) return;
+    setIsChatOpen(false);
+    setChatOpenOffer(false);
     setSelectedStoreTarget(null);
     syncUrlParams({ toko: null, sid: null, item: null });
     setActiveMode('seller');
@@ -2742,6 +3263,8 @@ export default function App() {
       openAuthModal('login');
       return;
     }
+    setIsChatOpen(false);
+    setChatOpenOffer(false);
     setSelectedStoreTarget(null);
     syncUrlParams({ toko: null, sid: null, item: null });
     setActiveMode('profile');
@@ -2761,7 +3284,6 @@ export default function App() {
     setIsWishlistOnly(false);
     setIsFollowingOnly(false);
     setCatalogSearch('');
-    handleClearAiSearch();
     handleResetCatalogFilters();
     syncUrlParams({ item: null, toko: null, sid: null });
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -2835,7 +3357,11 @@ export default function App() {
 
   return (
     <ErrorBoundary onReset={handleGoHome}>
-    <div className="min-h-screen flex flex-col bg-[#fafafa] text-neutral-900 antialiased selection:bg-neutral-800 selection:text-white">
+    <div
+      className={`${
+        isChatOpen ? 'h-[100dvh] overflow-hidden' : 'min-h-screen'
+      } flex flex-col bg-[#fafafa] text-neutral-900 antialiased selection:bg-neutral-800 selection:text-white`}
+    >
       {/* Universal Top Navigation */}
       <Navbar
         activeMode={activeMode}
@@ -2855,6 +3381,8 @@ export default function App() {
             openAuthModal('login');
             return;
           }
+          setIsChatOpen(false);
+          setChatOpenOffer(false);
           setActiveMode('shopper');
           setIsWishlistOnly(prev => !prev);
           setTimeout(() => {
@@ -2875,7 +3403,15 @@ export default function App() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -16, scale: 0.96 }}
             transition={{ duration: 0.2, ease: 'easeOut' }}
-            className="fixed top-4 sm:top-20 left-3 right-3 sm:left-auto sm:right-6 z-50 max-w-sm sm:w-full mx-auto sm:mx-0 bg-white/95 backdrop-blur-md rounded-2xl shadow-2xl border border-neutral-200/90 p-3.5 sm:p-4 overflow-hidden"
+            onClick={() => {
+              if (activeToast.onClick) {
+                activeToast.onClick();
+                setActiveToast(null);
+              }
+            }}
+            className={`fixed bottom-20 sm:bottom-auto sm:top-20 left-4 right-4 sm:left-auto sm:right-6 w-[calc(100%-2rem)] sm:w-full max-w-sm mx-auto sm:mx-0 z-50 bg-white/95 backdrop-blur-md rounded-2xl shadow-2xl border border-neutral-200/90 p-3.5 sm:p-4 overflow-hidden ${
+              activeToast.onClick ? 'cursor-pointer hover:border-neutral-300 transition-colors' : ''
+            }`}
           >
             <div className="flex items-start gap-3">
               {activeToast.type === 'order' && (
@@ -2894,7 +3430,7 @@ export default function App() {
                 </div>
               )}
               {activeToast.type === 'chat' && (
-                <div className="p-2 bg-neutral-100 text-neutral-900 rounded-full shrink-0">
+                <div className="p-2 bg-neutral-900 text-white rounded-full shrink-0">
                   <MessageSquare className="w-5 h-5" />
                 </div>
               )}
@@ -2910,8 +3446,13 @@ export default function App() {
                     {activeToast.title}
                   </h4>
                   <button
-                    onClick={() => setActiveToast(null)}
-                    className="text-neutral-400 hover:text-neutral-600 ml-2"
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setActiveToast(null);
+                    }}
+                    className="text-neutral-400 hover:text-neutral-600 ml-2 cursor-pointer"
+                    aria-label="Tutup notifikasi"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -2926,10 +3467,62 @@ export default function App() {
       </AnimatePresence>
 
       {/* Main View Router */}
-      <main className="flex-1">
+      <main className={isChatOpen ? 'flex-1 min-h-0 flex flex-col overflow-hidden' : 'flex-1'}>
         <AnimatePresence mode="wait">
-          {/* SHOPPER MODE (Carousell-style Clean Local Marketplace) */}
-          {activeMode === 'profile' ? (
+          {/* CHAT PAGE (Integrated view keeping top & mobile navbars visible) */}
+          {isChatOpen ? (
+            <motion.div
+              key="view-chat"
+              variants={AROOS_PAGE_VARIANTS}
+              initial="initial"
+              animate="animate"
+              exit="exit"
+              transition={AROOS_PAGE_TRANSITION}
+              className="flex-1 min-h-0 flex flex-col overflow-hidden"
+            >
+              <Suspense
+                fallback={
+                  <div className="flex-1 flex items-center justify-center text-xs text-neutral-400">
+                    Memuat percakapan...
+                  </div>
+                }
+              >
+                <ChatModal
+                  isOpen={isChatOpen}
+                  onClose={() => {
+                    setIsChatOpen(false);
+                    setChatOpenOffer(false);
+                    setChatConvId(null);
+                    setChatStoreName('');
+                    setChatSellerId('');
+                  }}
+                  initialConversationId={chatConvId}
+                  initialStoreName={chatStoreName}
+                  initialSellerId={chatSellerId}
+                  initialProductContext={chatProductContext}
+                  initialOpenOffer={chatOpenOffer}
+                  userProfile={userProfile}
+                  currentUserAccount={currentUserAccount}
+                  products={products}
+                  users={allUsersList}
+                  onSelectProduct={(productId) => {
+                    setIsChatOpen(false);
+                    const found = products.find(p => p.id === productId);
+                    if (found) handleSelectProduct(found);
+                  }}
+                  onUpdateUnreadCount={setUnreadChatCount}
+                  onReserveProduct={handleReserveProduct}
+                  onUnreserveProduct={handleUnreserveProduct}
+                  onOpenStore={handleOpenStorefront}
+                  onUpdateUserAddress={handleUpdateUserAddress}
+                  onCreateChatDeal={handleCreateChatDeal}
+                  onNotifyUser={handleNotifyFromChat}
+                  onReportUser={handleOpenReportModal}
+                  sharedConversations={liveConversations}
+                />
+              </Suspense>
+            </motion.div>
+          ) : activeMode === 'profile' ? (
             <motion.div
               key={`view-profile-${activeProfileSellerId || activeProfileBrandName}`}
               variants={AROOS_PAGE_VARIANTS}
@@ -3041,20 +3634,8 @@ export default function App() {
               transition={AROOS_PAGE_TRANSITION}
               className="space-y-2 pb-8 sm:pb-12"
             >
-              {/* Search by AI Header */}
-              <HeroBanner
-                query={aiSearchQuery}
-                onQueryChange={setAiSearchQuery}
-                onSubmitSearch={handleRunAiSearch}
-                onClearSearch={handleClearAiSearch}
-                isSearching={isAiSearching}
-                error={aiSearchError}
-                result={aiSearchResult}
-                matchedCount={filteredCatalog.length}
-              />
-
               {/* Product Catalog Grid (Mobile 2-Column Responsive, Full Desktop Width) */}
-              <div id="catalog-grid" className="w-full max-w-[1840px] mx-auto px-3.5 sm:px-6 lg:px-8 xl:px-10 space-y-5">
+              <div id="catalog-grid" className="w-full max-w-[1840px] mx-auto px-3.5 sm:px-6 lg:px-8 xl:px-10 pt-1 sm:pt-2 space-y-5">
                 {/* Carousell-aligned Category, Dynamic Size, Price, Condition & City Filter Bar */}
                 <CatalogFilterBar
                   resultCount={filteredCatalog.length}
@@ -3083,7 +3664,6 @@ export default function App() {
                   onChangeCity={setSelectedCity}
                   sortBy={sortBy}
                   onChangeSort={setSortBy}
-                  isAiActive={Boolean(aiSearchResult)}
                   isWishlistOnly={isWishlistOnly}
                   onClearWishlistOnly={() => setIsWishlistOnly(false)}
                   isFollowingOnly={isFollowingOnly}
@@ -3096,197 +3676,333 @@ export default function App() {
                   }}
                   followingCount={userProfile.isRegistered ? followingStores.length : 0}
                   onOpenSellerDirectory={() => setIsSellerDirectoryOpen(true)}
+                  onlyAvailable={onlyAvailable}
+                  onToggleOnlyAvailable={() => setOnlyAvailable((prev) => !prev)}
                   onResetFilters={handleResetCatalogFilters}
                   searchInputContainerRef={catalogSearchBoxRef}
                   onFocusSearch={() => setIsCatalogSearchFocused(true)}
                   onEscapeSearch={() => setIsCatalogSearchFocused(false)}
+                  onSubmitSearch={() => {
+                    if (catalogSearch.trim().length >= 2) {
+                      pushRecentSearch(catalogSearch);
+                    }
+                    setIsCatalogSearchFocused(false);
+                  }}
+                  isRegistered={userProfile.isRegistered}
+                  activeSavedSearchId={userProfile.isRegistered ? activeSavedSearchPreset?.id || null : null}
+                  hasSaveableCriteria={hasSaveableCriteria}
+                  savedSearchesCount={userProfile.isRegistered ? savedSearches.length : 0}
+                  onToggleSaveSearch={
+                    userProfile.isRegistered
+                      ? () => {
+                          void handleToggleSaveSearch();
+                        }
+                      : undefined
+                  }
+                  onOpenBookmarksModal={
+                    userProfile.isRegistered
+                      ? () => {
+                          setIsCatalogSearchFocused(false);
+                          setIsBookmarksModalOpen(true);
+                        }
+                      : undefined
+                  }
                 />
 
                 {/* Inline Matching Stores / Users Strip when searching */}
-                {matchingSellers.length > 0 && (
-                  <div className="bg-white border border-neutral-200/80 rounded-2xl p-3.5 sm:p-4 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <Users className="w-4 h-4 text-neutral-700 shrink-0" />
-                        <span className="text-xs font-bold text-neutral-900">
-                          Toko &amp; Pengguna Ditemukan ({matchingSellers.length})
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setIsSellerDirectoryOpen(true)}
-                        className="text-[11px] font-semibold text-neutral-600 hover:text-neutral-900 underline underline-offset-2 cursor-pointer"
-                      >
-                        Lihat Semua
-                      </button>
-                    </div>
-                    <div className="flex items-stretch gap-2.5 overflow-x-auto pb-1 no-scrollbar">
-                      {matchingSellers.map((seller) => {
-                        const isFollowed =
-                          userProfile.isRegistered &&
-                          isStoreFollowed(followingStores, seller.brandName, seller.sellerId);
-                        const count = getStoreFollowerCount({
-                          brandName: seller.brandName,
-                          sellerId: seller.sellerId,
-                          users: allUsersList,
-                          currentProfile: userProfile,
-                          followingStores: userProfile.isRegistered ? followingStores : [],
-                        });
-                        return (
-                          <div
-                            key={seller.key}
-                            onClick={() => handleOpenStorefront(seller.brandName, seller.sellerId)}
-                            className="min-w-[235px] max-w-[260px] shrink-0 p-3 rounded-xl border border-neutral-200/80 hover:border-neutral-400 bg-neutral-50/60 hover:bg-white flex items-center justify-between gap-2.5 transition-all cursor-pointer"
-                          >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              {seller.avatarUrl ? (
-                                <img
-                                  src={seller.avatarUrl}
-                                  alt={seller.brandName}
-                                  loading="lazy"
-                                  decoding="async"
-                                  className="w-9 h-9 rounded-xl object-cover border border-neutral-200 shrink-0"
-                                  referrerPolicy="no-referrer"
-                                />
-                              ) : (
-                                <div className="w-9 h-9 rounded-xl bg-neutral-900 text-white flex items-center justify-center font-mono font-bold text-xs uppercase shrink-0">
-                                  {seller.brandName.slice(0, 2).toUpperCase()}
-                                </div>
-                              )}
-                              <div className="min-w-0">
-                                <p className="text-xs font-bold text-neutral-900 truncate">
-                                  {seller.brandName}
-                                </p>
-                                <p className="text-[10px] text-neutral-500 truncate flex items-center gap-1 tabular-nums">
-                                  <MapPin className="w-2.5 h-2.5 shrink-0" />
-                                  <span>{seller.city}</span>
-                                  <span>·</span>
-                                  <span>{count} pengikut</span>
-                                </p>
-                              </div>
+                <AnimatePresence initial={false}>
+                  {matchingSellers.length > 0 && (
+                    <motion.div
+                      key="catalog-matching-sellers"
+                      variants={AROOS_COLLAPSE_VARIANTS}
+                      initial="initial"
+                      animate="animate"
+                      exit="exit"
+                      className="!my-0 overflow-hidden"
+                    >
+                      <div className="pb-5">
+                        <div className="bg-white border border-neutral-200/80 rounded-2xl p-3.5 sm:p-4 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <Users className="w-4 h-4 text-neutral-700 shrink-0" />
+                              <span className="text-xs font-bold text-neutral-900">
+                                Toko &amp; Pengguna Ditemukan ({matchingSellers.length})
+                              </span>
                             </div>
-                            {!seller.isCurrentUser && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleToggleFollowStore(seller.brandName, seller.sellerId);
-                                }}
-                                className={`px-2.5 py-1 rounded-full text-[10px] font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer inline-flex items-center gap-1 ${
-                                  isFollowed
-                                    ? 'bg-white border border-neutral-300 text-neutral-800'
-                                    : 'bg-red-600 text-white hover:bg-red-700'
-                                }`}
-                              >
-                                {isFollowed ? (
-                                  <>
-                                    <UserCheck className="w-3 h-3 text-emerald-600" />
-                                    <span>Diikuti</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <UserPlus className="w-3 h-3" />
-                                    <span>Ikuti</span>
-                                  </>
-                                )}
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              onClick={() => setIsSellerDirectoryOpen(true)}
+                              className="text-[11px] font-semibold text-neutral-600 hover:text-neutral-900 underline underline-offset-2 cursor-pointer"
+                            >
+                              Lihat Semua
+                            </button>
                           </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
+                          <div className="flex items-stretch gap-2.5 overflow-x-auto pb-1 no-scrollbar">
+                            {matchingSellers.map((seller) => {
+                              const isFollowed =
+                                userProfile.isRegistered &&
+                                isStoreFollowed(followingStores, seller.brandName, seller.sellerId);
+                              const count = getStoreFollowerCount({
+                                brandName: seller.brandName,
+                                sellerId: seller.sellerId,
+                                users: allUsersList,
+                                currentProfile: userProfile,
+                                followingStores: userProfile.isRegistered ? followingStores : [],
+                              });
+                              return (
+                                <div
+                                  key={seller.key}
+                                  onClick={() => handleOpenStorefront(seller.brandName, seller.sellerId)}
+                                  className="min-w-[235px] max-w-[260px] shrink-0 p-3 rounded-xl border border-neutral-200/80 hover:border-neutral-400 bg-neutral-50/60 hover:bg-white flex items-center justify-between gap-2.5 transition-all cursor-pointer"
+                                >
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    {seller.avatarUrl ? (
+                                      <img
+                                        src={seller.avatarUrl}
+                                        alt={seller.brandName}
+                                        loading="lazy"
+                                        decoding="async"
+                                        className="w-9 h-9 rounded-xl object-cover border border-neutral-200 shrink-0"
+                                        referrerPolicy="no-referrer"
+                                      />
+                                    ) : (
+                                      <div className="w-9 h-9 rounded-xl bg-neutral-900 text-white flex items-center justify-center font-mono font-bold text-xs uppercase shrink-0">
+                                        {seller.brandName.slice(0, 2).toUpperCase()}
+                                      </div>
+                                    )}
+                                    <div className="min-w-0">
+                                      <p className="text-xs font-bold text-neutral-900 truncate">
+                                        {seller.brandName}
+                                      </p>
+                                      <p className="text-[10px] text-neutral-500 truncate flex items-center gap-1 tabular-nums">
+                                        <MapPin className="w-2.5 h-2.5 shrink-0" />
+                                        <span>{seller.city}</span>
+                                        <span>·</span>
+                                        <span>{count} pengikut</span>
+                                      </p>
+                                    </div>
+                                  </div>
+                                  {!seller.isCurrentUser && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleToggleFollowStore(seller.brandName, seller.sellerId);
+                                      }}
+                                      className={`px-2.5 py-1 rounded-full text-[10px] font-semibold whitespace-nowrap shrink-0 transition-all cursor-pointer inline-flex items-center gap-1 ${
+                                        isFollowed
+                                          ? 'bg-white border border-neutral-300 text-neutral-800'
+                                          : 'bg-red-600 text-white hover:bg-red-700'
+                                      }`}
+                                    >
+                                      {isFollowed ? (
+                                        <>
+                                          <UserCheck className="w-3 h-3 text-emerald-600" />
+                                          <span>Diikuti</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <UserPlus className="w-3 h-3" />
+                                          <span>Ikuti</span>
+                                        </>
+                                      )}
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
 
-                {/* Recently Viewed Strip — Revealed below Search Field when clicked/focused */}
-                <AnimatePresence>
-                  {isCatalogSearchFocused &&
-                    recentlyViewedProducts.length > 0 &&
+                {/* Recent Searches & Recently Viewed Strip — Revealed ONLY when Search Field is clicked/focused */}
+                {(() => {
+                  const showRecentSection = !catalogSearch.trim() && recentSearches.length > 0;
+                  const showViewedSection = !catalogSearch.trim() && recentlyViewedProducts.length > 0;
+                  const shouldRenderFocusPanel =
+                    isCatalogSearchFocused &&
                     !isWishlistOnly &&
                     !isFollowingOnly &&
-                    !aiSearchResult &&
-                    !catalogSearch.trim() && (
-                      <motion.div
-                        ref={recentlyViewedSectionRef}
-                        initial={{ opacity: 0, y: -6 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, y: -6 }}
-                        transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                        className="bg-white border border-neutral-200/80 rounded-2xl p-3 sm:p-3.5 shadow-sm space-y-2"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5">
-                            <Clock className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
-                            <h2 className="text-xs font-bold text-neutral-800 tracking-tight">
-                              Terakhir Dilihat
-                            </h2>
-                            <span className="text-[11px] text-neutral-400 tabular-nums">
-                              ({recentlyViewedProducts.length})
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-3">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setRecentlyViewedIds([]);
-                                setIsCatalogSearchFocused(false);
-                                if (userProfile.isRegistered && currentUserAccountRef.current) {
-                                  void persistBuyerSocialFields({ recentlyViewedIds: [] }).catch(() => {});
-                                }
-                              }}
-                              className="text-[11px] text-neutral-400 hover:text-neutral-700 underline underline-offset-2 cursor-pointer"
+                    (showRecentSection || showViewedSection);
+
+                  return (
+                    <AnimatePresence initial={false}>
+                      {shouldRenderFocusPanel && (
+                        <motion.div
+                          key="catalog-search-focus-panel"
+                          variants={AROOS_COLLAPSE_VARIANTS}
+                          initial="initial"
+                          animate="animate"
+                          exit="exit"
+                          className="!my-0 overflow-hidden"
+                        >
+                          <div className="pb-5">
+                            <div
+                              ref={recentlyViewedSectionRef}
+                              className="bg-white border border-neutral-200/80 rounded-2xl p-3 sm:p-3.5 shadow-sm"
                             >
-                              Hapus riwayat
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setIsCatalogSearchFocused(false)}
-                              className="p-1 text-neutral-400 hover:text-neutral-700 rounded-lg hover:bg-neutral-100 transition-colors cursor-pointer"
-                              aria-label="Tutup Terakhir Dilihat"
-                            >
-                              <X className="w-3.5 h-3.5" />
-                            </button>
+                              <AnimatePresence initial={false}>
+                                {showRecentSection && (
+                                  <motion.div
+                                    key="recent-searches-section"
+                                    variants={AROOS_COLLAPSE_VARIANTS}
+                                    initial="initial"
+                                    animate="animate"
+                                    exit="exit"
+                                    className="overflow-hidden"
+                                  >
+                                    <div className={`space-y-2 ${showViewedSection ? 'pb-3' : ''}`}>
+                                      <div className="flex items-center justify-between gap-2">
+                                        <div className="flex items-center gap-1.5">
+                                          <Search className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
+                                          <h2 className="text-xs font-bold text-neutral-800 tracking-tight">
+                                            Pencarian Terakhir
+                                          </h2>
+                                        </div>
+                                        <div className="flex items-center gap-3">
+                                          <button
+                                            type="button"
+                                            onClick={clearRecentSearches}
+                                            className="text-[11px] text-neutral-400 hover:text-neutral-700 underline underline-offset-2 cursor-pointer"
+                                          >
+                                            Hapus
+                                          </button>
+                                          {!showViewedSection && (
+                                            <button
+                                              type="button"
+                                              onClick={() => setIsCatalogSearchFocused(false)}
+                                              className="p-1 text-neutral-400 hover:text-neutral-700 rounded-lg hover:bg-neutral-100 transition-colors cursor-pointer"
+                                              aria-label="Tutup Pencarian Terakhir"
+                                            >
+                                              <X className="w-3.5 h-3.5" />
+                                            </button>
+                                          )}
+                                        </div>
+                                      </div>
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        {recentSearches.map((term) => (
+                                          <div
+                                            key={`cat-recent-${term}`}
+                                            className="inline-flex items-center bg-neutral-50 border border-neutral-200/90 hover:border-neutral-400 rounded-full text-xs text-neutral-700 overflow-hidden"
+                                          >
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setCatalogSearch(term);
+                                                setIsCatalogSearchFocused(false);
+                                              }}
+                                              className="px-3 py-1 hover:text-neutral-950 font-medium cursor-pointer truncate max-w-[200px]"
+                                            >
+                                              {term}
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => removeRecentSearch(term)}
+                                              aria-label={`Hapus riwayat ${term}`}
+                                              className="pr-2 pl-0.5 py-1 text-neutral-400 hover:text-neutral-700 cursor-pointer"
+                                            >
+                                              <X className="w-3 h-3" />
+                                            </button>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  </motion.div>
+                                )}
+                              </AnimatePresence>
+
+                              <AnimatePresence initial={false}>
+                                {showViewedSection && (
+                                  <motion.div
+                                    key="recently-viewed-section"
+                                    variants={AROOS_COLLAPSE_VARIANTS}
+                                    initial="initial"
+                                    animate="animate"
+                                    exit="exit"
+                                    className="overflow-hidden"
+                                  >
+                                    <div className={`space-y-2 ${showRecentSection ? 'pt-2.5 border-t border-neutral-100' : ''}`}>
+                                      <div className="flex items-center justify-between gap-2">
+                                        <div className="flex items-center gap-1.5">
+                                          <Clock className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
+                                          <h2 className="text-xs font-bold text-neutral-800 tracking-tight">
+                                            Terakhir Dilihat
+                                          </h2>
+                                          <span className="text-[11px] text-neutral-400 tabular-nums">
+                                            ({recentlyViewedProducts.length})
+                                          </span>
+                                        </div>
+                                        <div className="flex items-center gap-3">
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setRecentlyViewedIds([]);
+                                              setIsCatalogSearchFocused(false);
+                                            }}
+                                            className="text-[11px] text-neutral-400 hover:text-neutral-700 underline underline-offset-2 cursor-pointer"
+                                          >
+                                            Hapus riwayat
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => setIsCatalogSearchFocused(false)}
+                                            className="p-1 text-neutral-400 hover:text-neutral-700 rounded-lg hover:bg-neutral-100 transition-colors cursor-pointer"
+                                            aria-label="Tutup Terakhir Dilihat"
+                                          >
+                                            <X className="w-3.5 h-3.5" />
+                                          </button>
+                                        </div>
+                                      </div>
+                                      <div className="flex items-center gap-2 overflow-x-auto pb-0.5 no-scrollbar">
+                                        {recentlyViewedProducts.map((item) => {
+                                          const sold = item.listingStatus === 'sold' || item.stock <= 0;
+                                          return (
+                                            <button
+                                              key={`recent-${item.id}`}
+                                              type="button"
+                                              onClick={() => {
+                                                setIsCatalogSearchFocused(false);
+                                                handleSelectProduct(item);
+                                              }}
+                                              className="group w-44 sm:w-48 shrink-0 text-left bg-neutral-50/70 hover:bg-white border border-neutral-200/80 hover:border-neutral-400 rounded-xl p-1.5 flex items-center gap-2 transition-all cursor-pointer active:scale-[0.98]"
+                                            >
+                                              <div className="relative w-10 h-10 rounded-lg overflow-hidden bg-neutral-100 shrink-0">
+                                                <img
+                                                  src={item.image}
+                                                  alt={item.name}
+                                                  className={`w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 ${
+                                                    sold ? 'opacity-55 grayscale-[30%]' : ''
+                                                  }`}
+                                                  referrerPolicy="no-referrer"
+                                                  loading="lazy"
+                                                />
+                                              </div>
+                                              <div className="min-w-0 flex-1">
+                                                <p className="text-[11px] font-medium text-neutral-800 truncate leading-tight">
+                                                  {item.name}
+                                                </p>
+                                                <p className="text-[10px] font-bold text-neutral-900 tabular-nums mt-0.5 leading-tight">
+                                                  {sold ? 'Terjual' : `Rp ${item.price.toLocaleString('id-ID')}`}
+                                                </p>
+                                              </div>
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+                                  </motion.div>
+                                )}
+                              </AnimatePresence>
+                            </div>
                           </div>
-                        </div>
-                        <div className="flex items-center gap-2 overflow-x-auto pb-0.5 no-scrollbar">
-                          {recentlyViewedProducts.map((item) => {
-                            const sold = item.listingStatus === 'sold' || item.stock <= 0;
-                            return (
-                              <button
-                                key={`recent-${item.id}`}
-                                type="button"
-                                onClick={() => {
-                                  setIsCatalogSearchFocused(false);
-                                  handleSelectProduct(item);
-                                }}
-                                className="group w-44 sm:w-48 shrink-0 text-left bg-neutral-50/70 hover:bg-white border border-neutral-200/80 hover:border-neutral-400 rounded-xl p-1.5 flex items-center gap-2 transition-all cursor-pointer active:scale-[0.98]"
-                              >
-                                <div className="relative w-10 h-10 rounded-lg overflow-hidden bg-neutral-100 shrink-0">
-                                  <img
-                                    src={item.image}
-                                    alt={item.name}
-                                    className={`w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 ${
-                                      sold ? 'opacity-55 grayscale-[30%]' : ''
-                                    }`}
-                                    referrerPolicy="no-referrer"
-                                    loading="lazy"
-                                  />
-                                </div>
-                                <div className="min-w-0 flex-1">
-                                  <p className="text-[11px] font-medium text-neutral-800 truncate leading-tight">
-                                    {item.name}
-                                  </p>
-                                  <p className="text-[10px] font-bold text-neutral-900 tabular-nums mt-0.5 leading-tight">
-                                    {sold ? 'Terjual' : `Rp ${item.price.toLocaleString('id-ID')}`}
-                                  </p>
-                                </div>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </motion.div>
-                    )}
-                </AnimatePresence>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  );
+                })()}
 
                 {filteredCatalog.length === 0 ? (
                   <div className="p-12 text-center bg-white rounded-3xl border border-neutral-200/80 space-y-3">
@@ -3312,7 +4028,6 @@ export default function App() {
                         } else if (isFollowingOnly) {
                           setIsFollowingOnly(false);
                         } else {
-                          handleClearAiSearch();
                           setCatalogSearch('');
                           handleResetCatalogFilters();
                         }
@@ -3515,7 +4230,7 @@ export default function App() {
       </Suspense>
 
       {/* Unified User Auth Modal (Single Login & Register) */}
-      {isUserAuthOpen && (
+      {hasMountedUserAuth && (
         <Suspense fallback={null}>
           <UserAuthModal
             isOpen={isUserAuthOpen}
@@ -3541,7 +4256,7 @@ export default function App() {
       )}
 
       {/* Search & Browse Other Users / Stores Directory Modal */}
-      {isSellerDirectoryOpen && (
+      {hasMountedSellerDirectory && (
         <Suspense fallback={null}>
           <SellerDirectoryModal
             isOpen={isSellerDirectoryOpen}
@@ -3558,13 +4273,13 @@ export default function App() {
       )}
 
       {/* Store Followers & Following Modal */}
-      {!!followersModal && (
+      {activeFollowersModal && (
         <Suspense fallback={null}>
           <FollowersModal
             isOpen={!!followersModal}
             onClose={() => setFollowersModal(null)}
-            brandName={followersModal.brandName}
-            initialTab={followersModal.tab}
+            brandName={activeFollowersModal.brandName}
+            initialTab={activeFollowersModal.tab}
             followers={followersModalList}
             followingList={followersModalFollowingList}
             isOwnStore={followersModalTargetIsOwn}
@@ -3576,7 +4291,7 @@ export default function App() {
       )}
 
       {/* Buyer Pesanan Saya Modal */}
-      {isOrdersOpen && (
+      {hasMountedOrders && (
         <Suspense fallback={null}>
           <OrdersModal
             isOpen={isOrdersOpen}
@@ -3587,7 +4302,47 @@ export default function App() {
               handleCancelOrder(orderId, reason, 'buyer')
             }
             onOpenChat={(brand, ctx) => handleOpenChatWithStore(brand, ctx)}
+            onRemindSeller={handleRemindSellerForOrder}
+            remindedOrderIds={remindedOrderIds}
             reviewedOrderItemKeys={reviewedOrderItemKeys}
+            onBuyAgain={(productName, productId) => {
+              setIsOrdersOpen(false);
+              const liveProd = productsWithLiveSeller.find((p) => p.id === productId);
+              if (
+                liveProd &&
+                liveProd.isActive !== false &&
+                liveProd.stock > 0 &&
+                liveProd.listingStatus !== 'sold' &&
+                !(liveProd.sellerId && bannedSellerIds.has(liveProd.sellerId))
+              ) {
+                handleSelectProduct(liveProd);
+                return;
+              }
+              const query = productName.trim();
+              if (!query) return;
+              setSelectedProduct(null);
+              setSelectedStoreTarget(null);
+              syncUrlParams({ item: null, toko: null, sid: null });
+              setActiveMode('shopper');
+              handleResetCatalogFilters();
+              setIsWishlistOnly(false);
+              setIsFollowingOnly(false);
+              setOnlyAvailable(true);
+              if (liveProd) {
+                setCatalogSearch('');
+                setSelectedCategory(liveProd.category);
+                setSelectedSubCategory(liveProd.subCategory || 'Semua');
+                triggerToast(
+                  'Stok Habis',
+                  `Stok "${query}" sedang habis. Menampilkan item serupa yang masih tersedia.`,
+                  'system',
+                  false
+                );
+              } else {
+                setCatalogSearch(query);
+              }
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
             onReviewProduct={(order, productId) => {
               setIsOrdersOpen(false);
               setPostOrderReviewTarget(order);
@@ -3597,93 +4352,64 @@ export default function App() {
         </Suspense>
       )}
 
-      {/* Floating Mobile Bottom Navigation */}
-      <MobileNav
-        activeMode={activeMode}
-        setActiveMode={handleChangeMode}
-        isRegistered={userProfile.isRegistered}
-        wishlistCount={userProfile.isRegistered ? wishlistIds.length : 0}
-        isWishlistActive={isWishlistOnly}
-        onToggleWishlistView={() => {
-          if (!userProfile.isRegistered) return;
-          setIsWishlistOnly(prev => !prev);
-          if (activeMode !== 'shopper') handleChangeMode('shopper');
-        }}
-        onOpenChat={() => handleOpenChatWithStore()}
-        unreadChatCount={userProfile.isRegistered ? unreadChatCount : 0}
-      />
+      {/* Floating Mobile Bottom Navigation (hidden on Chat page so chat fills the viewport) */}
+      {!isChatOpen && (
+        <MobileNav
+          activeMode={activeMode}
+          setActiveMode={handleChangeMode}
+          isRegistered={userProfile.isRegistered}
+          isChatOpen={isChatOpen}
+          onOpenChat={() => handleOpenChatWithStore()}
+          onCloseChat={() => {
+            setIsChatOpen(false);
+            setChatOpenOffer(false);
+          }}
+          unreadChatCount={userProfile.isRegistered ? unreadChatCount : 0}
+          onResetShopperView={() => {
+            if (isWishlistOnly) setIsWishlistOnly(false);
+          }}
+        />
+      )}
 
       {/* Floating Live Chat Launcher (Desktop only; mobile uses MobileNav Chat tab) */}
-      <div className="hidden md:block fixed bottom-6 right-6 z-40">
-        {(() => {
-          const hasUnreadAlert = Boolean(userProfile.isRegistered && unreadChatCount > 0);
-          return (
-            <button
-              onClick={() => handleOpenChatWithStore()}
-              className={`group relative flex items-center gap-2 px-4.5 py-3 rounded-full transition-all duration-200 active:scale-95 cursor-pointer ${
-                hasUnreadAlert
-                  ? 'bg-red-500/90 hover:bg-red-600/95 text-white shadow-[0_8px_32px_rgba(239,68,68,0.35)] backdrop-blur-xl border border-red-300/50 ring-2 ring-red-400/30 aroos-chat-shake'
-                  : 'bg-white/75 hover:bg-white/90 text-neutral-900 shadow-[0_8px_32px_rgba(0,0,0,0.12)] backdrop-blur-2xl border border-white/60 dark:border-white/20'
-              }`}
-              aria-label="Buka Chat"
-            >
-              <div className="relative flex items-center">
-                <MessageSquare className={`w-4 h-4 ${hasUnreadAlert ? 'text-white' : 'text-neutral-800'}`} />
-                {hasUnreadAlert && (
-                  <span className="absolute -top-1.5 -right-2 bg-white text-red-600 text-[9px] font-bold tabular-nums min-w-[16px] h-4 px-1 rounded-full flex items-center justify-center ring-2 ring-red-600">
-                    {unreadChatCount > 99 ? '99+' : unreadChatCount}
-                  </span>
-                )}
-              </div>
-              <span className="text-xs font-semibold tracking-tight">
-                Chat
-              </span>
-            </button>
-          );
-        })()}
-      </div>
-
-      {/* Live Chat Modal Drawer */}
-      {isChatOpen && (
-        <Suspense fallback={null}>
-          <ChatModal
-            isOpen={isChatOpen}
-            onClose={() => {
-              setIsChatOpen(false);
-              setChatOpenOffer(false);
-            }}
-            initialStoreName={chatStoreName}
-            initialProductContext={chatProductContext}
-            initialOpenOffer={chatOpenOffer}
-            userProfile={userProfile}
-            currentUserAccount={currentUserAccount}
-            products={products}
-            users={allUsersList}
-            onSelectProduct={(productId) => {
-              setIsChatOpen(false);
-              const found = products.find(p => p.id === productId);
-              if (found) handleSelectProduct(found);
-            }}
-            onUpdateUnreadCount={setUnreadChatCount}
-            onReserveProduct={handleReserveProduct}
-            onUnreserveProduct={handleUnreserveProduct}
-            onOpenStore={handleOpenStorefront}
-            onUpdateUserAddress={handleUpdateUserAddress}
-            onCreateChatDeal={handleCreateChatDeal}
-            onNotifyUser={handleNotifyFromChat}
-            onReportUser={handleOpenReportModal}
-            sharedConversations={liveConversations}
-          />
-        </Suspense>
+      {!isChatOpen && (
+        <div className="hidden md:block fixed bottom-6 right-6 z-40">
+          {(() => {
+            const hasUnreadAlert = Boolean(userProfile.isRegistered && unreadChatCount > 0);
+            return (
+              <button
+                onClick={() => handleOpenChatWithStore()}
+                className={`group relative flex items-center gap-2 px-4.5 py-3 rounded-full transition-all duration-200 active:scale-95 cursor-pointer ${
+                  hasUnreadAlert
+                    ? 'bg-red-500/90 hover:bg-red-600/95 text-white shadow-[0_8px_32px_rgba(239,68,68,0.35)] backdrop-blur-xl border border-red-300/50 ring-2 ring-red-400/30 aroos-chat-shake'
+                    : 'bg-white/75 hover:bg-white/90 text-neutral-900 shadow-[0_8px_32px_rgba(0,0,0,0.12)] backdrop-blur-2xl border border-white/60 dark:border-white/20'
+                }`}
+                aria-label="Buka Chat"
+              >
+                <div className="relative flex items-center">
+                  <MessageSquare className={`w-4 h-4 ${hasUnreadAlert ? 'text-white' : 'text-neutral-800'}`} />
+                  {hasUnreadAlert && (
+                    <span className="absolute -top-1.5 -right-2 bg-white text-red-600 text-[9px] font-bold tabular-nums min-w-[16px] h-4 px-1 rounded-full flex items-center justify-center ring-2 ring-red-600">
+                      {unreadChatCount > 99 ? '99+' : unreadChatCount}
+                    </span>
+                  )}
+                </div>
+                <span className="text-xs font-semibold tracking-tight">
+                  Chat
+                </span>
+              </button>
+            );
+          })()}
+        </div>
       )}
 
       {/* Post-Completion Review Prompt Modal */}
-      {postOrderReviewTarget && (
+      {(postOrderReviewTarget || lastPostOrderReview) && (
         <Suspense fallback={null}>
           <PostOrderReviewModal
             isOpen={Boolean(postOrderReviewTarget)}
-            order={postOrderReviewTarget}
-            initialProductId={postOrderReviewInitialProductId}
+            order={(postOrderReviewTarget || lastPostOrderReview) ? (postOrderReviewTarget ?? lastPostOrderReview!.order) : null}
+            initialProductId={postOrderReviewTarget ? postOrderReviewInitialProductId : lastPostOrderReview?.initialProductId ?? null}
             reviewedOrderItemKeys={reviewedOrderItemKeys}
             onClose={() => {
               setPostOrderReviewTarget(null);
@@ -3699,19 +4425,20 @@ export default function App() {
       )}
 
       {/* User / Storefront / Product Report Modal */}
-      {reportTarget && (
+      {(reportTarget || lastReportTarget) && (
         <Suspense fallback={null}>
           <ReportModal
             isOpen={Boolean(reportTarget)}
             onClose={() => setReportTarget(null)}
-            target={reportTarget}
+            target={reportTarget ?? lastReportTarget}
             reporterUserId={userProfile.id || 'guest'}
             reporterUserName={userProfile.name || 'Pengguna AROOS'}
             onSubmitted={() => {
               triggerToast(
                 'Laporan Terkirim',
                 'Laporan Anda akan ditinjau oleh tim Superadmin.',
-                'system'
+                'system',
+                true
               );
             }}
           />
@@ -3719,7 +4446,7 @@ export default function App() {
       )}
 
       {/* Account & Profile Settings Modal */}
-      {isProfileSettingsOpen && (
+      {hasMountedProfileSettings && (
         <Suspense fallback={null}>
           <ProfileSettingsModal
             isOpen={isProfileSettingsOpen}
@@ -3748,22 +4475,43 @@ export default function App() {
         </Suspense>
       )}
 
-      {/* Clean & Minimalist Footer */}
-      <footer className="bg-white border-t border-neutral-200 mt-auto py-2.5 pb-16 md:py-4 md:pb-5">
-        <div className="w-full max-w-[1840px] mx-auto px-3.5 sm:px-6 lg:px-8 xl:px-10 flex items-center justify-between gap-3 text-xs text-neutral-500">
-          <button
-            type="button"
-            onClick={handleGoHome}
-            className="font-black text-[#6e6e6e] hover:text-neutral-900 transition-colors tracking-[-0.05em] text-sm sm:text-base uppercase font-sans cursor-pointer active:scale-95"
-            aria-label="AROOS Homepage"
-          >
-            AROOS
-          </button>
-          <span className="text-neutral-400 text-[11px]">
-            © 2026 AROOS Indonesia.
-          </span>
-        </div>
-      </footer>
+      {/* Saved Search Bookmarks Modal (registered users only) */}
+      {userProfile.isRegistered && hasMountedBookmarks && (
+        <Suspense fallback={null}>
+          <SavedBookmarksModal
+            isOpen={isBookmarksModalOpen}
+            onClose={() => setIsBookmarksModalOpen(false)}
+            isRegistered={userProfile.isRegistered}
+            savedSearches={savedSearches}
+            activeSavedSearchId={activeSavedSearchPreset?.id || null}
+            hasSaveableCriteria={hasSaveableCriteria}
+            currentSearchLabel={currentSearchLabel}
+            onSaveCurrent={handleToggleSaveSearch}
+            onSelectBookmark={handleApplySavedSearch}
+            onDeleteBookmark={handleDeleteSavedSearch}
+            onRequireAuth={() => openAuthModal('login')}
+          />
+        </Suspense>
+      )}
+
+      {/* Clean & Minimalist Footer (hidden on Chat page for clean full-viewport messaging) */}
+      {!isChatOpen && (
+        <footer className="bg-white border-t border-neutral-200 mt-auto py-2.5 pb-16 md:py-4 md:pb-5">
+          <div className="w-full max-w-[1840px] mx-auto px-3.5 sm:px-6 lg:px-8 xl:px-10 flex items-center justify-between gap-3 text-xs text-neutral-500">
+            <button
+              type="button"
+              onClick={handleGoHome}
+              className="font-black text-[#6e6e6e] hover:text-neutral-900 transition-colors tracking-[-0.05em] text-sm sm:text-base uppercase font-sans cursor-pointer active:scale-95"
+              aria-label="AROOS Homepage"
+            >
+              AROOS
+            </button>
+            <span className="text-neutral-400 text-[11px]">
+              © 2026 AROOS Indonesia.
+            </span>
+          </div>
+        </footer>
+      )}
 
     </div>
     </ErrorBoundary>

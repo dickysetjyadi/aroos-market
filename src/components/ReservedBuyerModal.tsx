@@ -194,7 +194,7 @@ export const ReservedBuyerModal: React.FC<ReservedBuyerModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="p-2 text-neutral-400 hover:text-neutral-800 hover:bg-neutral-100 rounded-full transition-colors cursor-pointer shrink-0"
+                className="hidden sm:inline-flex p-2 text-neutral-400 hover:text-neutral-800 hover:bg-neutral-100 rounded-full transition-colors cursor-pointer shrink-0"
                 aria-label="Tutup"
               >
                 <X className="w-4 h-4" />
@@ -319,7 +319,15 @@ export const ReservedBuyerModal: React.FC<ReservedBuyerModalProps> = ({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold text-neutral-600 hover:text-neutral-900 cursor-pointer"
+                  className="sm:hidden w-10 h-10 rounded-full bg-neutral-200/80 hover:bg-neutral-200 active:scale-95 text-neutral-700 flex items-center justify-center transition-all cursor-pointer shrink-0"
+                  aria-label="Tutup"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="hidden sm:inline-flex px-4 py-2 rounded-xl text-xs font-semibold text-neutral-600 hover:text-neutral-900 cursor-pointer"
                 >
                   Batal
                 </button>

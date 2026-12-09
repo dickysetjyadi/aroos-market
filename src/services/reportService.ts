@@ -1,12 +1,11 @@
 import {
   collection,
   doc,
-  setDoc,
-  updateDoc,
   onSnapshot,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { ReportStatus, UserReport } from '../types';
+import { firestoreSetDoc, firestoreUpdateDoc, safeFirestoreWrite } from '../utils/firestoreGuard';
 
 const LOCAL_REPORTS_KEY = 'aroos_user_reports_v1';
 
@@ -62,11 +61,9 @@ export async function submitUserReport(params: {
 
   saveLocalReports([entry, ...getLocalReports()]);
 
-  try {
-    await setDoc(doc(db, 'user_reports', entry.id), entry);
-  } catch (err) {
-    console.warn('Report saved locally:', err);
-  }
+  await safeFirestoreWrite(async () => {
+    await firestoreSetDoc(doc(db, 'user_reports', entry.id), entry);
+  });
 
   return entry;
 }
@@ -87,11 +84,9 @@ export async function updateUserReportStatus(
   );
   saveLocalReports(local);
 
-  try {
-    await updateDoc(doc(db, 'user_reports', reportId), updates);
-  } catch (err) {
-    console.warn('Report status update saved locally:', err);
-  }
+  await safeFirestoreWrite(async () => {
+    await firestoreUpdateDoc(doc(db, 'user_reports', reportId), updates);
+  });
 }
 
 export function subscribeToUserReports(

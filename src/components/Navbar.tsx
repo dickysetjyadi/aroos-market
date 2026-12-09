@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { NotificationItem, UserProfile } from '../types';
 import { useConfirm } from './ConfirmDialogContext';
+import { AROOS_DROPDOWN_TRANSITION, AROOS_DROPDOWN_VARIANTS } from '../utils/motionPresets';
 
 interface NavbarProps {
   activeMode: 'shopper' | 'seller' | 'profile';
@@ -166,10 +167,11 @@ export const Navbar: React.FC<NavbarProps> = ({
                 <AnimatePresence>
                   {showProfileMenu && userProfile.isRegistered && (
                     <motion.div
-                      initial={{ opacity: 0, scale: 0.92, y: -8 }}
-                      animate={{ opacity: 1, scale: 1, y: 0 }}
-                      exit={{ opacity: 0, scale: 0.94, y: -6 }}
-                      transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                      variants={AROOS_DROPDOWN_VARIANTS}
+                      initial="initial"
+                      animate="animate"
+                      exit="exit"
+                      transition={AROOS_DROPDOWN_TRANSITION}
                       className="fixed sm:absolute top-15 sm:top-full left-3 right-3 sm:left-auto sm:right-0 mt-1 sm:mt-2 sm:w-64 max-w-sm mx-auto sm:mx-0 bg-white rounded-3xl sm:rounded-2xl shadow-2xl border border-neutral-200/90 p-2.5 sm:p-2 z-50 text-xs ring-1 ring-black/5"
                     >
                       <div className="p-2 border-b border-neutral-100">
@@ -317,13 +319,11 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <AnimatePresence>
                     {showNotifications && (
                       <motion.div
-                        initial={{ opacity: 0, scale: 0.88, y: -12 }}
-                        animate={{ opacity: 1, scale: 1, y: 0 }}
-                        exit={{ opacity: 0, scale: 0.9, y: -10 }}
-                        transition={{ 
-                          duration: 0.24, 
-                          ease: [0.16, 1, 0.3, 1] 
-                        }}
+                        variants={AROOS_DROPDOWN_VARIANTS}
+                        initial="initial"
+                        animate="animate"
+                        exit="exit"
+                        transition={AROOS_DROPDOWN_TRANSITION}
                         className="fixed sm:absolute top-15 sm:top-full left-3 right-3 sm:left-auto sm:right-0 mt-1 sm:mt-2 sm:w-92 max-w-md mx-auto sm:mx-0 bg-white rounded-3xl shadow-2xl border border-neutral-200/90 overflow-hidden z-50 ring-1 ring-black/5"
                       >
                         <div className="flex items-center justify-between px-4 py-3 bg-neutral-50/90 border-b border-neutral-100 gap-2">

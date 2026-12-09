@@ -1,14 +1,18 @@
 import {
   collection,
   doc,
-  setDoc,
-  deleteDoc,
   onSnapshot,
   runTransaction,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { Review } from '../types';
 import { resolveBundledAssetList } from '../assets/productAssets';
+import {
+  FIRESTORE_TX_TWO_ATTEMPTS,
+  firestoreDeleteDoc,
+  firestoreSetDoc,
+  handleFirestoreWriteError,
+} from '../utils/firestoreGuard';
 
 const LOCAL_REVIEWS_KEY = 'nura_reviews';
 
@@ -21,6 +25,13 @@ function stripUndefined<T extends Record<string, unknown>>(obj: T): Partial<T> {
 function formatReviewFirestoreError(err: unknown): Error {
   const raw = err instanceof Error ? err.message : String(err || '');
   const lower = raw.toLowerCase();
+  if (
+    lower.includes('resource-exhausted') ||
+    lower.includes('quota') ||
+    lower.includes('too many requests')
+  ) {
+    return new Error('Kuota tulis harian database penuh. Ulasan belum dapat tersinkron ke perangkat lain.');
+  }
   if (
     lower.includes('unavailable') ||
     lower.includes('network') ||
@@ -94,7 +105,7 @@ export async function createReviewInFirestore(review: Review): Promise<Review> {
   }) as Review;
 
   try {
-    await setDoc(doc(db, 'reviews', safeReview.id), safeReview);
+    await firestoreSetDoc(doc(db, 'reviews', safeReview.id), safeReview);
   } catch (err) {
     throw formatReviewFirestoreError(err);
   }
@@ -107,7 +118,7 @@ export async function createReviewInFirestore(review: Review): Promise<Review> {
 
 export async function deleteReviewFromFirestore(reviewId: string): Promise<void> {
   try {
-    await deleteDoc(doc(db, 'reviews', reviewId));
+    await firestoreDeleteDoc(doc(db, 'reviews', reviewId));
   } catch (err) {
     throw formatReviewFirestoreError(err);
   }
@@ -123,17 +134,21 @@ export async function incrementReviewHelpfulTransaction(
 
   try {
     const docRef = doc(db, 'reviews', reviewId);
-    const nextCount = await runTransaction(db, async (tx) => {
-      const snap = await tx.get(docRef);
-      if (!snap.exists()) {
-        return optimistic;
-      }
-      const data = snap.data() as Review;
-      const current = Math.max(0, Number(data.helpfulCount) || 0);
-      const computed = Math.max(0, current + delta);
-      tx.update(docRef, { helpfulCount: computed });
-      return computed;
-    });
+    const nextCount = await runTransaction(
+      db,
+      async (tx) => {
+        const snap = await tx.get(docRef);
+        if (!snap.exists()) {
+          return optimistic;
+        }
+        const data = snap.data() as Review;
+        const current = Math.max(0, Number(data.helpfulCount) || 0);
+        const computed = Math.max(0, current + delta);
+        tx.update(docRef, { helpfulCount: computed });
+        return computed;
+      },
+      FIRESTORE_TX_TWO_ATTEMPTS
+    );
 
     const updatedLocal = getLocalReviews().map((r) =>
       r.id === reviewId ? { ...r, helpfulCount: nextCount } : r
@@ -141,6 +156,7 @@ export async function incrementReviewHelpfulTransaction(
     saveLocalReviews(updatedLocal);
     return nextCount;
   } catch (err) {
+    handleFirestoreWriteError(err);
     throw formatReviewFirestoreError(err);
   }
 }

@@ -8,6 +8,8 @@ import {
   AROOS_BACKDROP_TRANSITION,
   AROOS_MODAL_TRANSITION,
   AROOS_MODAL_VARIANTS,
+  AROOS_TAB_TRANSITION,
+  AROOS_TAB_VARIANTS,
 } from '../utils/motionPresets';
 import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 
@@ -119,7 +121,7 @@ export const FollowersModal: React.FC<FollowersModalProps> = ({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="p-2 text-neutral-400 hover:text-neutral-800 hover:bg-neutral-100 rounded-full transition-colors cursor-pointer shrink-0"
+                  className="hidden sm:inline-flex p-2 text-neutral-400 hover:text-neutral-800 hover:bg-neutral-100 rounded-full transition-colors cursor-pointer shrink-0"
                   aria-label="Tutup"
                 >
                   <X className="w-4 h-4" />
@@ -187,7 +189,17 @@ export const FollowersModal: React.FC<FollowersModalProps> = ({
             </div>
 
             {/* List Body */}
-            <div className="flex-1 overflow-y-auto bg-[#fafafa] divide-y divide-neutral-100">
+            <div className="flex-1 overflow-y-auto bg-[#fafafa]">
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.div
+                  key={`followers-tab-${activeTab}`}
+                  variants={AROOS_TAB_VARIANTS}
+                  initial="initial"
+                  animate="animate"
+                  exit="exit"
+                  transition={AROOS_TAB_TRANSITION}
+                  className="divide-y divide-neutral-100"
+                >
               {activeList.length === 0 ? (
                 <div className="p-10 text-center space-y-2">
                   <Users className="w-9 h-9 text-neutral-300 mx-auto" />
@@ -328,6 +340,20 @@ export const FollowersModal: React.FC<FollowersModalProps> = ({
                   );
                 })
               )}
+                </motion.div>
+              </AnimatePresence>
+            </div>
+
+            {/* Mobile-only Bottom Close Bar */}
+            <div className="sm:hidden shrink-0 px-4 py-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-neutral-100 bg-white flex items-center justify-center">
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-11 h-11 rounded-full bg-neutral-100 hover:bg-neutral-200 active:scale-95 text-neutral-700 flex items-center justify-center transition-all cursor-pointer"
+                aria-label="Tutup"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
           </motion.div>
         </motion.div>

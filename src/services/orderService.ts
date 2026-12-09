@@ -2,8 +2,6 @@ import {
   collection,
   doc,
   getDoc,
-  setDoc,
-  updateDoc,
   onSnapshot,
   getDocs,
   query,
@@ -15,6 +13,14 @@ import {
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { NotificationItem, Order, Product, UserAccount, UserProfile } from '../types';
 import { getAllUsersFromDb, saveUserToDb } from '../utils/userDb';
+import {
+  FIRESTORE_TX_TWO_ATTEMPTS,
+  firestoreSetDoc,
+  firestoreUpdateDoc,
+  isFirestoreQuotaExhausted,
+  handleFirestoreWriteError,
+  clearFirestoreQuotaBackoff,
+} from '../utils/firestoreGuard';
 
 const SHARED_ORDERS_KEY = 'aroos_shared_orders_v1';
 const SHARED_NOTIFICATIONS_KEY = 'aroos_shared_notifications_v1';
@@ -42,6 +48,13 @@ function formatOrderFirestoreError(err: unknown, contextLabel = 'pesanan'): Erro
   const lower = raw.toLowerCase();
   if (lower.includes('sudah terjual atau stok habis')) {
     return err instanceof Error ? err : new Error(raw);
+  }
+  if (
+    lower.includes('resource-exhausted') ||
+    lower.includes('quota limit exceeded') ||
+    lower.includes('too many requests')
+  ) {
+    return new Error(`Kuota tulis harian database penuh. Data ${contextLabel} belum dapat tersinkron ke perangkat lain.`);
   }
   if (
     lower.includes('unavailable') ||
@@ -328,13 +341,17 @@ export async function createOrderInFirestore(order: Order): Promise<void> {
   const payload = sanitizeOrderForFirestore(order);
   const nextOrder = payload as unknown as Order;
 
-  try {
-    await setDoc(doc(db, 'orders', order.id), payload);
-  } catch (error) {
+  if (!isFirestoreQuotaExhausted()) {
     try {
-      handleFirestoreError(error, OperationType.CREATE, `orders/${order.id}`);
-    } catch {}
-    throw formatOrderFirestoreError(error, 'pesanan');
+      await firestoreSetDoc(doc(db, 'orders', order.id), payload);
+    } catch (error) {
+      if (!handleFirestoreWriteError(error)) {
+        try {
+          handleFirestoreError(error, OperationType.CREATE, `orders/${order.id}`);
+        } catch {}
+        throw formatOrderFirestoreError(error, 'pesanan');
+      }
+    }
   }
 
   const local = getLocalSharedOrders();
@@ -419,11 +436,13 @@ export async function createOrderAndDecrementStockTransaction(
         nextStatus: primary?.nextStatus,
         updatedProducts,
       };
-    });
+    }, FIRESTORE_TX_TWO_ATTEMPTS);
 
+    clearFirestoreQuotaBackoff();
     saveLocalSharedOrders(mergeOrders([nextOrder], getLocalSharedOrders()));
     return result;
   } catch (err: unknown) {
+    handleFirestoreWriteError(err);
     throw formatOrderFirestoreError(err, 'transaksi pesanan');
   }
 }
@@ -434,13 +453,17 @@ export async function updateOrderInFirestore(
 ): Promise<void> {
   const payload = stripUndefined({ ...updates });
 
-  try {
-    await updateDoc(doc(db, 'orders', orderId), payload);
-  } catch (error) {
+  if (!isFirestoreQuotaExhausted()) {
     try {
-      handleFirestoreError(error, OperationType.UPDATE, `orders/${orderId}`);
-    } catch {}
-    throw formatOrderFirestoreError(error, 'status pesanan');
+      await firestoreUpdateDoc(doc(db, 'orders', orderId), payload);
+    } catch (error) {
+      if (!handleFirestoreWriteError(error)) {
+        try {
+          handleFirestoreError(error, OperationType.UPDATE, `orders/${orderId}`);
+        } catch {}
+        throw formatOrderFirestoreError(error, 'status pesanan');
+      }
+    }
   }
 
   const local = getLocalSharedOrders().map((o) =>
@@ -527,14 +550,16 @@ export async function cancelOrderAndRestoreStockTransaction(
         order: { ...orderData, ...cancelUpdates },
         restoredProducts,
       };
-    });
+    }, FIRESTORE_TX_TWO_ATTEMPTS);
 
+    clearFirestoreQuotaBackoff();
     const local = getLocalSharedOrders().map((o) =>
       o.id === orderId ? result.order : o
     );
     saveLocalSharedOrders(local);
     return result;
   } catch (error) {
+    handleFirestoreWriteError(error);
     throw formatOrderFirestoreError(error, 'pembatalan pesanan');
   }
 }
@@ -623,13 +648,17 @@ export async function createNotificationInFirestore(
   const payload = sanitizeNotificationForFirestore(notification);
   const nextNotif = payload as unknown as NotificationItem;
 
-  try {
-    await setDoc(doc(db, 'notifications', notification.id), payload);
-  } catch (error) {
+  if (!isFirestoreQuotaExhausted()) {
     try {
-      handleFirestoreError(error, OperationType.CREATE, `notifications/${notification.id}`);
-    } catch {}
-    throw formatOrderFirestoreError(error, 'notifikasi');
+      await firestoreSetDoc(doc(db, 'notifications', notification.id), payload);
+    } catch (error) {
+      if (!handleFirestoreWriteError(error)) {
+        try {
+          handleFirestoreError(error, OperationType.CREATE, `notifications/${notification.id}`);
+        } catch {}
+        throw formatOrderFirestoreError(error, 'notifikasi');
+      }
+    }
   }
 
   const local = getLocalSharedNotifications();
@@ -644,13 +673,11 @@ export async function markNotificationReadInFirestore(
   );
   saveLocalSharedNotifications(local);
 
-  try {
-    await updateDoc(doc(db, 'notifications', notificationId), { read: true });
-  } catch (error) {
+  if (!isFirestoreQuotaExhausted()) {
     try {
-      handleFirestoreError(error, OperationType.UPDATE, `notifications/${notificationId}`);
-    } catch (wrappedErr) {
-      console.warn('Notification read state saved locally; Firestore sync error:', wrappedErr);
+      await firestoreUpdateDoc(doc(db, 'notifications', notificationId), { read: true });
+    } catch (error) {
+      handleFirestoreWriteError(error);
     }
   }
 }

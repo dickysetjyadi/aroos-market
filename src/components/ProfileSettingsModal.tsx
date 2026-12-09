@@ -393,23 +393,25 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
             animate="animate"
             exit="exit"
             transition={AROOS_MODAL_TRANSITION}
-            className="relative w-full max-w-md max-h-[92dvh] overflow-y-auto bg-white rounded-3xl shadow-2xl border border-neutral-200/80 p-5 sm:p-6"
+            className="relative w-full max-w-md max-h-[92dvh] bg-white rounded-3xl shadow-2xl border border-neutral-200/80 flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
           {/* Header */}
-          <div className="flex items-center justify-between pb-4 border-b border-neutral-100">
+          <div className="flex items-center justify-between px-5 sm:px-6 pt-5 sm:pt-6 pb-4 border-b border-neutral-100 shrink-0">
             <h2 className="text-sm font-bold tracking-tight text-neutral-900 uppercase font-mono">
               Profil Akun
             </h2>
             <button
               onClick={onClose}
-              className="p-1.5 text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100 rounded-full transition-colors cursor-pointer"
+              className="hidden sm:inline-flex p-1.5 text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100 rounded-full transition-colors cursor-pointer"
               aria-label="Tutup"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
+          {/* Scrollable Body */}
+          <div className="flex-1 overflow-y-auto px-5 sm:px-6 pb-5 sm:pb-6">
           {/* Feedback alerts */}
           {errorMessage && (
             <div className="mt-3 p-2.5 bg-red-50 border border-red-200 rounded-xl text-xs text-red-600">
@@ -776,6 +778,19 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
               )}
             </div>
           )}
+          </div>
+
+          {/* Mobile-only Bottom Close Bar */}
+          <div className="sm:hidden shrink-0 px-4 py-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-neutral-100 bg-white flex items-center justify-center">
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-11 h-11 rounded-full bg-neutral-100 hover:bg-neutral-200 active:scale-95 text-neutral-700 flex items-center justify-center transition-all cursor-pointer"
+              aria-label="Tutup"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </motion.div>
         </motion.div>
       )}

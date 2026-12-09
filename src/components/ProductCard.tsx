@@ -1,7 +1,15 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { ChevronLeft, ChevronRight, Recycle, X } from 'lucide-react';
+import { motion, AnimatePresence } from 'motion/react';
 import { Product } from '../types';
 import { getCategorySpec } from '../data/categorySpecs';
+import {
+  AROOS_BACKDROP_TRANSITION,
+  AROOS_MODAL_TRANSITION,
+  AROOS_MODAL_VARIANTS,
+} from '../utils/motionPresets';
+import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 
 interface ProductCardProps {
   product: Product;
@@ -112,6 +120,10 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
   const [slideIndex, setSlideIndex] = useState(0);
   const [failedSlides, setFailedSlides] = useState<Record<number, boolean>>({});
   const [avatarError, setAvatarError] = useState(false);
+  const [isPrelovedModalOpen, setIsPrelovedModalOpen] = useState(false);
+  const [hasOpenedPrelovedModal, setHasOpenedPrelovedModal] = useState(false);
+
+  useBodyScrollLock(isPrelovedModalOpen);
 
   const touchStartXRef = useRef<number | null>(null);
   const touchStartYRef = useRef<number | null>(null);
@@ -126,6 +138,18 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
     setAvatarError(false);
   }, [product.sellerAvatar]);
 
+  useEffect(() => {
+    if (!isPrelovedModalOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setIsPrelovedModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isPrelovedModalOpen]);
+
   const isSoldOut = product.listingStatus === 'sold' || product.stock <= 0;
   const isReserved = !isSoldOut && product.listingStatus === 'reserved';
   const sellerName = product.sellerBrandName || product.brand || 'Penjual';
@@ -134,6 +158,7 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
   const showSizeInfo = spec.supportsSize && product.sizes && product.sizes.length > 0;
   const compactSize = formatCompactSizes(product.sizes);
   const conditionLabel = product.condition || 'Baru';
+  const isPreloved = conditionLabel === 'Pre-loved';
   const likesCount = Math.max(0, product.likesCount ?? 0);
   const hasMultipleImages = galleryImages.length > 1;
 
@@ -299,6 +324,25 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
           </div>
         )}
 
+        {/* Top-Right Clickable Pre-loved / Recycle Badge on Photo */}
+        {isPreloved && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setHasOpenedPrelovedModal(true);
+              setIsPrelovedModalOpen(true);
+            }}
+            title="Info barang pre-loved"
+            aria-label="Lihat info barang pre-loved"
+            className={`absolute top-2 right-2 sm:top-2.5 sm:right-2.5 z-10 w-7 h-7 rounded-full bg-white/90 hover:bg-white backdrop-blur-xs border border-white/80 ring-1 ring-black/5 shadow-xs flex items-center justify-center transition-all duration-150 hover:scale-105 active:scale-95 cursor-pointer ${
+              isSoldOut ? 'opacity-85' : ''
+            }`}
+          >
+            <Recycle className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-600" aria-hidden="true" />
+          </button>
+        )}
+
         {/* Desktop Prev / Next Controls on Hover */}
         {hasMultipleImages && (
           <>
@@ -394,10 +438,68 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
           Rp {product.price.toLocaleString('id-ID')}
         </p>
         <p className="text-xs text-neutral-500 leading-snug truncate">
-          {showSizeInfo ? `Size: ${compactSize}` : (product.subCategory || spec.label)}{' '}
-          <span aria-hidden="true">·</span> {conditionLabel}
+          {showSizeInfo ? `Size: ${compactSize}` : (product.subCategory || spec.label)}
+          {!isPreloved && (
+            <>
+              {' '}
+              <span aria-hidden="true">·</span> {conditionLabel}
+            </>
+          )}
         </p>
       </div>
+
+      {/* Small Pre-loved Info Modal */}
+      {hasOpenedPrelovedModal &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <AnimatePresence>
+            {isPrelovedModalOpen && (
+              <motion.div
+                key={`preloved-modal-backdrop-${product.id}`}
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={AROOS_BACKDROP_TRANSITION}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setIsPrelovedModalOpen(false);
+                }}
+                className="fixed inset-0 z-[110] bg-neutral-950/50 backdrop-blur-xs flex items-center justify-center p-4 select-none"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Informasi barang pre-loved"
+              >
+                <motion.div
+                  key={`preloved-modal-card-${product.id}`}
+                  variants={AROOS_MODAL_VARIANTS}
+                  initial="initial"
+                  animate="animate"
+                  exit="exit"
+                  transition={AROOS_MODAL_TRANSITION}
+                  onClick={(e) => e.stopPropagation()}
+                  className="relative w-fit min-w-[176px] max-w-[230px] bg-white rounded-2xl border border-neutral-200/90 shadow-xl px-4 py-3.5 text-center"
+                >
+                  <div className="inline-flex items-center justify-center gap-1.5">
+                    <Recycle className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
+                    <span className="text-xs font-bold tracking-wide text-neutral-900 whitespace-nowrap">
+                      PRE-LOVED ITEM
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setIsPrelovedModalOpen(false)}
+                    aria-label="Tutup"
+                    className="mt-2.5 w-8 h-8 mx-auto rounded-full bg-neutral-100 hover:bg-neutral-200 active:scale-95 text-neutral-600 hover:text-neutral-900 flex items-center justify-center transition-all cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>,
+          document.body
+        )}
     </article>
   );
 });

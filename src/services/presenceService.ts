@@ -3,19 +3,56 @@ import {
   doc,
   documentId,
   query,
-  setDoc,
   where,
   onSnapshot,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { UserPresence } from '../types';
 
+import {
+  firestoreSetDoc,
+  isFirestoreQuotaExhausted,
+  safeFirestoreWrite,
+} from '../utils/firestoreGuard';
+
 const LOCAL_PRESENCE_KEY = 'aroos_user_presence_cache_v1';
-const ONLINE_FRESH_MS = 360_000;
-const MIN_ONLINE_HEARTBEAT_GAP_MS = 240_000;
-const MIN_OFFLINE_GAP_MS = 10_000;
+const LOCAL_PRESENCE_SENT_KEY = 'aroos_user_presence_sent_v1';
+const ONLINE_FRESH_MS = 720_000;
+const MIN_ONLINE_HEARTBEAT_GAP_MS = 600_000;
+const MIN_ANY_PRESENCE_GAP_MS = 300_000;
 
 const lastPresenceWriteByUser = new Map<string, { isOnline: boolean; sentAt: number }>();
+
+try {
+  if (typeof localStorage !== 'undefined') {
+    const raw = localStorage.getItem(LOCAL_PRESENCE_SENT_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, { isOnline?: boolean; sentAt?: number }>;
+      if (parsed && typeof parsed === 'object') {
+        Object.entries(parsed).forEach(([uid, val]) => {
+          if (val && typeof val.sentAt === 'number') {
+            lastPresenceWriteByUser.set(uid, {
+              isOnline: Boolean(val.isOnline),
+              sentAt: val.sentAt,
+            });
+          }
+        });
+      }
+    }
+  }
+} catch {}
+
+function persistPresenceSentMap(): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const obj: Record<string, { isOnline: boolean; sentAt: number }> = {};
+      lastPresenceWriteByUser.forEach((v, k) => {
+        obj[k] = v;
+      });
+      localStorage.setItem(LOCAL_PRESENCE_SENT_KEY, JSON.stringify(obj));
+    }
+  } catch {}
+}
 
 function getLocalPresenceMap(): Record<string, UserPresence> {
   try {
@@ -53,23 +90,24 @@ export async function updateUserPresence(
 
   saveLocalPresenceEntry(payload);
 
+  if (isFirestoreQuotaExhausted()) return;
+
   const prev = lastPresenceWriteByUser.get(cleanId);
   if (prev) {
     const elapsed = now - prev.sentAt;
-    if (isOnline && prev.isOnline && elapsed < MIN_ONLINE_HEARTBEAT_GAP_MS) {
+    if (elapsed < MIN_ANY_PRESENCE_GAP_MS) {
       return;
     }
-    if (!isOnline && !prev.isOnline && elapsed < MIN_OFFLINE_GAP_MS) {
+    if (isOnline && prev.isOnline && elapsed < MIN_ONLINE_HEARTBEAT_GAP_MS) {
       return;
     }
   }
   lastPresenceWriteByUser.set(cleanId, { isOnline, sentAt: now });
+  persistPresenceSentMap();
 
-  try {
-    await setDoc(doc(db, 'user_presence', cleanId), payload, { merge: true });
-  } catch (err) {
-    console.warn('Presence update saved locally:', err);
-  }
+  await safeFirestoreWrite(async () => {
+    await firestoreSetDoc(doc(db, 'user_presence', cleanId), payload, { merge: true });
+  });
 }
 
 export function subscribeToAllPresences(

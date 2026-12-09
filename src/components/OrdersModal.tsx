@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   X, Package, Truck, CheckCircle2, Copy, Check,
-  MessageSquare, Star, Clock, MapPin, XCircle
+  MessageSquare, Star, Clock, MapPin, XCircle, ShoppingBag, BellRing
 } from 'lucide-react';
 import { Order, ChatProductContext } from '../types';
 import { copyTextToClipboard } from '../utils/marketplaceSocial';
@@ -11,6 +11,8 @@ import {
   AROOS_BACKDROP_TRANSITION,
   AROOS_MODAL_TRANSITION,
   AROOS_MODAL_VARIANTS,
+  AROOS_TAB_TRANSITION,
+  AROOS_TAB_VARIANTS,
 } from '../utils/motionPresets';
 import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 
@@ -22,6 +24,9 @@ interface OrdersModalProps {
   onCancelOrder?: (orderId: string, reason?: string) => Promise<void> | void;
   onOpenChat?: (brandName: string, productContext?: ChatProductContext) => void;
   onReviewProduct?: (order: Order, productId: string) => void;
+  onBuyAgain?: (productName: string, productId: string) => void;
+  onRemindSeller?: (order: Order) => Promise<void> | void;
+  remindedOrderIds?: string[];
   reviewedOrderItemKeys?: string[];
 }
 
@@ -33,6 +38,9 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({
   onCancelOrder,
   onOpenChat,
   onReviewProduct,
+  onBuyAgain,
+  onRemindSeller,
+  remindedOrderIds = [],
   reviewedOrderItemKeys = [],
 }) => {
   const confirm = useConfirm();
@@ -41,6 +49,7 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({
   const [copiedResiId, setCopiedResiId] = useState<string | null>(null);
   const [confirmingOrderId, setConfirmingOrderId] = useState<string | null>(null);
   const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
+  const [remindingOrderId, setRemindingOrderId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const handleConfirmOrder = async (order: Order) => {
@@ -82,6 +91,27 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({
       );
     } finally {
       setCancellingOrderId(null);
+    }
+  };
+
+  const handleRemindSellerClick = async (order: Order) => {
+    if (!onRemindSeller) return;
+    setActionError(null);
+    const ok = await confirm({
+      title: 'Ingatkan Penjual',
+      message: `Kirim pesan pengingat ke penjual untuk update nomor resi pesanan #${order.orderNumber}?`,
+      confirmLabel: 'Kirim Pengingat',
+    });
+    if (!ok) return;
+    setRemindingOrderId(order.id);
+    try {
+      await onRemindSeller(order);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Gagal mengirim pengingat ke penjual.'
+      );
+    } finally {
+      setRemindingOrderId(null);
     }
   };
 
@@ -127,13 +157,10 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({
               <h2 className="text-base font-bold text-neutral-900">
                 Pesanan &amp; Deal Saya
               </h2>
-              <p className="text-[11px] text-neutral-500 mt-0.5">
-                Pantau pengiriman, nomor resi &amp; konfirmasi penerimaan barang
-              </p>
             </div>
             <button
               onClick={onClose}
-              className="p-1.5 text-neutral-400 hover:text-neutral-800 hover:bg-neutral-100 rounded-full transition-colors cursor-pointer"
+              className="hidden sm:inline-flex p-1.5 text-neutral-400 hover:text-neutral-800 hover:bg-neutral-100 rounded-full transition-colors cursor-pointer"
               aria-label="Tutup"
             >
               <X className="w-5 h-5" />
@@ -173,6 +200,16 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({
                 {actionError}
               </div>
             )}
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.div
+                key={`orders-tab-${filter}`}
+                variants={AROOS_TAB_VARIANTS}
+                initial="initial"
+                animate="animate"
+                exit="exit"
+                transition={AROOS_TAB_TRANSITION}
+                className="space-y-4"
+              >
             {filteredOrders.length === 0 ? (
               <div className="p-10 text-center bg-white rounded-2xl border border-neutral-200/80 space-y-2">
                 <Package className="w-9 h-9 text-neutral-300 mx-auto" />
@@ -386,6 +423,37 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({
                             <span>Chat Penjual</span>
                           </button>
                         )}
+                        {onRemindSeller &&
+                          order.orderStatus === 'diproses' &&
+                          !order.trackingNumber &&
+                          (() => {
+                            const isReminded = remindedOrderIds.includes(order.id);
+                            return (
+                              <button
+                                type="button"
+                                disabled={remindingOrderId === order.id || isReminded}
+                                onClick={() => handleRemindSellerClick(order)}
+                                className={`w-full sm:w-auto justify-center px-3 py-2 sm:py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                                  isReminded
+                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/70 cursor-default'
+                                    : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200/70 disabled:opacity-50 cursor-pointer'
+                                }`}
+                              >
+                                {isReminded ? (
+                                  <Check className="w-3.5 h-3.5 shrink-0" />
+                                ) : (
+                                  <BellRing className="w-3.5 h-3.5 shrink-0" />
+                                )}
+                                <span>
+                                  {remindingOrderId === order.id
+                                    ? 'Mengirim...'
+                                    : isReminded
+                                    ? 'Pengingat Terkirim'
+                                    : 'Ingatkan Penjual'}
+                                </span>
+                              </button>
+                            );
+                          })()}
                         {onCancelOrder &&
                           (order.orderStatus === 'diproses' ||
                             order.orderStatus === 'menunggu_pembayaran') && (
@@ -418,45 +486,70 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({
                           </span>
                         </button>
                       ) : (
-                        onReviewProduct &&
-                        order.items.length > 0 && (
-                          <div className="flex flex-wrap items-center gap-2 justify-end">
+                        order.orderStatus === 'selesai' && order.items.length > 0 && (
+                          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-end gap-2 w-full sm:w-auto">
                             {order.items.map((item, itemIdx) => {
                               const isItemReviewed = reviewedOrderItemKeys.includes(
                                 `${order.id}__${item.productId}`
                               );
-                              if (isItemReviewed) {
-                                return (
-                                  <span
-                                    key={`${item.productId}-${itemIdx}`}
-                                    className="inline-flex items-center gap-1.5 px-3 py-2 sm:py-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200/70 rounded-xl text-xs font-semibold"
-                                  >
-                                    <Check className="w-3.5 h-3.5" />
-                                    <span>
-                                      {order.items.length > 1
-                                        ? `${item.productName.slice(0, 18)} · Sudah Diulas`
-                                        : 'Sudah Diulas'}
-                                    </span>
-                                  </span>
-                                );
-                              }
+                              const shortName =
+                                item.productName.length > 14
+                                  ? `${item.productName.slice(0, 14)}…`
+                                  : item.productName;
                               return (
-                                <button
+                                <div
                                   key={`${item.productId}-${itemIdx}`}
-                                  type="button"
-                                  onClick={() => {
-                                    onClose();
-                                    onReviewProduct(order, item.productId);
-                                  }}
-                                  className="w-full sm:w-auto justify-center px-4 py-2.5 sm:py-2 bg-neutral-100 hover:bg-neutral-200 text-neutral-900 text-xs font-semibold rounded-xl transition-all cursor-pointer flex items-center gap-1.5"
+                                  className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto"
                                 >
-                                  <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-400" />
-                                  <span>
-                                    {order.items.length > 1
-                                      ? `Ulas ${item.productName.slice(0, 18)}`
-                                      : 'Beri Ulasan'}
-                                  </span>
-                                </button>
+                                  {onBuyAgain && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        onClose();
+                                        onBuyAgain(item.productName || item.brand, item.productId);
+                                      }}
+                                      className="w-full sm:w-auto justify-center px-4 py-2.5 sm:py-2 bg-neutral-900 hover:bg-black text-white text-xs font-semibold rounded-xl transition-all active:scale-95 cursor-pointer flex items-center gap-1.5 shadow-xs"
+                                    >
+                                      <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
+                                      <span>
+                                        {order.items.length > 1
+                                          ? `Beli Lagi · ${shortName}`
+                                          : 'Beli Lagi'}
+                                      </span>
+                                    </button>
+                                  )}
+
+                                  {onReviewProduct && (
+                                    isItemReviewed ? (
+                                      <span
+                                        className="w-full sm:w-auto justify-center inline-flex items-center gap-1.5 px-3 py-2 sm:py-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200/70 rounded-xl text-xs font-semibold"
+                                      >
+                                        <Check className="w-3.5 h-3.5 shrink-0" />
+                                        <span>
+                                          {order.items.length > 1
+                                            ? `${shortName} · Sudah Diulas`
+                                            : 'Sudah Diulas'}
+                                        </span>
+                                      </span>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          onClose();
+                                          onReviewProduct(order, item.productId);
+                                        }}
+                                        className="w-full sm:w-auto justify-center px-4 py-2.5 sm:py-2 bg-neutral-100 hover:bg-neutral-200 text-neutral-900 text-xs font-semibold rounded-xl transition-all cursor-pointer flex items-center gap-1.5"
+                                      >
+                                        <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-400 shrink-0" />
+                                        <span>
+                                          {order.items.length > 1
+                                            ? `Ulas ${shortName}`
+                                            : 'Beri Ulasan'}
+                                        </span>
+                                      </button>
+                                    )
+                                  )}
+                                </div>
                               );
                             })}
                           </div>
@@ -467,6 +560,20 @@ export const OrdersModal: React.FC<OrdersModalProps> = ({
                 );
               })
             )}
+              </motion.div>
+            </AnimatePresence>
+          </div>
+
+          {/* Mobile-only Bottom Close Bar */}
+          <div className="sm:hidden shrink-0 px-4 py-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-neutral-100 bg-white flex items-center justify-center">
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-11 h-11 rounded-full bg-neutral-100 hover:bg-neutral-200 active:scale-95 text-neutral-700 flex items-center justify-center transition-all cursor-pointer"
+              aria-label="Tutup"
+            >
+              <X className="w-5 h-5" />
+            </button>
           </div>
         </motion.div>
         </motion.div>

@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
 import {
   Shield, Users, Activity, Flag, Package, ShoppingBag,
   Search, Plus, Edit3, KeyRound, Ban, Lock, Unlock,
@@ -26,6 +27,13 @@ import { updateUserReportStatus } from '../../services/reportService';
 import { formatPresenceLabel } from '../../services/presenceService';
 import { useConfirm } from '../ConfirmDialogContext';
 import { useBodyScrollLock } from '../../utils/useBodyScrollLock';
+import {
+  AROOS_BACKDROP_TRANSITION,
+  AROOS_MODAL_TRANSITION,
+  AROOS_MODAL_VARIANTS,
+  AROOS_TAB_TRANSITION,
+  AROOS_TAB_VARIANTS,
+} from '../../utils/motionPresets';
 
 interface SuperadminPanelProps {
   onLogout: () => void;
@@ -234,6 +242,15 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
       return;
     }
 
+    const ok = await confirm({
+      title: editingUser ? 'Simpan Perubahan User' : 'Tambah User Baru',
+      message: editingUser
+        ? `Simpan perubahan data untuk ${formName.trim()}?`
+        : `Buat akun baru untuk ${formName.trim()} (${formEmail.trim()})?`,
+      confirmLabel: 'Simpan',
+    });
+    if (!ok) return;
+
     setIsSavingUser(true);
     try {
       if (editingUser) {
@@ -272,6 +289,13 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
   const handleSubmitResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!resetTargetUser || newPasswordInput.trim().length < 4) return;
+    const ok = await confirm({
+      title: 'Reset Kata Sandi',
+      message: `Perbarui kata sandi untuk akun ${resetTargetUser.name}?`,
+      confirmLabel: 'Reset Sandi',
+      tone: 'warning',
+    });
+    if (!ok) return;
     setIsSavingUser(true);
     try {
       await adminResetUserPassword(resetTargetUser, newPasswordInput.trim());
@@ -324,6 +348,13 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
       onTriggerToast?.('Akun Tidak Ditemukan', 'User mungkin sudah dihapus.', 'system');
       return;
     }
+    const ok = await confirm({
+      title: nextStatus === 'banned' ? 'Banned Akun Dilaporkan' : 'Blokir Akun Dilaporkan',
+      message: `${nextStatus === 'banned' ? 'Banned permanen' : 'Blokir sementara'} akun ${targetUser.name} dan tandai laporan selesai?`,
+      confirmLabel: nextStatus === 'banned' ? 'Banned Akun' : 'Blokir Akun',
+      tone: nextStatus === 'banned' ? 'danger' : 'warning',
+    });
+    if (!ok) return;
     await adminSetUserStatus(targetUser, nextStatus, report.reason);
     await updateUserReportStatus(
       report.id,
@@ -417,8 +448,17 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
 
       {/* Main Content */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-3.5 sm:px-6 py-4 sm:py-6 space-y-5">
+        <AnimatePresence mode="wait" initial={false}>
         {activeTab === 'overview' && (
-          <div className="space-y-5">
+          <motion.div
+            key="admin-tab-overview"
+            variants={AROOS_TAB_VARIANTS}
+            initial="initial"
+            animate="animate"
+            exit="exit"
+            transition={AROOS_TAB_TRANSITION}
+            className="space-y-5"
+          >
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div className="bg-white rounded-2xl border border-neutral-200 p-4 space-y-1">
                 <p className="text-[11px] font-medium text-neutral-500">Total User</p>
@@ -551,11 +591,19 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                 )}
               </div>
             </div>
-          </div>
+          </motion.div>
         )}
 
         {activeTab === 'users' && (
-          <div className="space-y-4">
+          <motion.div
+            key="admin-tab-users"
+            variants={AROOS_TAB_VARIANTS}
+            initial="initial"
+            animate="animate"
+            exit="exit"
+            transition={AROOS_TAB_TRANSITION}
+            className="space-y-4"
+          >
             <div className="bg-white rounded-2xl border border-neutral-200 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center gap-3 justify-between">
               <div className="flex flex-1 items-center gap-2 min-w-0">
                 <div className="relative flex-1 min-w-0">
@@ -687,7 +735,15 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                         ) : (
                           <button
                             type="button"
-                            onClick={() => void adminSetUserStatus(u, 'active', '')}
+                            onClick={async () => {
+                              const ok = await confirm({
+                                title: 'Aktifkan Akun',
+                                message: `Aktifkan kembali akun ${u.name}?`,
+                                confirmLabel: 'Aktifkan',
+                              });
+                              if (!ok) return;
+                              await adminSetUserStatus(u, 'active', '');
+                            }}
                             className="min-h-[36px] px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-xl text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                           >
                             <Unlock className="w-3.5 h-3.5" />
@@ -746,11 +802,19 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                 })}
               </div>
             )}
-          </div>
+          </motion.div>
         )}
 
         {activeTab === 'logs' && (
-          <div className="space-y-4">
+          <motion.div
+            key="admin-tab-logs"
+            variants={AROOS_TAB_VARIANTS}
+            initial="initial"
+            animate="animate"
+            exit="exit"
+            transition={AROOS_TAB_TRANSITION}
+            className="space-y-4"
+          >
             <div className="bg-white rounded-2xl border border-neutral-200 p-3.5 sm:p-4 flex flex-col sm:flex-row gap-2.5">
               <div className="relative flex-1">
                 <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -848,11 +912,19 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                 ))}
               </div>
             )}
-          </div>
+          </motion.div>
         )}
 
         {activeTab === 'reports' && (
-          <div className="space-y-4">
+          <motion.div
+            key="admin-tab-reports"
+            variants={AROOS_TAB_VARIANTS}
+            initial="initial"
+            animate="animate"
+            exit="exit"
+            transition={AROOS_TAB_TRANSITION}
+            className="space-y-4"
+          >
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
               {(['all', 'pending', 'reviewed', 'resolved'] as const).map((st) => (
                 <button
@@ -960,7 +1032,15 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                       {rep.status === 'pending' && (
                         <button
                           type="button"
-                          onClick={() => void updateUserReportStatus(rep.id, 'reviewed')}
+                          onClick={async () => {
+                            const ok = await confirm({
+                              title: 'Tandai Ditinjau',
+                              message: `Tandai laporan terhadap ${rep.reportedUserName} sedang ditinjau?`,
+                              confirmLabel: 'Tandai Ditinjau',
+                            });
+                            if (!ok) return;
+                            await updateUserReportStatus(rep.id, 'reviewed');
+                          }}
                           className="min-h-[36px] px-3 py-1.5 bg-neutral-100 hover:bg-neutral-200 text-neutral-800 rounded-xl text-[11px] font-semibold cursor-pointer"
                         >
                           Tandai Ditinjau
@@ -969,7 +1049,15 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                       {rep.status !== 'resolved' && (
                         <button
                           type="button"
-                          onClick={() => void updateUserReportStatus(rep.id, 'resolved', 'Ditinjau Superadmin')}
+                          onClick={async () => {
+                            const ok = await confirm({
+                              title: 'Selesaikan Laporan',
+                              message: `Tandai laporan terhadap ${rep.reportedUserName} sebagai selesai?`,
+                              confirmLabel: 'Selesai',
+                            });
+                            if (!ok) return;
+                            await updateUserReportStatus(rep.id, 'resolved', 'Ditinjau Superadmin');
+                          }}
                           className="min-h-[36px] px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer ml-auto"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
@@ -981,11 +1069,19 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                 ))}
               </div>
             )}
-          </div>
+          </motion.div>
         )}
 
         {activeTab === 'moderation' && (
-          <div className="space-y-4">
+          <motion.div
+            key="admin-tab-moderation"
+            variants={AROOS_TAB_VARIANTS}
+            initial="initial"
+            animate="animate"
+            exit="exit"
+            transition={AROOS_TAB_TRANSITION}
+            className="space-y-4"
+          >
             <div className="bg-white rounded-2xl border border-neutral-200 p-3.5 sm:p-4 flex flex-col sm:flex-row gap-2.5 justify-between">
               <div className="flex items-center gap-1.5">
                 <button
@@ -1047,11 +1143,19 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                       <div className="flex items-center gap-1.5 pt-1">
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={async () => {
+                            const nextActive = p.isActive === false;
+                            const ok = await confirm({
+                              title: nextActive ? 'Tampilkan Listing' : 'Sembunyikan Listing',
+                              message: `${nextActive ? 'Tampilkan kembali' : 'Sembunyikan'} "${p.name}" di katalog?`,
+                              confirmLabel: nextActive ? 'Tampilkan' : 'Sembunyikan',
+                              tone: nextActive ? 'default' : 'warning',
+                            });
+                            if (!ok) return;
                             void Promise.resolve(
-                              onToggleProductActive(p.id, p.isActive === false)
-                            ).catch(() => {})
-                          }
+                              onToggleProductActive(p.id, nextActive)
+                            ).catch(() => {});
+                          }}
                           className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer ${
                             p.isActive !== false
                               ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
@@ -1128,20 +1232,33 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                 )}
               </div>
             )}
-          </div>
+          </motion.div>
         )}
+        </AnimatePresence>
       </main>
 
       {/* ADD / EDIT USER MODAL */}
-      {isAddUserOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-neutral-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
-          onClick={() => setIsAddUserOpen(false)}
-        >
-          <div
-            className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl border border-neutral-200 p-4 sm:p-6 space-y-4 max-h-[92dvh] overflow-y-auto"
-            onClick={(e) => e.stopPropagation()}
+      <AnimatePresence>
+        {isAddUserOpen && (
+          <motion.div
+            key="admin-user-modal-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={AROOS_BACKDROP_TRANSITION}
+            className="fixed inset-0 z-50 bg-neutral-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+            onClick={() => setIsAddUserOpen(false)}
           >
+            <motion.div
+              key="admin-user-modal-card"
+              variants={AROOS_MODAL_VARIANTS}
+              initial="initial"
+              animate="animate"
+              exit="exit"
+              transition={AROOS_MODAL_TRANSITION}
+              className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl border border-neutral-200 p-4 sm:p-6 space-y-4 max-h-[92dvh] overflow-y-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
             <div className="flex items-center justify-between border-b border-neutral-100 pb-3">
               <h3 className="text-sm font-bold text-neutral-900">
                 {editingUser ? `Edit User: ${editingUser.name}` : 'Tambah User Baru'}
@@ -1149,7 +1266,8 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setIsAddUserOpen(false)}
-                className="p-1.5 rounded-full hover:bg-neutral-100 text-neutral-500 cursor-pointer"
+                aria-label="Tutup"
+                className="hidden sm:inline-flex p-1.5 rounded-full hover:bg-neutral-100 text-neutral-500 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1251,7 +1369,15 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => setIsAddUserOpen(false)}
-                  className="flex-1 min-h-[44px] py-2.5 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 font-semibold rounded-xl cursor-pointer"
+                  aria-label="Tutup"
+                  className="sm:hidden shrink-0 w-11 h-11 rounded-full bg-neutral-100 hover:bg-neutral-200 active:scale-95 text-neutral-700 inline-flex items-center justify-center transition-all cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsAddUserOpen(false)}
+                  className="hidden sm:inline-flex flex-1 min-h-[44px] py-2.5 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 font-semibold rounded-xl items-center justify-center cursor-pointer"
                 >
                   Batal
                 </button>
@@ -1265,20 +1391,33 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* RESET PASSWORD MODAL */}
-      {resetTargetUser && (
-        <div
-          className="fixed inset-0 z-50 bg-neutral-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
-          onClick={() => setResetTargetUser(null)}
-        >
-          <div
-            className="w-full sm:max-w-sm bg-white rounded-t-3xl sm:rounded-3xl border border-neutral-200 p-4 sm:p-6 space-y-4"
-            onClick={(e) => e.stopPropagation()}
+      <AnimatePresence>
+        {resetTargetUser && (
+          <motion.div
+            key="admin-reset-modal-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={AROOS_BACKDROP_TRANSITION}
+            className="fixed inset-0 z-50 bg-neutral-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+            onClick={() => setResetTargetUser(null)}
           >
+            <motion.div
+              key="admin-reset-modal-card"
+              variants={AROOS_MODAL_VARIANTS}
+              initial="initial"
+              animate="animate"
+              exit="exit"
+              transition={AROOS_MODAL_TRANSITION}
+              className="w-full sm:max-w-sm bg-white rounded-t-3xl sm:rounded-3xl border border-neutral-200 p-4 sm:p-6 space-y-4"
+              onClick={(e) => e.stopPropagation()}
+            >
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-bold text-neutral-900">
                 Reset Sandi · {resetTargetUser.name}
@@ -1286,7 +1425,8 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setResetTargetUser(null)}
-                className="p-1.5 rounded-full hover:bg-neutral-100 text-neutral-500 cursor-pointer"
+                aria-label="Tutup"
+                className="hidden sm:inline-flex p-1.5 rounded-full hover:bg-neutral-100 text-neutral-500 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1314,7 +1454,15 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => setResetTargetUser(null)}
-                  className="flex-1 min-h-[42px] bg-neutral-100 text-neutral-700 font-semibold rounded-xl cursor-pointer"
+                  aria-label="Tutup"
+                  className="sm:hidden shrink-0 w-11 h-11 rounded-full bg-neutral-100 hover:bg-neutral-200 active:scale-95 text-neutral-700 inline-flex items-center justify-center transition-all cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setResetTargetUser(null)}
+                  className="hidden sm:inline-flex flex-1 min-h-[42px] bg-neutral-100 text-neutral-700 font-semibold rounded-xl items-center justify-center cursor-pointer"
                 >
                   Batal
                 </button>
@@ -1327,20 +1475,33 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* BLOCK / BAN REASON MODAL */}
-      {statusModalTarget && (
-        <div
-          className="fixed inset-0 z-50 bg-neutral-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
-          onClick={() => setStatusModalTarget(null)}
-        >
-          <div
-            className="w-full sm:max-w-sm bg-white rounded-t-3xl sm:rounded-3xl border border-neutral-200 p-4 sm:p-6 space-y-4"
-            onClick={(e) => e.stopPropagation()}
+      <AnimatePresence>
+        {statusModalTarget && (
+          <motion.div
+            key="admin-status-modal-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={AROOS_BACKDROP_TRANSITION}
+            className="fixed inset-0 z-50 bg-neutral-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+            onClick={() => setStatusModalTarget(null)}
           >
+            <motion.div
+              key="admin-status-modal-card"
+              variants={AROOS_MODAL_VARIANTS}
+              initial="initial"
+              animate="animate"
+              exit="exit"
+              transition={AROOS_MODAL_TRANSITION}
+              className="w-full sm:max-w-sm bg-white rounded-t-3xl sm:rounded-3xl border border-neutral-200 p-4 sm:p-6 space-y-4"
+              onClick={(e) => e.stopPropagation()}
+            >
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-bold text-neutral-900">
                 {statusModalTarget.nextStatus === 'banned' ? 'Banned Akun' : 'Blokir Akun'} ·{' '}
@@ -1349,7 +1510,8 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setStatusModalTarget(null)}
-                className="p-1.5 rounded-full hover:bg-neutral-100 text-neutral-500 cursor-pointer"
+                aria-label="Tutup"
+                className="hidden sm:inline-flex p-1.5 rounded-full hover:bg-neutral-100 text-neutral-500 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1366,7 +1528,15 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => setStatusModalTarget(null)}
-                  className="flex-1 min-h-[42px] bg-neutral-100 text-neutral-700 font-semibold rounded-xl cursor-pointer"
+                  aria-label="Tutup"
+                  className="sm:hidden shrink-0 w-11 h-11 rounded-full bg-neutral-100 hover:bg-neutral-200 active:scale-95 text-neutral-700 inline-flex items-center justify-center transition-all cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStatusModalTarget(null)}
+                  className="hidden sm:inline-flex flex-1 min-h-[42px] bg-neutral-100 text-neutral-700 font-semibold rounded-xl items-center justify-center cursor-pointer"
                 >
                   Batal
                 </button>
@@ -1381,9 +1551,10 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

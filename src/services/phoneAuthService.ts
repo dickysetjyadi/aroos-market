@@ -6,10 +6,8 @@ import {
 } from 'firebase/auth';
 import {
   doc,
-  setDoc,
   getDoc,
-  updateDoc,
-  deleteDoc,
+  getDocFromServer,
   collection,
   query,
   where,
@@ -18,7 +16,14 @@ import {
   onSnapshot,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { UserAccount } from '../types';
+import { SavedSearchPreset, UserAccount } from '../types';
+import {
+  firestoreDeleteDoc,
+  firestoreSetDoc,
+  firestoreUpdateDoc,
+  isFirestoreQuotaExhausted,
+  safeFirestoreWrite,
+} from '../utils/firestoreGuard';
 import {
   saveUserToDb,
   getAllUsersFromDb,
@@ -380,6 +385,57 @@ function sanitizeStringArray(arr: unknown, maxItems: number, maxLen: number): st
   return out;
 }
 
+function sanitizeSavedSearchPresets(arr?: unknown): SavedSearchPreset[] {
+  if (!Array.isArray(arr)) return [];
+  const out: SavedSearchPreset[] = [];
+  const seen = new Set<string>();
+  for (const item of arr) {
+    if (!item || typeof item !== 'object') continue;
+    const raw = item as Record<string, unknown>;
+    const id = typeof raw.id === 'string' ? raw.id.trim().slice(0, 128) : '';
+    const label = typeof raw.label === 'string' ? raw.label.trim().slice(0, 200) : '';
+    const savedAt = typeof raw.savedAt === 'string' && raw.savedAt.trim()
+      ? raw.savedAt.trim().slice(0, 64)
+      : new Date().toISOString();
+    if (!id || !label || seen.has(id)) continue;
+    seen.add(id);
+
+    const rawGender = typeof raw.gender === 'string' ? raw.gender : 'Semua';
+    const gender: SavedSearchPreset['gender'] =
+      rawGender === 'Pria' || rawGender === 'Wanita' || rawGender === 'Unisex' ? rawGender : 'Semua';
+    const rawCondition = typeof raw.condition === 'string' ? raw.condition : 'Semua';
+    const condition: SavedSearchPreset['condition'] =
+      rawCondition === 'Baru' || rawCondition === 'Pre-loved' ? rawCondition : 'Semua';
+    const rawSort = typeof raw.sortBy === 'string' ? raw.sortBy : 'baru';
+    const sortBy: SavedSearchPreset['sortBy'] =
+      rawSort === 'murah' || rawSort === 'mahal' || rawSort === 'lama' ? rawSort : 'baru';
+
+    out.push({
+      id,
+      label,
+      query: typeof raw.query === 'string' ? raw.query.trim().slice(0, 120) : '',
+      category: (typeof raw.category === 'string' && raw.category.trim()
+        ? raw.category.trim().slice(0, 80)
+        : 'Semua') as SavedSearchPreset['category'],
+      subCategory: typeof raw.subCategory === 'string' && raw.subCategory.trim()
+        ? raw.subCategory.trim().slice(0, 80)
+        : 'Semua',
+      sizes: sanitizeStringArray(raw.sizes, 30, 40),
+      gender,
+      minPrice: typeof raw.minPrice === 'string' ? raw.minPrice.trim().slice(0, 30) : '',
+      maxPrice: typeof raw.maxPrice === 'string' ? raw.maxPrice.trim().slice(0, 30) : '',
+      condition,
+      city: typeof raw.city === 'string' && raw.city.trim() ? raw.city.trim().slice(0, 80) : 'Semua Kota',
+      onlyAvailable: Boolean(raw.onlyAvailable),
+      isFollowingOnly: Boolean(raw.isFollowingOnly),
+      sortBy,
+      savedAt,
+    });
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
 export function sanitizeBuyerProfile(bp?: UserAccount['buyerProfile'] | null): UserAccount['buyerProfile'] | undefined {
   if (!bp || typeof bp !== 'object') return undefined;
   const clean: NonNullable<UserAccount['buyerProfile']> = {
@@ -404,6 +460,9 @@ export function sanitizeBuyerProfile(bp?: UserAccount['buyerProfile'] | null): U
   if (Array.isArray(bp.recentlyViewedIds)) {
     clean.recentlyViewedIds = sanitizeStringArray(bp.recentlyViewedIds, 20, 128);
   }
+  if (Array.isArray(bp.savedSearches)) {
+    clean.savedSearches = sanitizeSavedSearchPresets(bp.savedSearches);
+  }
   return clean;
 }
 
@@ -426,7 +485,7 @@ export function sanitizeSellerProfile(sp?: UserAccount['sellerProfile'] | null):
 }
 
 export async function syncPublicProfileToFirestore(account: UserAccount): Promise<void> {
-  if (!account.id) return;
+  if (!account.id || isFirestoreQuotaExhausted()) return;
   const nowIso = new Date().toISOString();
   const city = String(
     account.buyerProfile?.city || account.sellerProfile?.brandCity || 'Jakarta'
@@ -441,21 +500,44 @@ export async function syncPublicProfileToFirestore(account: UserAccount): Promis
   const followingStores = sanitizeStringArray(account.buyerProfile?.followingStores, 150, 128);
 
   try {
-    await setDoc(
-      doc(db, 'public_profiles', account.id),
-      {
+    const pubRef = doc(db, 'public_profiles', account.id);
+    let existingCreatedAt: string | undefined;
+    try {
+      const existingPub = await getDocFromServer(pubRef);
+      if (existingPub.exists()) {
+        const pubData = existingPub.data() as Record<string, unknown>;
+        if (typeof pubData.createdAt === 'string' && pubData.createdAt.length <= 64) {
+          existingCreatedAt = pubData.createdAt;
+        }
+      }
+    } catch {
+      try {
+        const cachedPub = await getDoc(pubRef);
+        if (cachedPub.exists()) {
+          const pubData = cachedPub.data() as Record<string, unknown>;
+          if (typeof pubData.createdAt === 'string' && pubData.createdAt.length <= 64) {
+            existingCreatedAt = pubData.createdAt;
+          }
+        }
+      } catch {}
+    }
+
+    await safeFirestoreWrite(async () => {
+      await firestoreSetDoc(pubRef, {
         id: account.id,
         name: String(account.name || 'Pengguna AROOS').trim().slice(0, 80) || 'Pengguna AROOS',
         avatarUrl: safeAvatar,
         city,
-        accountStatus: account.accountStatus || 'active',
+        accountStatus:
+          account.accountStatus === 'blocked' || account.accountStatus === 'banned'
+            ? account.accountStatus
+            : 'active',
         sellerProfile: safeSellerProfile || null,
         followingStores,
-        createdAt: account.createdAt || nowIso,
+        createdAt: existingCreatedAt ?? String(account.createdAt || nowIso).slice(0, 64),
         updatedAt: nowIso,
-      },
-      { merge: true }
-    );
+      });
+    });
   } catch (err) {
     console.warn('Could not sync public_profiles:', err);
   }
@@ -480,29 +562,103 @@ export async function saveUserToFirestore(
     throw new Error('Ukuran foto profil terlalu besar. Silakan pilih foto lain yang lebih kecil.');
   }
 
-  const hashedPassword = account.password
-    ? (await hashPassword(String(account.password))).slice(0, 200)
+  const cleanId = String(account.id || '').trim().slice(0, 128);
+  const userDocRef = doc(db, path, cleanId);
+
+  let existingData: Record<string, unknown> | null = null;
+  if (cleanId) {
+    try {
+      const serverSnap = await getDocFromServer(userDocRef);
+      if (serverSnap.exists()) {
+        existingData = serverSnap.data() as Record<string, unknown>;
+      }
+    } catch {
+      try {
+        const cachedSnap = await getDoc(userDocRef);
+        if (cachedSnap.exists()) {
+          existingData = cachedSnap.data() as Record<string, unknown>;
+        }
+      } catch {}
+    }
+  }
+
+  const rawPassword = account.password
+    ? String(account.password)
+    : typeof existingData?.password === 'string'
+      ? existingData.password
+      : '';
+
+  const hashedPassword = rawPassword
+    ? (await hashPassword(rawPassword)).slice(0, 200)
     : '';
 
-  const safeBuyerProfile = sanitizeBuyerProfile(account.buyerProfile);
-  const safeSellerProfile = sanitizeSellerProfile(account.sellerProfile);
+  const existingBp =
+    existingData?.buyerProfile && typeof existingData.buyerProfile === 'object'
+      ? (existingData.buyerProfile as UserAccount['buyerProfile'])
+      : undefined;
+  const mergedBuyerProfileInput =
+    existingBp || account.buyerProfile
+      ? {
+          ...(existingBp || {}),
+          ...(account.buyerProfile || {}),
+        }
+      : undefined;
+
+  const safeBuyerProfile = sanitizeBuyerProfile(mergedBuyerProfileInput);
+  const safeSellerProfile = sanitizeSellerProfile(
+    account.sellerProfile !== undefined
+      ? account.sellerProfile
+      : (existingData?.sellerProfile as UserAccount['sellerProfile'] | null | undefined)
+  );
+
+  const validRoles = Array.isArray(account.roles)
+    ? account.roles.filter((r): r is 'buyer' | 'seller' => r === 'buyer' || r === 'seller')
+    : [];
+  const safeRoles: ('buyer' | 'seller')[] =
+    validRoles.length > 0 ? Array.from(new Set(validRoles)).slice(0, 5) : ['buyer', 'seller'];
+
+  const safeStatus: 'active' | 'blocked' | 'banned' =
+    account.accountStatus === 'blocked' || account.accountStatus === 'banned'
+      ? account.accountStatus
+      : 'active';
+
+  const resolvedId =
+    typeof existingData?.id === 'string' && existingData.id.trim()
+      ? existingData.id.trim().slice(0, 128)
+      : cleanId;
+
+  const resolvedCreatedAt =
+    existingData &&
+    Object.prototype.hasOwnProperty.call(existingData, 'createdAt') &&
+    typeof existingData.createdAt === 'string' &&
+    existingData.createdAt.length <= 64
+      ? existingData.createdAt
+      : String(account.createdAt || nowIso).slice(0, 64);
+
+  const resolvedEmail =
+    normalizeEmail(account.email || '').slice(0, 120) ||
+    (typeof existingData?.email === 'string' ? normalizeEmail(existingData.email).slice(0, 120) : '');
 
   const normalizedAccount: UserAccount = {
     ...account,
-    id: String(account.id).trim().slice(0, 128),
-    name: String(account.name || '').trim().slice(0, 80),
-    email: normalizeEmail(account.email || '').slice(0, 120),
-    phone: String(account.phone || '').trim().slice(0, 30),
+    id: resolvedId,
+    name: String(account.name || existingData?.name || '').trim().slice(0, 80) || 'Pengguna AROOS',
+    email: resolvedEmail,
+    phone: String(account.phone ?? existingData?.phone ?? '').trim().slice(0, 30),
     password: hashedPassword,
     avatarUrl: safeAvatar,
-    roles: Array.isArray(account.roles) && account.roles.length > 0 ? account.roles.slice(0, 5) : ['buyer', 'seller'],
+    roles: safeRoles,
     activeRole: account.activeRole === 'seller' ? 'seller' : 'buyer',
-    accountStatus: account.accountStatus || 'active',
+    phoneVerified:
+      account.phoneVerified !== undefined
+        ? Boolean(account.phoneVerified)
+        : Boolean(existingData?.phoneVerified),
+    accountStatus: safeStatus,
     statusReason: String(account.statusReason || '').slice(0, 300),
-    statusUpdatedAt: account.statusUpdatedAt || account.updatedAt || nowIso,
+    statusUpdatedAt: String(account.statusUpdatedAt || account.updatedAt || nowIso).slice(0, 64),
     buyerProfile: safeBuyerProfile,
     sellerProfile: safeSellerProfile,
-    createdAt: account.createdAt || nowIso,
+    createdAt: resolvedCreatedAt,
     updatedAt: nowIso,
   };
 
@@ -513,39 +669,44 @@ export async function saveUserToFirestore(
     .slice(0, 80);
 
   try {
-    const userDocRef = doc(db, path, normalizedAccount.id);
-    await setDoc(
-      userDocRef,
-      {
-        id: normalizedAccount.id,
-        name: normalizedAccount.name || 'Pengguna AROOS',
-        avatarUrl: normalizedAccount.avatarUrl || '',
-        phone: normalizedAccount.phone || '',
-        password: normalizedAccount.password || '',
-        email: normalizedAccount.email,
-        city,
-        roles: normalizedAccount.roles,
-        activeRole: normalizedAccount.activeRole,
-        phoneVerified: Boolean(normalizedAccount.phoneVerified),
-        buyerProfile: safeBuyerProfile || null,
-        sellerProfile: safeSellerProfile || null,
-        accountStatus: normalizedAccount.accountStatus,
-        statusReason: normalizedAccount.statusReason || '',
-        statusUpdatedAt: normalizedAccount.statusUpdatedAt || nowIso,
-        createdAt: normalizedAccount.createdAt || nowIso,
-        updatedAt: nowIso,
-      },
-      { merge: true }
-    );
+    if (!isFirestoreQuotaExhausted()) {
+      await safeFirestoreWrite(async () => {
+        await firestoreSetDoc(userDocRef, {
+          id: normalizedAccount.id,
+          name: normalizedAccount.name || 'Pengguna AROOS',
+          avatarUrl: normalizedAccount.avatarUrl || '',
+          phone: normalizedAccount.phone || '',
+          password: normalizedAccount.password || '',
+          email: normalizedAccount.email,
+          city,
+          roles: normalizedAccount.roles,
+          activeRole: normalizedAccount.activeRole,
+          phoneVerified: Boolean(normalizedAccount.phoneVerified),
+          buyerProfile: safeBuyerProfile || null,
+          sellerProfile: safeSellerProfile || null,
+          accountStatus: normalizedAccount.accountStatus,
+          statusReason: normalizedAccount.statusReason || '',
+          statusUpdatedAt: normalizedAccount.statusUpdatedAt || nowIso,
+          createdAt: normalizedAccount.createdAt,
+          updatedAt: nowIso,
+        });
+      });
 
-    if (!options?.skipPublicProfileSync) {
-      void syncPublicProfileToFirestore(normalizedAccount);
+      if (!options?.skipPublicProfileSync) {
+        void syncPublicProfileToFirestore(normalizedAccount);
+      }
     }
 
-    // Sync to local cache only after Firestore succeeds
+    // Sync to local cache
     saveUserToDb(normalizedAccount);
     return normalizedAccount;
-  } catch (error) {
+  } catch (error: any) {
+    const msg = String(error?.message || '').toLowerCase();
+    if (msg.includes('resource-exhausted') || msg.includes('quota limit exceeded')) {
+      console.warn('Firestore write quota exceeded. Saving user/social state locally only.');
+      saveUserToDb(normalizedAccount);
+      return normalizedAccount;
+    }
     console.warn('Firestore user write failed:', error);
     try {
       handleFirestoreError(error, OperationType.WRITE, `users/${normalizedAccount.id}`);
@@ -630,7 +791,7 @@ export async function registerUserWithEmail(
     const emailKey = await hashEmailKey(cleanEmail);
     const regRef = doc(db, 'email_registry', emailKey);
 
-    await setDoc(regRef, {
+    await firestoreSetDoc(regRef, {
       emailKey,
       userId: normalizedAccount.id,
       createdAt: new Date().toISOString(),
@@ -949,7 +1110,7 @@ export async function updateUserEmailWithRegistry(
   }
 
   const newKey = await hashEmailKey(cleanNewEmail);
-  await setDoc(doc(db, 'email_registry', newKey), {
+  await firestoreSetDoc(doc(db, 'email_registry', newKey), {
     emailKey: newKey,
     userId: latestRemote.id,
     createdAt: new Date().toISOString(),
@@ -963,7 +1124,7 @@ export async function updateUserEmailWithRegistry(
   if (cleanOldEmail) {
     try {
       const oldKey = await hashEmailKey(cleanOldEmail);
-      await deleteDoc(doc(db, 'email_registry', oldKey));
+      await firestoreDeleteDoc(doc(db, 'email_registry', oldKey));
     } catch {}
   }
 
@@ -991,27 +1152,26 @@ export async function deleteOwnUserAccount(
   try {
     const q = query(collection(db, 'products'), where('sellerId', '==', latestRemote.id));
     const snap = await getDocs(q);
-    await Promise.all(
-      snap.docs.map((d) =>
-        updateDoc(doc(db, 'products', d.id), {
-          isActive: false,
-          updatedAt: new Date().toISOString(),
-        }).catch(() => {})
-      )
-    );
+    for (const d of snap.docs) {
+      if (isFirestoreQuotaExhausted()) break;
+      await firestoreUpdateDoc(doc(db, 'products', d.id), {
+        isActive: false,
+        updatedAt: new Date().toISOString(),
+      }).catch(() => {});
+    }
   } catch {}
 
   const cleanEmail = normalizeEmail(latestRemote.email || '');
   if (cleanEmail) {
     try {
       const emailKey = await hashEmailKey(cleanEmail);
-      await deleteDoc(doc(db, 'email_registry', emailKey));
+      await firestoreDeleteDoc(doc(db, 'email_registry', emailKey));
     } catch {}
   }
 
-  await deleteDoc(doc(db, 'users', latestRemote.id));
+  await firestoreDeleteDoc(doc(db, 'users', latestRemote.id));
   try {
-    await deleteDoc(doc(db, 'public_profiles', latestRemote.id));
+    await firestoreDeleteDoc(doc(db, 'public_profiles', latestRemote.id));
   } catch {}
 
   try {

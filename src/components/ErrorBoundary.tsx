@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { isDynamicImportError } from '../utils/lazyWithRetry';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -10,6 +11,7 @@ interface ErrorBoundaryProps {
 interface ErrorBoundaryState {
   hasError: boolean;
   errorMessage: string;
+  isChunkError: boolean;
 }
 
 export class ErrorBoundary extends React.Component<
@@ -18,15 +20,17 @@ export class ErrorBoundary extends React.Component<
 > {
   constructor(props: ErrorBoundaryProps) {
     super(props);
-    this.state = { hasError: false, errorMessage: '' };
+    this.state = { hasError: false, errorMessage: '', isChunkError: false };
   }
 
   static getDerivedStateFromError(error: unknown): ErrorBoundaryState {
-    const message =
-      error instanceof Error && error.message
+    const chunkError = isDynamicImportError(error);
+    const message = chunkError
+      ? 'Tampilan terbaru perlu dimuat ulang karena koneksi terputus atau halaman baru diperbarui.'
+      : error instanceof Error && error.message
         ? error.message
         : 'Terjadi gangguan tampilan sementara.';
-    return { hasError: true, errorMessage: message };
+    return { hasError: true, errorMessage: message, isChunkError: chunkError };
   }
 
   componentDidCatch(error: unknown, info: React.ErrorInfo): void {
@@ -34,7 +38,11 @@ export class ErrorBoundary extends React.Component<
   }
 
   handleRetry = () => {
-    this.setState({ hasError: false, errorMessage: '' });
+    if (this.state.isChunkError && typeof window !== 'undefined') {
+      window.location.reload();
+      return;
+    }
+    this.setState({ hasError: false, errorMessage: '', isChunkError: false });
     if (this.props.onReset) {
       this.props.onReset();
     }
@@ -62,7 +70,7 @@ export class ErrorBoundary extends React.Component<
               className="inline-flex items-center gap-1.5 px-4 py-2 bg-neutral-900 hover:bg-black text-white rounded-full text-xs font-semibold transition-colors cursor-pointer"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              <span>Muat Ulang Bagian Ini</span>
+              <span>{this.state.isChunkError ? 'Muat Ulang Halaman' : 'Muat Ulang Bagian Ini'}</span>
             </button>
           </div>
         </div>

@@ -4,12 +4,14 @@ import {
   getDoc,
   onSnapshot,
   query,
-  setDoc,
-  updateDoc,
   where,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { BuyerReview, BuyerReviewOutcome } from '../types';
+import {
+  firestoreSetDoc,
+  firestoreUpdateDoc,
+} from '../utils/firestoreGuard';
 
 const LOCAL_BUYER_REVIEWS_KEY = 'aroos_buyer_reviews_v1';
 
@@ -170,7 +172,7 @@ export async function saveBuyerReviewInFirestore(
   try {
     const docRef = doc(db, 'buyer_reviews', sanitized.id);
     if (existing) {
-      await updateDoc(
+      await firestoreUpdateDoc(
         docRef,
         stripUndefined({
           rating: sanitized.rating,
@@ -184,7 +186,7 @@ export async function saveBuyerReviewInFirestore(
     } else {
       const existingSnap = await getDoc(docRef);
       if (existingSnap.exists()) {
-        await updateDoc(
+        await firestoreUpdateDoc(
           docRef,
           stripUndefined({
             rating: sanitized.rating,
@@ -196,7 +198,7 @@ export async function saveBuyerReviewInFirestore(
           })
         );
       } else {
-        await setDoc(docRef, sanitized);
+        await firestoreSetDoc(docRef, sanitized);
       }
     }
     upsertLocalBuyerReview(sanitized);
@@ -241,7 +243,11 @@ export function subscribeToBuyerReviewsForBuyer(
       onUpdate(sortBuyerReviewsDesc(remoteList));
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, `buyer_reviews?buyerId=${cleanBuyerId}`);
+      try {
+        handleFirestoreError(error, OperationType.LIST, `buyer_reviews?buyerId=${cleanBuyerId}`);
+      } catch (err) {
+        console.warn('Buyer reviews snapshot fallback to local cache:', err);
+      }
       onUpdate(localCached);
     }
   );

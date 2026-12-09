@@ -14,6 +14,8 @@ import {
   AROOS_BACKDROP_TRANSITION,
   AROOS_MODAL_TRANSITION,
   AROOS_MODAL_VARIANTS,
+  AROOS_TAB_TRANSITION,
+  AROOS_TAB_VARIANTS,
 } from '../utils/motionPresets';
 import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 
@@ -134,7 +136,7 @@ export const SellerDirectoryModal: React.FC<SellerDirectoryModalProps> = ({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="p-2 text-neutral-400 hover:text-neutral-800 hover:bg-neutral-100 rounded-full transition-colors cursor-pointer shrink-0"
+                  className="hidden sm:inline-flex p-2 text-neutral-400 hover:text-neutral-800 hover:bg-neutral-100 rounded-full transition-colors cursor-pointer shrink-0"
                   aria-label="Tutup Cari Pengguna dan Toko"
                 >
                   <X className="w-4 h-4" />
@@ -192,7 +194,17 @@ export const SellerDirectoryModal: React.FC<SellerDirectoryModalProps> = ({
             </div>
 
             {/* Body List */}
-            <div className="p-4 sm:p-6 overflow-y-auto flex-1 bg-[#fafafa] space-y-3">
+            <div className="p-4 sm:p-6 overflow-y-auto flex-1 bg-[#fafafa]">
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.div
+                  key={`seller-dir-tab-${activeTab}`}
+                  variants={AROOS_TAB_VARIANTS}
+                  initial="initial"
+                  animate="animate"
+                  exit="exit"
+                  transition={AROOS_TAB_TRANSITION}
+                  className="space-y-3"
+                >
               {filteredSellers.length === 0 ? (
                 <div className="p-10 text-center bg-white rounded-2xl border border-neutral-200/80 space-y-3">
                   <Store className="w-9 h-9 text-neutral-300 mx-auto" />
@@ -384,6 +396,20 @@ export const SellerDirectoryModal: React.FC<SellerDirectoryModalProps> = ({
                   })}
                 </div>
               )}
+                </motion.div>
+              </AnimatePresence>
+            </div>
+
+            {/* Mobile-only Bottom Close Bar */}
+            <div className="sm:hidden shrink-0 px-4 py-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-neutral-100 bg-white flex items-center justify-center">
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-11 h-11 rounded-full bg-neutral-100 hover:bg-neutral-200 active:scale-95 text-neutral-700 flex items-center justify-center transition-all cursor-pointer"
+                aria-label="Tutup Cari Pengguna dan Toko"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
           </motion.div>
         </motion.div>

@@ -110,14 +110,12 @@ export const ProductPhotoZoomModal: React.FC<ProductPhotoZoomModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, activeIndex, images.length, scale]);
 
-  if (!isOpen || images.length === 0) return null;
-
-  const safeIndex = Math.max(0, Math.min(activeIndex, images.length - 1));
-  const currentUrl = images[safeIndex];
+  const safeIndex = images.length > 0 ? Math.max(0, Math.min(activeIndex, images.length - 1)) : 0;
+  const currentUrl = images[safeIndex] || '';
 
   return (
     <AnimatePresence>
-      {isOpen && (
+      {isOpen && images.length > 0 && (
         <motion.div
           key="product-photo-zoom-modal"
           initial={{ opacity: 0 }}
@@ -180,7 +178,7 @@ export const ProductPhotoZoomModal: React.FC<ProductPhotoZoomModalProps> = ({
                 type="button"
                 onClick={onClose}
                 aria-label="Tutup pratinjau foto"
-                className="ml-1 w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition-colors cursor-pointer"
+                className="hidden sm:flex ml-1 w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 text-white items-center justify-center transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -339,10 +337,10 @@ export const ProductPhotoZoomModal: React.FC<ProductPhotoZoomModalProps> = ({
             </div>
           </div>
 
-          {/* Bottom Thumbnail Strip */}
-          {images.length > 1 && (
+          {/* Bottom Thumbnail Strip & Mobile Close Bar */}
+          {(images.length > 1) && (
             <div
-              className="px-4 py-2.5 pb-[max(0.65rem,env(safe-area-inset-bottom))] bg-black/70 border-t border-white/10 flex items-center justify-center gap-2 overflow-x-auto no-scrollbar shrink-0"
+              className="hidden sm:flex px-4 py-2.5 bg-black/70 border-t border-white/10 items-center justify-center gap-2 overflow-x-auto no-scrollbar shrink-0"
               onClick={(e) => e.stopPropagation()}
             >
               {images.map((url, idx) => (
@@ -366,6 +364,43 @@ export const ProductPhotoZoomModal: React.FC<ProductPhotoZoomModalProps> = ({
               ))}
             </div>
           )}
+
+          <div
+            className="sm:hidden px-4 py-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/75 border-t border-white/10 flex flex-col items-center gap-2.5 shrink-0"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {images.length > 1 && (
+              <div className="flex items-center justify-center gap-2 overflow-x-auto no-scrollbar w-full">
+                {images.map((url, idx) => (
+                  <button
+                    key={`mobile-${url}-${idx}`}
+                    type="button"
+                    onClick={() => onChangeIndex(idx)}
+                    className={`w-11 h-11 rounded-xl overflow-hidden border-2 shrink-0 transition-all cursor-pointer ${
+                      safeIndex === idx
+                        ? 'border-white opacity-100 scale-105'
+                        : 'border-white/25 opacity-55 hover:opacity-90'
+                    }`}
+                  >
+                    <img
+                      src={url}
+                      alt=""
+                      className="w-full h-full object-cover"
+                      referrerPolicy="no-referrer"
+                    />
+                  </button>
+                ))}
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Tutup pratinjau foto"
+              className="w-11 h-11 rounded-full bg-white/15 hover:bg-white/25 active:scale-95 text-white flex items-center justify-center transition-all cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </motion.div>
       )}
     </AnimatePresence>

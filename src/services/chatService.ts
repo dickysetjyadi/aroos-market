@@ -1,14 +1,13 @@
 import {
   collection,
   doc,
-  setDoc,
-  updateDoc,
   onSnapshot,
   query,
   orderBy,
   where,
   or,
   getDocs,
+  runTransaction,
   type QueryFieldFilterConstraint,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
@@ -20,6 +19,15 @@ import {
   UserProfile,
 } from '../types';
 import { isStoreOwnedByUser } from '../utils/ownership';
+import {
+  FIRESTORE_TX_ONE_ATTEMPT,
+  firestoreSetDoc,
+  firestoreUpdateDoc,
+  isFirestoreQuotaExhausted,
+  handleFirestoreWriteError,
+  clearFirestoreQuotaBackoff,
+  safeFirestoreWrite,
+} from '../utils/firestoreGuard';
 
 const LOCAL_CONVS_KEY = 'aroos_chat_conversations_v4';
 const LOCAL_MSGS_KEY = 'aroos_chat_messages_v4';
@@ -33,6 +41,13 @@ function stripUndefined<T extends Record<string, unknown>>(obj: T): Partial<T> {
 function formatChatFirestoreError(err: unknown): Error {
   const raw = err instanceof Error ? err.message : String(err || '');
   const lower = raw.toLowerCase();
+  if (
+    lower.includes('resource-exhausted') ||
+    lower.includes('quota limit exceeded') ||
+    lower.includes('too many requests')
+  ) {
+    return new Error('Kuota tulis harian database penuh. Pesan/tawaran belum dapat dikirim ke perangkat lain sampai kuota reset.');
+  }
   if (
     lower.includes('unavailable') ||
     lower.includes('network') ||
@@ -211,7 +226,7 @@ export async function saveConversationInFirestore(
   const nextConv = payload as unknown as ChatConversation;
 
   try {
-    await setDoc(doc(db, 'chat_conversations', nextConv.id), payload);
+    await firestoreSetDoc(doc(db, 'chat_conversations', nextConv.id), payload);
   } catch (error) {
     try {
       handleFirestoreError(
@@ -235,42 +250,47 @@ export async function saveConversationInFirestore(
 export async function updateConversationInFirestore(
   convId: string,
   updates: Partial<ChatConversation>,
-  fallbackConv?: ChatConversation
+  fallbackConv?: ChatConversation,
+  options?: { skipIfQuotaExhausted?: boolean }
 ): Promise<void> {
   const nextUpdates = stripUndefined({
     ...updates,
     updatedAtIso: updates.updatedAtIso || new Date().toISOString(),
   });
 
-  try {
-    await updateDoc(doc(db, 'chat_conversations', convId), nextUpdates);
-  } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
-    if (fallbackConv && (msg.includes('not-found') || msg.includes('no document to update'))) {
-      try {
-        await setDoc(
-          doc(db, 'chat_conversations', convId),
-          sanitizeConversationForFirestore({ ...fallbackConv, ...nextUpdates } as ChatConversation)
-        );
-      } catch (fallbackErr) {
+  if (!(options?.skipIfQuotaExhausted && isFirestoreQuotaExhausted())) {
+    try {
+      await firestoreUpdateDoc(doc(db, 'chat_conversations', convId), nextUpdates);
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+      if (fallbackConv && (msg.includes('not-found') || msg.includes('no document to update'))) {
+        try {
+          await firestoreSetDoc(
+            doc(db, 'chat_conversations', convId),
+            sanitizeConversationForFirestore({ ...fallbackConv, ...nextUpdates } as ChatConversation)
+          );
+        } catch (fallbackErr) {
+          handleFirestoreWriteError(fallbackErr);
+          try {
+            handleFirestoreError(
+              fallbackErr,
+              OperationType.WRITE,
+              `chat_conversations/${convId}`
+            );
+          } catch {}
+          throw formatChatFirestoreError(fallbackErr);
+        }
+      } else {
+        handleFirestoreWriteError(error);
         try {
           handleFirestoreError(
-            fallbackErr,
-            OperationType.WRITE,
+            error,
+            OperationType.UPDATE,
             `chat_conversations/${convId}`
           );
         } catch {}
-        throw formatChatFirestoreError(fallbackErr);
+        throw formatChatFirestoreError(error);
       }
-    } else {
-      try {
-        handleFirestoreError(
-          error,
-          OperationType.UPDATE,
-          `chat_conversations/${convId}`
-        );
-      } catch {}
-      throw formatChatFirestoreError(error);
     }
   }
 
@@ -284,12 +304,22 @@ export async function updateConversationInFirestore(
   saveLocalConversations(updatedLocal);
 }
 
+const lastTypingWriteAt = new Map<string, number>();
+
 export async function updateTypingStatusInFirestore(
   convId: string,
   role: 'buyer' | 'seller',
   typingAt: number
 ): Promise<void> {
-  if (!convId) return;
+  if (!convId || isFirestoreQuotaExhausted()) return;
+  const key = `${convId}:${role}`;
+  const now = Date.now();
+  const last = lastTypingWriteAt.get(key) || 0;
+  if (typingAt > 0 && now - last < 3500) {
+    return;
+  }
+  lastTypingWriteAt.set(key, now);
+
   const field = role === 'buyer' ? 'buyerTypingAt' : 'sellerTypingAt';
   const payload = { [field]: Math.max(0, typingAt) };
 
@@ -300,11 +330,9 @@ export async function updateTypingStatusInFirestore(
     );
   }
 
-  try {
-    await updateDoc(doc(db, 'chat_conversations', convId), payload);
-  } catch {
-    // Ignore transient typing update errors if conversation isn't persisted yet
-  }
+  await safeFirestoreWrite(async () => {
+    await firestoreUpdateDoc(doc(db, 'chat_conversations', convId), payload);
+  });
 }
 
 export async function sendChatMessageInFirestore(
@@ -320,7 +348,7 @@ export async function sendChatMessageInFirestore(
   const nextMsg = payload as unknown as ChatMessage;
 
   try {
-    await setDoc(
+    await firestoreSetDoc(
       doc(db, 'chat_conversations', convId, 'messages', nextMsg.id),
       payload
     );
@@ -331,10 +359,8 @@ export async function sendChatMessageInFirestore(
         OperationType.CREATE,
         `chat_conversations/${convId}/messages/${nextMsg.id}`
       );
-    } catch (wrappedErr) {
-      throw wrappedErr;
-    }
-    throw new Error('Gagal mengirim pesan ke server.');
+    } catch {}
+    throw formatChatFirestoreError(error);
   }
 
   const map = getLocalMessagesMap();
@@ -353,7 +379,7 @@ export async function updateChatMessageOfferStatusInFirestore(
   offerStatus: OfferStatus
 ): Promise<void> {
   try {
-    await updateDoc(
+    await firestoreUpdateDoc(
       doc(db, 'chat_conversations', convId, 'messages', messageId),
       { offerStatus }
     );
@@ -396,18 +422,25 @@ export async function markChatMessagesAsReadInFirestore(
     });
   }
 
-  await Promise.all(
-    messageIds.map(async (messageId) => {
-      try {
-        await updateDoc(
-          doc(db, 'chat_conversations', convId, 'messages', messageId),
-          { isRead: true }
-        );
-      } catch {
-        // Ignore missing seed/local-only docs gracefully
-      }
-    })
-  );
+  if (isFirestoreQuotaExhausted()) return;
+
+  const targetIds = messageIds.slice(-3);
+  try {
+    await runTransaction(
+      db,
+      async (tx) => {
+        for (const messageId of targetIds) {
+          tx.update(doc(db, 'chat_conversations', convId, 'messages', messageId), {
+            isRead: true,
+          });
+        }
+      },
+      FIRESTORE_TX_ONE_ATTEMPT
+    );
+    clearFirestoreQuotaBackoff();
+  } catch (err) {
+    handleFirestoreWriteError(err);
+  }
 }
 
 export function subscribeToLiveConversations(
@@ -573,20 +606,26 @@ export async function syncSellerProfileToConversationsInFirestore(
       : undefined;
   const nowIso = new Date().toISOString();
 
-  try {
-    const q = query(collection(db, 'chat_conversations'), where('sellerId', '==', sellerId));
-    const snap = await getDocs(q);
-    await Promise.all(
-      snap.docs.map((d) =>
-        updateDoc(doc(db, 'chat_conversations', d.id), {
-          ...(safeBrand ? { storeName: safeBrand } : {}),
-          ...(safeAvatar !== undefined ? { storeAvatar: safeAvatar } : {}),
-          updatedAtIso: nowIso,
-        }).catch(() => {})
-      )
-    );
-  } catch (err) {
-    console.warn('Could not sync seller profile to chat_conversations:', err);
+  if (!isFirestoreQuotaExhausted()) {
+    try {
+      const q = query(collection(db, 'chat_conversations'), where('sellerId', '==', sellerId));
+      const snap = await getDocs(q);
+      for (const d of snap.docs) {
+        if (isFirestoreQuotaExhausted()) break;
+        try {
+          await firestoreUpdateDoc(doc(db, 'chat_conversations', d.id), {
+            ...(safeBrand ? { storeName: safeBrand } : {}),
+            ...(safeAvatar !== undefined ? { storeAvatar: safeAvatar } : {}),
+            updatedAtIso: nowIso,
+          });
+        } catch (err) {
+          if (handleFirestoreWriteError(err)) break;
+        }
+      }
+    } catch (err) {
+      handleFirestoreWriteError(err);
+      console.warn('Could not sync seller profile to chat_conversations:', err);
+    }
   }
 
   const local = getLocalConversations();

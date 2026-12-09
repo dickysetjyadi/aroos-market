@@ -1,7 +1,7 @@
 import React, { useState, useRef, useMemo, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
-  Camera, Edit3, ExternalLink, Eye, EyeOff, Loader2, MapPin, Plus,
+  Camera, Edit3, ExternalLink, Eye, EyeOff, MapPin, Plus,
   Search, Star, Tag, Trash2, TrendingUp, X
 } from 'lucide-react';
 import { ChatConversation, GarmentMeasurements, Product, ProductCategory, ProductGender, UserProfile } from '../../types';
@@ -20,6 +20,8 @@ import {
   AROOS_BACKDROP_TRANSITION,
   AROOS_MODAL_TRANSITION,
   AROOS_MODAL_VARIANTS,
+  AROOS_TAB_TRANSITION,
+  AROOS_TAB_VARIANTS,
 } from '../../utils/motionPresets';
 import { useBodyScrollLock } from '../../utils/useBodyScrollLock';
 
@@ -125,7 +127,6 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
   const [uploadedImages, setUploadedImages] = useState<string[]>([]);
   const [photoFormError, setPhotoFormError] = useState<string | null>(null);
   const [isProcessingPhoto, setIsProcessingPhoto] = useState(false);
-  const [isDetectingCategory, setIsDetectingCategory] = useState(false);
   const [isProcessingEditPhoto, setIsProcessingEditPhoto] = useState(false);
   const [isSubmittingListing, setIsSubmittingListing] = useState(false);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
@@ -138,8 +139,6 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
   const [lebarPinggang, setLebarPinggang] = useState('');
   const [openLeg, setOpenLeg] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const hasManuallyPickedCategoryRef = useRef(false);
-  const detectRequestSeqRef = useRef(0);
 
   // "Listing Saya" filter & search state
   const [search, setSearch] = useState('');
@@ -348,41 +347,6 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
     }
   };
 
-  const detectCategoryFromImage = async (imageDataUrl: string) => {
-    if (!imageDataUrl.startsWith('data:image/')) return;
-    const seq = ++detectRequestSeqRef.current;
-    setIsDetectingCategory(true);
-    try {
-      const compactThumb = await recompressDataUrl(imageDataUrl, 320, 0.6);
-      if (seq !== detectRequestSeqRef.current || hasManuallyPickedCategoryRef.current) {
-        return;
-      }
-      const res = await fetch('/api/detect-category', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imageDataUrl: compactThumb }),
-      });
-      if (!res.ok) return;
-      const data = (await res.json()) as {
-        category?: ProductCategory;
-        subCategory?: string;
-        confidence?: 'high' | 'medium' | 'low';
-      };
-      if (seq !== detectRequestSeqRef.current || hasManuallyPickedCategoryRef.current) {
-        return;
-      }
-      if (data.category && CATEGORY_LIST.includes(data.category)) {
-        handleCategoryChange(data.category, data.subCategory);
-      }
-    } catch {
-      // Silently ignore so user can still pick category manually
-    } finally {
-      if (seq === detectRequestSeqRef.current) {
-        setIsDetectingCategory(false);
-      }
-    }
-  };
-
   const handleToggleSize = (sizeVal: string) => {
     setSizes([sizeVal]);
   };
@@ -460,9 +424,6 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
       return;
     }
 
-    const hadNoImagesBefore = uploadedImages.length === 0;
-    let firstCompressedImage: string | null = null;
-
     setPhotoFormError(null);
     setIsProcessingPhoto(true);
     try {
@@ -477,9 +438,6 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
             quality: 0.72,
             maxDataUrlLength: 280_000,
           });
-          if (!firstCompressedImage) {
-            firstCompressedImage = compressed;
-          }
           setUploadedImages((prev) => [...prev, compressed].slice(0, 10));
         } catch (err) {
           setPhotoFormError(
@@ -492,35 +450,19 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
     } finally {
       setIsProcessingPhoto(false);
     }
-
-    if (hadNoImagesBefore && firstCompressedImage && !hasManuallyPickedCategoryRef.current) {
-      void detectCategoryFromImage(firstCompressedImage);
-    }
   };
 
   const handleRemoveUploadedPhoto = (idx: number) => {
-    setUploadedImages((prev) => {
-      const next = prev.filter((_, i) => i !== idx);
-      if (next.length === 0) {
-        detectRequestSeqRef.current += 1;
-        hasManuallyPickedCategoryRef.current = false;
-        setIsDetectingCategory(false);
-      }
-      return next;
-    });
+    setUploadedImages((prev) => prev.filter((_, i) => i !== idx));
   };
 
   const handlePromoteUploadedPhoto = (idx: number) => {
     if (idx <= 0) return;
-    const promoted = uploadedImages[idx];
     setUploadedImages((prev) => {
       const copy = [...prev];
       const [picked] = copy.splice(idx, 1);
       return [picked, ...copy];
     });
-    if (promoted && !hasManuallyPickedCategoryRef.current) {
-      void detectCategoryFromImage(promoted);
-    }
   };
 
   const handleEditPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -695,9 +637,6 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
       setMarketplaceLinkError(null);
       setUploadedImages([]);
       setPhotoFormError(null);
-      detectRequestSeqRef.current += 1;
-      hasManuallyPickedCategoryRef.current = false;
-      setIsDetectingCategory(false);
       setPanjangBaju('');
       setLebarDada('');
       setLebarBahu('');
@@ -1163,25 +1102,12 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
               {/* Step 1: Grouped Category & Sub-Category Dropdowns */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <div className="flex items-center justify-between gap-2 mb-1.5">
-                    <label className="font-semibold text-neutral-800 block">
-                      Kategori Barang
-                    </label>
-                    {isDetectingCategory && (
-                      <span className="inline-flex items-center gap-1 text-[11px] text-neutral-500 font-medium">
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                        <span>Mendeteksi foto...</span>
-                      </span>
-                    )}
-                  </div>
+                  <label className="font-semibold text-neutral-800 block mb-1.5">
+                    Kategori Barang
+                  </label>
                   <select
                     value={category}
-                    onChange={(e) => {
-                      hasManuallyPickedCategoryRef.current = true;
-                      detectRequestSeqRef.current += 1;
-                      setIsDetectingCategory(false);
-                      handleCategoryChange(e.target.value as ProductCategory);
-                    }}
+                    onChange={(e) => handleCategoryChange(e.target.value as ProductCategory)}
                     className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-neutral-900 font-medium focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-900/10 cursor-pointer"
                   >
                     <optgroup label="Fashion">
@@ -1883,26 +1809,35 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
             </div>
           </div>
 
-          {filteredListings.length === 0 ? (
-            <div className="bg-white rounded-3xl border border-neutral-200/80 p-10 text-center space-y-3">
-              <Tag className="w-8 h-8 text-neutral-300 mx-auto" />
-              <p className="text-sm font-semibold text-neutral-800">Belum ada listing di tab ini</p>
-              <p className="text-xs text-neutral-500">
-                Mulai jual barang fashion, elektronik, buku, atau hobi Anda sekarang.
-              </p>
-              {onSwitchSection && (
-                <button
-                  type="button"
-                  onClick={() => onSwitchSection('sell')}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-neutral-900 hover:bg-black text-white text-xs font-semibold rounded-full cursor-pointer whitespace-nowrap"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Jual Barang Sekarang</span>
-                </button>
-              )}
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div
+              key={`inv-tab-${listingTab}`}
+              variants={AROOS_TAB_VARIANTS}
+              initial="initial"
+              animate="animate"
+              exit="exit"
+              transition={AROOS_TAB_TRANSITION}
+            >
+              {filteredListings.length === 0 ? (
+                <div className="bg-white rounded-3xl border border-neutral-200/80 p-10 text-center space-y-3">
+                  <Tag className="w-8 h-8 text-neutral-300 mx-auto" />
+                  <p className="text-sm font-semibold text-neutral-800">Belum ada listing di tab ini</p>
+                  <p className="text-xs text-neutral-500">
+                    Mulai jual barang fashion, elektronik, buku, atau hobi Anda sekarang.
+                  </p>
+                  {onSwitchSection && (
+                    <button
+                      type="button"
+                      onClick={() => onSwitchSection('sell')}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 bg-neutral-900 hover:bg-black text-white text-xs font-semibold rounded-full cursor-pointer whitespace-nowrap"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Jual Barang Sekarang</span>
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {filteredListings.map((p) => {
                 const isVisible = p.isActive !== false;
                 const status = p.listingStatus || 'available';
@@ -2044,8 +1979,10 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                   </div>
                 );
               })}
-            </div>
-          )}
+                </div>
+              )}
+            </motion.div>
+          </AnimatePresence>
         </section>
       )}
 
@@ -2068,23 +2005,25 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
               animate="animate"
               exit="exit"
               transition={AROOS_MODAL_TRANSITION}
-              className="bg-white rounded-3xl max-w-lg w-full shadow-2xl border border-neutral-200 p-4 sm:p-6 space-y-4 max-h-[92dvh] overflow-y-auto my-auto"
+              className="bg-white rounded-3xl max-w-lg w-full shadow-2xl border border-neutral-200 max-h-[92dvh] flex flex-col overflow-hidden my-auto"
               onClick={(e) => e.stopPropagation()}
             >
-            <div className="flex items-center justify-between border-b border-neutral-100 pb-3">
+            <div className="flex items-center justify-between border-b border-neutral-100 px-4 sm:px-6 pt-4 sm:pt-6 pb-3 shrink-0">
               <h3 className="text-sm font-bold text-neutral-900 truncate pr-2">
                 Edit Listing &amp; Foto
               </h3>
               <button
                 type="button"
                 onClick={() => setEditingProduct(null)}
-                className="text-neutral-400 hover:text-neutral-700 cursor-pointer"
+                className="hidden sm:inline-flex p-1.5 text-neutral-400 hover:text-neutral-700 rounded-full hover:bg-neutral-100 cursor-pointer"
+                aria-label="Tutup"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveEdit} className="space-y-4 text-xs">
+            <form onSubmit={handleSaveEdit} className="flex flex-col flex-1 min-h-0 text-xs">
+              <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-4">
               {/* Photo Management in Edit Modal */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
@@ -2549,18 +2488,28 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                 )}
               </div>
 
-              <div className="flex justify-end gap-2 pt-2 border-t border-neutral-100">
+              </div>
+
+              <div className="shrink-0 flex items-center justify-between sm:justify-end gap-2 px-4 sm:px-6 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-5 border-t border-neutral-100 bg-white">
                 <button
                   type="button"
                   onClick={() => setEditingProduct(null)}
-                  className="px-4 py-2 text-neutral-600 hover:text-neutral-900 font-medium cursor-pointer"
+                  className="sm:hidden w-11 h-11 shrink-0 rounded-full bg-neutral-100 hover:bg-neutral-200 active:scale-95 text-neutral-700 flex items-center justify-center transition-all cursor-pointer"
+                  aria-label="Tutup"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingProduct(null)}
+                  className="hidden sm:inline-flex px-4 py-2 text-neutral-600 hover:text-neutral-900 font-medium cursor-pointer"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
                   disabled={isSavingEdit}
-                  className="px-5 py-2 bg-neutral-900 hover:bg-black disabled:opacity-60 text-white font-semibold rounded-full cursor-pointer whitespace-nowrap"
+                  className="flex-1 sm:flex-none px-5 py-2.5 sm:py-2 bg-neutral-900 hover:bg-black disabled:opacity-60 text-white font-semibold rounded-full cursor-pointer whitespace-nowrap"
                 >
                   {isSavingEdit ? 'Menyimpan...' : 'Simpan Perubahan'}
                 </button>

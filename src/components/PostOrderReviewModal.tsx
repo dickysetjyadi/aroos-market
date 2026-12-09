@@ -185,7 +185,7 @@ export const PostOrderReviewModal: React.FC<PostOrderReviewModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="w-9 h-9 flex items-center justify-center text-neutral-400 hover:text-neutral-800 hover:bg-neutral-100 rounded-full transition-colors cursor-pointer shrink-0"
+                className="hidden sm:flex w-9 h-9 items-center justify-center text-neutral-400 hover:text-neutral-800 hover:bg-neutral-100 rounded-full transition-colors cursor-pointer shrink-0"
                 aria-label="Tutup"
               >
                 <X className="w-4 h-4" />
@@ -221,11 +221,19 @@ export const PostOrderReviewModal: React.FC<PostOrderReviewModalProps> = ({
                   Pesananmu sudah diterima. Bagikan penilaian kondisinya untuk membantu pembeli lain.
                 </p>
 
-                <div className="flex flex-col sm:flex-row gap-2.5 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))]">
+                <div className="flex items-center gap-2 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))]">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="sm:hidden w-11 h-11 shrink-0 rounded-2xl bg-neutral-100 hover:bg-neutral-200 active:scale-95 text-neutral-700 flex items-center justify-center transition-all cursor-pointer"
+                    aria-label="Tutup"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
                   <button
                     type="button"
                     onClick={() => setStage('form')}
-                    className="w-full sm:flex-1 min-h-[44px] px-4 py-2.5 bg-neutral-900 hover:bg-black text-white text-xs sm:text-sm font-bold rounded-2xl transition-all active:scale-[0.98] cursor-pointer inline-flex items-center justify-center gap-2 shadow-xs"
+                    className="flex-1 min-h-[44px] px-4 py-2.5 bg-neutral-900 hover:bg-black text-white text-xs sm:text-sm font-bold rounded-2xl transition-all active:scale-[0.98] cursor-pointer inline-flex items-center justify-center gap-2 shadow-xs"
                   >
                     <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
                     <span>Beri Ulasan</span>
@@ -233,7 +241,7 @@ export const PostOrderReviewModal: React.FC<PostOrderReviewModalProps> = ({
                   <button
                     type="button"
                     onClick={onClose}
-                    className="w-full sm:w-auto min-h-[44px] px-4 py-2.5 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-xs font-semibold rounded-2xl transition-colors cursor-pointer"
+                    className="hidden sm:inline-flex w-auto min-h-[44px] px-4 py-2.5 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-xs font-semibold rounded-2xl transition-colors cursor-pointer items-center justify-center"
                   >
                     Nanti Saja
                   </button>
@@ -403,7 +411,15 @@ export const PostOrderReviewModal: React.FC<PostOrderReviewModalProps> = ({
                   <button
                     type="button"
                     onClick={onClose}
-                    className="min-h-[44px] px-4 py-2.5 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-xs font-semibold rounded-2xl cursor-pointer"
+                    className="sm:hidden w-11 h-11 shrink-0 rounded-2xl bg-neutral-100 hover:bg-neutral-200 active:scale-95 text-neutral-700 flex items-center justify-center transition-all cursor-pointer"
+                    aria-label="Tutup"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="hidden sm:inline-flex min-h-[44px] px-4 py-2.5 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-xs font-semibold rounded-2xl cursor-pointer items-center justify-center"
                   >
                     Batal
                   </button>

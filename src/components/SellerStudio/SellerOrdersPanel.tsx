@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
 import {
   Package, Truck, CheckCircle2, Clock, MapPin, Phone,
   MessageSquare, FilePlus2, ListOrdered, AlertCircle, XCircle
@@ -11,6 +12,12 @@ import {
 } from '../../types';
 import { CourierSearchSelect } from '../CourierSearchSelect';
 import { useConfirm } from '../ConfirmDialogContext';
+import {
+  AROOS_COLLAPSE_TRANSITION,
+  AROOS_COLLAPSE_VARIANTS,
+  AROOS_TAB_TRANSITION,
+  AROOS_TAB_VARIANTS,
+} from '../../utils/motionPresets';
 
 interface SellerOrdersPanelProps {
   orders: Order[];
@@ -274,35 +281,56 @@ export const SellerOrdersPanel: React.FC<SellerOrdersPanelProps> = ({
           </button>
         </div>
 
-        {panelTab === 'list' && (
-          <div className="flex items-center gap-1.5 p-1 bg-neutral-100 rounded-2xl border border-neutral-200/60 overflow-x-auto max-w-full no-scrollbar">
-            {[
-              { id: 'all', label: `Semua (${orders.length})` },
-              { id: 'diproses', label: `Perlu Diproses (${orders.filter((o) => o.orderStatus === 'diproses').length})` },
-              { id: 'dikirim', label: `Dikirim (${orders.filter((o) => o.orderStatus === 'dikirim').length})` },
-              { id: 'selesai', label: `Selesai (${orders.filter((o) => o.orderStatus === 'selesai').length})` },
-              { id: 'dibatalkan', label: `Dibatalkan (${orders.filter((o) => o.orderStatus === 'dibatalkan').length})` },
-            ].map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setFilterStatus(tab.id as typeof filterStatus)}
-                className={`px-3 sm:px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
-                  filterStatus === tab.id
-                    ? 'bg-white text-neutral-900 shadow-2xs'
-                    : 'text-neutral-600 hover:text-neutral-900'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-        )}
+        <AnimatePresence initial={false}>
+          {panelTab === 'list' && (
+            <motion.div
+              key="seller-orders-filter-bar"
+              variants={AROOS_COLLAPSE_VARIANTS}
+              initial="initial"
+              animate="animate"
+              exit="exit"
+              transition={AROOS_COLLAPSE_TRANSITION}
+              className="overflow-hidden max-w-full"
+            >
+              <div className="flex items-center gap-1.5 p-1 bg-neutral-100 rounded-2xl border border-neutral-200/60 overflow-x-auto max-w-full no-scrollbar">
+                {[
+                  { id: 'all', label: `Semua (${orders.length})` },
+                  { id: 'diproses', label: `Perlu Diproses (${orders.filter((o) => o.orderStatus === 'diproses').length})` },
+                  { id: 'dikirim', label: `Dikirim (${orders.filter((o) => o.orderStatus === 'dikirim').length})` },
+                  { id: 'selesai', label: `Selesai (${orders.filter((o) => o.orderStatus === 'selesai').length})` },
+                  { id: 'dibatalkan', label: `Dibatalkan (${orders.filter((o) => o.orderStatus === 'dibatalkan').length})` },
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setFilterStatus(tab.id as typeof filterStatus)}
+                    className={`px-3 sm:px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                      filterStatus === tab.id
+                        ? 'bg-white text-neutral-900 shadow-2xs'
+                        : 'text-neutral-600 hover:text-neutral-900'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
 
-      {/* Tab 1: Orders List */}
+      {/* Tab 1 & 2 Smooth Transition */}
+      <AnimatePresence mode="wait" initial={false}>
       {panelTab === 'list' && (
-        <div className="space-y-4">
+        <motion.div
+          key={`seller-orders-tab-list-${filterStatus}`}
+          variants={AROOS_TAB_VARIANTS}
+          initial="initial"
+          animate="animate"
+          exit="exit"
+          transition={AROOS_TAB_TRANSITION}
+          className="space-y-4"
+        >
           {filteredOrders.length === 0 ? (
             <div className="bg-white rounded-3xl border border-neutral-200/80 p-12 text-center space-y-2.5">
               <Package className="w-9 h-9 text-neutral-300 mx-auto" />
@@ -518,12 +546,20 @@ export const SellerOrdersPanel: React.FC<SellerOrdersPanelProps> = ({
               );
             })
           )}
-        </div>
+        </motion.div>
       )}
 
       {/* Tab 2: Input Manual (Resi Entry Form) */}
       {panelTab === 'input' && (
-        <section className="bg-white rounded-3xl border border-neutral-200/80 shadow-xs overflow-hidden max-w-2xl mx-auto">
+        <motion.section
+          key="seller-orders-tab-input"
+          variants={AROOS_TAB_VARIANTS}
+          initial="initial"
+          animate="animate"
+          exit="exit"
+          transition={AROOS_TAB_TRANSITION}
+          className="bg-white rounded-3xl border border-neutral-200/80 shadow-xs overflow-hidden max-w-2xl mx-auto"
+        >
           <div className="px-5 sm:px-7 py-5 border-b border-neutral-100">
             <h3 className="text-sm sm:text-base font-bold text-neutral-900">
               Input Manual Resi Pengiriman
@@ -633,8 +669,9 @@ export const SellerOrdersPanel: React.FC<SellerOrdersPanelProps> = ({
               </form>
             )}
           </div>
-        </section>
+        </motion.section>
       )}
+      </AnimatePresence>
     </div>
   );
 };

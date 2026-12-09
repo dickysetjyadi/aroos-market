@@ -3,7 +3,8 @@ import { motion, AnimatePresence, useMotionValue, useTransform, animate, PanInfo
 import {
   X, Send, Image as ImageIcon, Search, ChevronLeft, CheckCheck,
   Tag, ExternalLink, CheckCircle2, Clock, Mail, Pin, PinOff,
-  Trash2, RotateCcw, MapPin, Copy, Check, Handshake, XCircle, Flag, Star
+  Trash2, RotateCcw, MapPin, Copy, Check, Handshake, XCircle, Flag, Star,
+  ZoomIn, ZoomOut, Store
 } from 'lucide-react';
 import {
   BuyerReview,
@@ -24,6 +25,7 @@ import {
   getRoleInConversation,
   getUnreadCountForUser,
   markChatMessagesAsReadInFirestore,
+  sanitizeFirestoreId,
   saveConversationInFirestore,
   sendChatMessageInFirestore,
   subscribeToConversationMessages,
@@ -50,7 +52,6 @@ import {
   AROOS_MODAL_TRANSITION,
   AROOS_MODAL_VARIANTS,
 } from '../utils/motionPresets';
-import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 
 interface ChatAvatarProps {
   value?: string;
@@ -386,13 +387,17 @@ const SwipeableConversationRow: React.FC<SwipeableConversationRowProps> = ({
           </div>
         </div>
 
-        <div className="relative w-12 h-12 rounded-xl overflow-hidden bg-neutral-100 shrink-0 border border-neutral-200/80 shadow-2xs">
-          <img
-            src={conv.product.image}
-            alt=""
-            className="w-full h-full object-cover"
-            referrerPolicy="no-referrer"
-          />
+        <div className="relative w-12 h-12 rounded-xl overflow-hidden bg-neutral-100 shrink-0 border border-neutral-200/80 shadow-2xs flex items-center justify-center">
+          {conv.product.image ? (
+            <img
+              src={conv.product.image}
+              alt=""
+              className="w-full h-full object-cover"
+              referrerPolicy="no-referrer"
+            />
+          ) : (
+            <Store className="w-5 h-5 text-neutral-400" />
+          )}
         </div>
       </motion.div>
     </motion.div>
@@ -402,7 +407,9 @@ const SwipeableConversationRow: React.FC<SwipeableConversationRowProps> = ({
 interface ChatModalProps {
   isOpen: boolean;
   onClose: () => void;
+  initialConversationId?: string | null;
   initialStoreName?: string;
+  initialSellerId?: string | null;
   initialProductContext?: ChatProductContext | null;
   initialOpenOffer?: boolean;
   userProfile: UserProfile;
@@ -454,7 +461,9 @@ const DEMO_BUYER_SEED_CONVS: ChatConversation[] = INITIAL_CHAT_CONVERSATIONS.map
 export const ChatModal: React.FC<ChatModalProps> = ({
   isOpen,
   onClose,
+  initialConversationId = null,
   initialStoreName,
+  initialSellerId = null,
   initialProductContext = null,
   initialOpenOffer = false,
   userProfile,
@@ -473,7 +482,17 @@ export const ChatModal: React.FC<ChatModalProps> = ({
   users = [],
 }) => {
   const confirm = useConfirm();
-  useBodyScrollLock(isOpen);
+  const [isMobileLayout, setIsMobileLayout] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(max-width: 639px)');
+    const sync = () => setIsMobileLayout(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
 
   const [liveConversations, setLiveConversations] = useState<ChatConversation[]>(
     () => sharedConversations ?? []
@@ -502,8 +521,12 @@ export const ChatModal: React.FC<ChatModalProps> = ({
   // Offer & Counter-Offer Dialog States
   const [isOfferOpen, setIsOfferOpen] = useState<boolean>(false);
   const [offerPriceInput, setOfferPriceInput] = useState<string>('');
+  const [isSubmittingOffer, setIsSubmittingOffer] = useState<boolean>(false);
+  const [offerError, setOfferError] = useState<string | null>(null);
   const [isCounterOpen, setIsCounterOpen] = useState<boolean>(false);
   const [counterPriceInput, setCounterPriceInput] = useState<string>('');
+  const [isSubmittingCounter, setIsSubmittingCounter] = useState<boolean>(false);
+  const [counterError, setCounterError] = useState<string | null>(null);
 
   // Quick Address Modal State ("Alamat Saya")
   const [isAddressModalOpen, setIsAddressModalOpen] = useState<boolean>(false);
@@ -543,6 +566,19 @@ export const ChatModal: React.FC<ChatModalProps> = ({
   const [presenceMap, setPresenceMap] = useState<Record<string, UserPresence>>({});
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [chatLightboxImage, setChatLightboxImage] = useState<string | null>(null);
+  const [isLightboxZoomed, setIsLightboxZoomed] = useState<boolean>(false);
+
+  useEffect(() => {
+    setIsLightboxZoomed(false);
+    if (!chatLightboxImage) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setChatLightboxImage(null);
+      }
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [chatLightboxImage]);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -698,6 +734,11 @@ export const ChatModal: React.FC<ChatModalProps> = ({
     if (window.innerWidth < 640 && mobileView !== 'chat') return;
     if (skipAutoReadConvIdRef.current === activeConversation.id) return;
 
+    const isDraftConv =
+      draftConversation?.id === activeConversation.id &&
+      !liveConversations.some((c) => c.id === activeConversation.id);
+    if (isDraftConv) return;
+
     const unread = getUnreadCountForUser(activeConversation, userProfile);
     const role = getRoleInConversation(activeConversation, userProfile);
     if (unread > 0) {
@@ -709,12 +750,18 @@ export const ChatModal: React.FC<ChatModalProps> = ({
       setLiveConversations((prev) =>
         prev.map((c) => (c.id === activeConversation.id ? { ...c, ...patch } : c))
       );
-      void updateConversationInFirestore(activeConversation.id, patch, activeConversation);
+      void updateConversationInFirestore(activeConversation.id, patch, activeConversation, {
+        skipIfQuotaExhausted: true,
+      }).catch(() => {});
     }
 
+    const seedMsgIds = new Set(
+      (INITIAL_CHAT_MESSAGES[activeConversation.id] || []).map((m) => m.id)
+    );
     const currentMsgs = messagesByConv[activeConversation.id] || [];
     const unreadIncomingIds = currentMsgs
       .filter((m) => {
+        if (seedMsgIds.has(m.id)) return false;
         const isOwn =
           m.senderId && userProfile.id
             ? m.senderId === userProfile.id
@@ -733,9 +780,11 @@ export const ChatModal: React.FC<ChatModalProps> = ({
           idSet.has(m.id) ? { ...m, isRead: true } : m
         ),
       }));
-      void markChatMessagesAsReadInFirestore(activeConversation.id, unreadIncomingIds);
+      void markChatMessagesAsReadInFirestore(activeConversation.id, unreadIncomingIds).catch(
+        () => {}
+      );
     }
-  }, [isOpen, activeConversation, mobileView, userProfile, messagesByConv]);
+  }, [isOpen, activeConversation, draftConversation, liveConversations, mobileView, userProfile, messagesByConv]);
 
   // Handle opening with a specific product inquiry or store name
   useEffect(() => {
@@ -744,20 +793,36 @@ export const ChatModal: React.FC<ChatModalProps> = ({
       skipAutoReadConvIdRef.current = null;
       setDraftConversation(null);
       setIsOfferOpen(false);
+      setIsCounterOpen(false);
+      setOfferError(null);
+      setCounterError(null);
+      setIsSubmittingOffer(false);
+      setIsSubmittingCounter(false);
       return;
     }
     if (!userProfile.isRegistered) return;
 
-    const contextKey = initialProductContext
-      ? `prod:${initialProductContext.id}:${userProfile.id || ''}:${initialOpenOffer ? 'offer' : 'chat'}`
-      : initialStoreName
-        ? `store:${initialStoreName}:${userProfile.id || ''}`
-        : `inbox:${userProfile.id || ''}`;
+    const contextKey = initialConversationId
+      ? `conv:${initialConversationId}:${userProfile.id || ''}`
+      : initialProductContext
+        ? `prod:${initialProductContext.id}:${userProfile.id || ''}:${initialOpenOffer ? 'offer' : 'chat'}`
+        : (initialStoreName || initialSellerId)
+          ? `store:${initialStoreName || ''}:${initialSellerId || ''}:${userProfile.id || ''}`
+          : `inbox:${userProfile.id || ''}`;
 
     if (handledOpenContextRef.current === contextKey) return;
     handledOpenContextRef.current = contextKey;
 
-    if (initialProductContext) {
+    if (initialConversationId) {
+      const targetConv = conversations.find((c) => c.id === initialConversationId);
+      if (targetConv) {
+        setDraftConversation(null);
+        setActiveConvId(targetConv.id);
+        setMobileView('chat');
+      } else {
+        setMobileView(window.innerWidth < 640 ? 'inbox' : 'chat');
+      }
+    } else if (initialProductContext) {
       const targetProd = products.find((p) => p.id === initialProductContext.id);
       const isOwn =
         (targetProd && isProductOwnedByUser(targetProd, userProfile)) ||
@@ -809,8 +874,9 @@ export const ChatModal: React.FC<ChatModalProps> = ({
         return;
       }
 
-      // Resolve sellerId accurately
-      const matchedSellerUser = getAllUsersFromDb().find((u) => {
+      // Resolve sellerId accurately across live public profiles and local DB
+      const knownUsers = [...users, ...getAllUsersFromDb()];
+      const matchedSellerUser = knownUsers.find((u) => {
         const uBrand = normalizeIdentityKey(u.sellerProfile?.brandName);
         const uName = normalizeIdentityKey(u.name);
         const targetBrand = normalizeIdentityKey(initialProductContext.brand);
@@ -854,24 +920,102 @@ export const ChatModal: React.FC<ChatModalProps> = ({
       const isTargetSold =
         targetProd?.listingStatus === 'sold' || (targetProd ? targetProd.stock <= 0 : false);
       if (initialOpenOffer && !isTargetSold) {
+        setOfferError(null);
         setOfferPriceInput(String(initialProductContext.price));
         setIsOfferOpen(true);
       }
-    } else if (initialStoreName) {
+    } else if (initialStoreName || initialSellerId) {
       const storeKey = normalizeIdentityKey(initialStoreName);
-      const matched = conversations.find(
-        (c) => normalizeIdentityKey(c.storeName) === storeKey
+      const sellerKey = (initialSellerId || '').trim();
+      const knownUsers = [...users, ...getAllUsersFromDb()];
+      const matchedTargetUser = knownUsers.find((u) => {
+        if (sellerKey && u.id === sellerKey) return true;
+        if (!storeKey) return false;
+        return (
+          normalizeIdentityKey(u.sellerProfile?.brandName) === storeKey ||
+          normalizeIdentityKey(u.name) === storeKey
+        );
+      });
+      const matchedProdForStore = products.find((p) => {
+        if (sellerKey && p.sellerId === sellerKey) return true;
+        if (!storeKey) return false;
+        return (
+          normalizeIdentityKey(p.sellerBrandName) === storeKey ||
+          normalizeIdentityKey(p.brand) === storeKey
+        );
+      });
+      const resolvedTargetId =
+        sellerKey || matchedTargetUser?.id || matchedProdForStore?.sellerId || undefined;
+      const displayStoreName =
+        (
+          initialStoreName ||
+          matchedTargetUser?.sellerProfile?.brandName ||
+          matchedTargetUser?.name ||
+          'Penjual'
+        ).trim() || 'Penjual';
+
+      const inquiryProdId = `store-${sanitizeFirestoreId(resolvedTargetId || storeKey || 'toko').slice(0, 56)}`;
+      const deterministicStoreConvId = buildConversationId(
+        inquiryProdId,
+        userProfile.id || 'buyer'
       );
+
+      const matched = conversations.find((c) => {
+        if (c.id === deterministicStoreConvId) return true;
+        if (
+          resolvedTargetId &&
+          (c.sellerId === resolvedTargetId ||
+            c.buyerId === resolvedTargetId ||
+            c.product?.sellerId === resolvedTargetId)
+        ) {
+          return true;
+        }
+        return Boolean(storeKey && normalizeIdentityKey(c.storeName) === storeKey);
+      });
+
       if (matched) {
+        setDraftConversation(null);
         setActiveConvId(matched.id);
         setMobileView('chat');
       } else {
-        setMobileView(window.innerWidth < 640 ? 'inbox' : 'chat');
+        const nowIso = new Date().toISOString();
+        const storeAvatarImg = matchedTargetUser?.avatarUrl || '';
+        const newConv: ChatConversation = {
+          id: deterministicStoreConvId,
+          storeId: displayStoreName.slice(0, 128),
+          storeName: displayStoreName.slice(0, 100),
+          storeAvatar: storeAvatarImg || displayStoreName.slice(0, 2).toUpperCase(),
+          buyerId: userProfile.id,
+          buyerName: userProfile.name || 'Pembeli',
+          sellerId: resolvedTargetId,
+          onlineStatus: 'Aktif di AROOS',
+          product: {
+            id: inquiryProdId,
+            name: `Chat Toko · ${displayStoreName}`.slice(0, 200),
+            price: 0,
+            image: storeAvatarImg,
+            brand: displayStoreName.slice(0, 100),
+            sellerId: resolvedTargetId,
+            status: 'Tersedia',
+          },
+          offerStatus: null,
+          itemStatus: 'Tersedia',
+          lastMessage: '',
+          lastTimestamp: 'Baru saja',
+          unreadCount: 0,
+          buyerUnreadCount: 0,
+          sellerUnreadCount: 0,
+          createdAtIso: nowIso,
+          updatedAtIso: nowIso,
+        };
+        setDraftConversation(newConv);
+        setActiveConvId(deterministicStoreConvId);
+        setMobileView('chat');
       }
     } else {
       setMobileView(window.innerWidth < 640 ? 'inbox' : 'chat');
     }
-  }, [isOpen, initialProductContext, initialOpenOffer, initialStoreName, userProfile, products, conversations, onNotifyUser]);
+  }, [isOpen, initialConversationId, initialProductContext, initialOpenOffer, initialStoreName, initialSellerId, userProfile, products, users, conversations, onNotifyUser]);
 
   // Auto scroll messages
   const activeMessages = activeConversation ? messagesByConv[activeConversation.id] || [] : [];
@@ -940,6 +1084,25 @@ export const ChatModal: React.FC<ChatModalProps> = ({
   const contextualSuggestions = useMemo(() => {
     if (!activeConversation) return [];
     const prod = activeFullProduct;
+    const isStoreInquiry =
+      activeConversation.product.id.startsWith('store-') ||
+      activeConversation.product.price <= 0;
+
+    if (isStoreInquiry) {
+      if (activeRole === 'seller') {
+        return [
+          'Halo kak! Ada yang bisa dibantu dari etalase kami?',
+          'Semua item yang tampil masih ready ya kak.',
+          'Boleh kabari item mana yang lagi dicari kak.',
+        ];
+      }
+      return [
+        'Halo kak, mau tanya soal produk di tokonya.',
+        'Item yang di etalase masih ready stok kak?',
+        'Pengiriman dari kota mana ya kak?',
+      ];
+    }
+
     const stock = prod?.stock ?? 1;
     const isSold = prod?.listingStatus === 'sold' || stock <= 0 || activeConversation.itemStatus === 'Sold Out';
     const condition = prod?.condition || 'Pre-loved';
@@ -1053,7 +1216,9 @@ export const ChatModal: React.FC<ChatModalProps> = ({
           r === 'seller'
             ? { sellerUnreadCount: 0, unreadCount: 0 }
             : { buyerUnreadCount: 0, unreadCount: 0 };
-        void updateConversationInFirestore(c.id, patch, c);
+        void updateConversationInFirestore(c.id, patch, c, {
+          skipIfQuotaExhausted: true,
+        }).catch(() => {});
 
         const loadedMsgs = messagesByConv[c.id] || [];
         const unreadIds = loadedMsgs
@@ -1068,7 +1233,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
           })
           .map((m) => m.id);
         if (unreadIds.length > 0) {
-          void markChatMessagesAsReadInFirestore(c.id, unreadIds);
+          void markChatMessagesAsReadInFirestore(c.id, unreadIds).catch(() => {});
         }
 
         return { ...c, ...patch };
@@ -1094,7 +1259,9 @@ export const ChatModal: React.FC<ChatModalProps> = ({
 
     skipAutoReadConvIdRef.current = convId;
     setLiveConversations((prev) => prev.map((c) => (c.id === convId ? { ...c, ...patch } : c)));
-    void updateConversationInFirestore(convId, patch, conv);
+    void updateConversationInFirestore(convId, patch, conv, {
+      skipIfQuotaExhausted: true,
+    }).catch(() => {});
 
     if (window.innerWidth < 640) {
       setMobileView('inbox');
@@ -1117,7 +1284,9 @@ export const ChatModal: React.FC<ChatModalProps> = ({
       return;
     }
     setLiveConversations((prev) => prev.map((c) => (c.id === convId ? { ...c, ...patch } : c)));
-    void updateConversationInFirestore(convId, patch);
+    void updateConversationInFirestore(convId, patch, target, {
+      skipIfQuotaExhausted: true,
+    }).catch(() => {});
   };
 
   const handleRemoveConversation = (convId: string) => {
@@ -1146,7 +1315,9 @@ export const ChatModal: React.FC<ChatModalProps> = ({
 
     const uid = userProfile.id || 'guest';
     const nextHiddenBy = Array.from(new Set([...(removedConv.hiddenBy || []), uid]));
-    void updateConversationInFirestore(convId, { hiddenBy: nextHiddenBy });
+    void updateConversationInFirestore(convId, { hiddenBy: nextHiddenBy }, removedConv, {
+      skipIfQuotaExhausted: true,
+    }).catch(() => {});
 
     const remaining = conversations.filter((c) => c.id !== convId);
     setLiveConversations(remaining);
@@ -1168,7 +1339,9 @@ export const ChatModal: React.FC<ChatModalProps> = ({
     const { conv, index } = lastRemovedChat;
     const uid = userProfile.id || 'guest';
     const nextHiddenBy = (conv.hiddenBy || []).filter((id) => id !== uid);
-    void updateConversationInFirestore(conv.id, { hiddenBy: nextHiddenBy });
+    void updateConversationInFirestore(conv.id, { hiddenBy: nextHiddenBy }, conv, {
+      skipIfQuotaExhausted: true,
+    }).catch(() => {});
 
     setLiveConversations((prev) => {
       if (prev.some((c) => c.id === conv.id)) return prev;
@@ -1221,6 +1394,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
       convPatch?: Partial<ChatConversation>;
       notifyTitle?: string;
       notifyMessage?: string;
+      onError?: (errMsg: string) => void;
     }
   ): Promise<boolean> => {
     if (!activeConversation) return false;
@@ -1318,17 +1492,35 @@ export const ChatModal: React.FC<ChatModalProps> = ({
           prev.map((c) => (c.id === currentConvId ? prevConversation : c))
         );
       }
-      setComposerError(
+      const errMsg =
         err instanceof Error
           ? err.message
-          : 'Pesan gagal dikirim ke server. Periksa koneksi internet Anda.'
-      );
+          : 'Pesan gagal dikirim ke server. Periksa koneksi internet Anda.';
+      if (options?.onError) {
+        options.onError(errMsg);
+      } else {
+        setComposerError(errMsg);
+      }
       return false;
     }
 
     if (onNotifyUser) {
-      const targetUserId =
-        role === 'seller' ? prevConversation.buyerId : prevConversation.sellerId;
+      let targetUserId =
+        role === 'seller'
+          ? prevConversation.buyerId
+          : prevConversation.sellerId || prevConversation.product?.sellerId;
+      if (role === 'buyer' && !targetUserId) {
+        const matchedProdSeller = products.find(
+          (p) => p.id === prevConversation.product.id
+        )?.sellerId;
+        const storeKey = normalizeIdentityKey(prevConversation.storeName);
+        const matchedUser = [...users, ...getAllUsersFromDb()].find((u) => {
+          const uBrand = normalizeIdentityKey(u.sellerProfile?.brandName);
+          const uName = normalizeIdentityKey(u.name);
+          return Boolean(storeKey && (uBrand === storeKey || uName === storeKey));
+        });
+        targetUserId = matchedProdSeller || matchedUser?.id;
+      }
       const targetBrand = role === 'buyer' ? prevConversation.storeName : undefined;
       if (targetUserId || targetBrand) {
         onNotifyUser({
@@ -1339,6 +1531,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
           message:
             options?.notifyMessage ||
             `${prevConversation.product.name}: ${text.replace(/\n+/g, ' ').slice(0, 140)}`,
+          actionUrl: currentConvId,
           recipientUserId: targetUserId,
           recipientBrandName: targetBrand,
           targetRole: role === 'seller' ? 'buyer' : 'seller',
@@ -1478,6 +1671,14 @@ export const ChatModal: React.FC<ChatModalProps> = ({
   const handleSaveAndSendAddress = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!addrName.trim() || !addrPhone.trim() || !addrCity.trim() || !addrFull.trim()) return;
+
+    const ok = await confirm({
+      title: 'Simpan & Kirim Alamat',
+      message: `Simpan alamat ${addrCity.trim()} ke profil dan kirim ke chat sekarang?`,
+      confirmLabel: 'Simpan & Kirim',
+    });
+    if (!ok) return;
+
     setAddrSaving(true);
     try {
       const payload = {
@@ -1514,10 +1715,15 @@ export const ChatModal: React.FC<ChatModalProps> = ({
   // Buyer submits offer -> ALWAYS 'pending' until seller accepts/rejects/counters
   const handleMakeOffer = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingOffer) return;
     const offeredNum = Number(offerPriceInput.replace(/\D/g, ''));
-    if (!offeredNum || offeredNum <= 0 || !activeConversation) return;
-    if (activeRole !== 'buyer') return;
+    if (!offeredNum || offeredNum <= 0) {
+      setOfferError('Masukkan nominal tawaran yang valid.');
+      return;
+    }
+    if (!activeConversation || activeRole !== 'buyer') return;
 
+    setOfferError(null);
     const ok = await confirm({
       title: 'Ajukan Tawaran Harga',
       message: `Kirim tawaran Rp ${offeredNum.toLocaleString('id-ID')} untuk "${activeConversation.product.name}"? Penjual akan memutuskan menerima, menolak, atau memberi harga balasan.`,
@@ -1525,22 +1731,29 @@ export const ChatModal: React.FC<ChatModalProps> = ({
     });
     if (!ok) return;
 
-    const sent = await sendMessageCore(`Menawar Rp ${offeredNum.toLocaleString('id-ID')}`, {
-      messageType: 'offer',
-      offerAmount: offeredNum,
-      offerStatus: 'pending',
-      convPatch: {
+    setIsSubmittingOffer(true);
+    try {
+      const sent = await sendMessageCore(`Menawar Rp ${offeredNum.toLocaleString('id-ID')}`, {
+        messageType: 'offer',
+        offerAmount: offeredNum,
         offerStatus: 'pending',
-        offeredPrice: offeredNum,
-        offerUpdatedBy: 'buyer',
-      },
-      notifyTitle: `Tawaran Masuk Rp ${offeredNum.toLocaleString('id-ID')}`,
-      notifyMessage: `${userProfile.name || 'Pembeli'} menawar "${activeConversation.product.name}". Buka chat untuk merespons.`,
-    });
+        convPatch: {
+          offerStatus: 'pending',
+          offeredPrice: offeredNum,
+          offerUpdatedBy: 'buyer',
+        },
+        notifyTitle: `Tawaran Masuk Rp ${offeredNum.toLocaleString('id-ID')}`,
+        notifyMessage: `${userProfile.name || 'Pembeli'} menawar "${activeConversation.product.name}". Buka chat untuk merespons.`,
+        onError: (errMsg) => setOfferError(errMsg),
+      });
 
-    if (sent) {
-      setIsOfferOpen(false);
-      setOfferPriceInput('');
+      if (sent) {
+        setOfferError(null);
+        setOfferPriceInput('');
+        setIsOfferOpen(false);
+      }
+    } finally {
+      setIsSubmittingOffer(false);
     }
   };
 
@@ -1616,10 +1829,15 @@ export const ChatModal: React.FC<ChatModalProps> = ({
   // Seller sends Counter-Offer price
   const handleSubmitCounterOffer = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingCounter) return;
     if (!activeConversation || activeRole !== 'seller') return;
     const counterNum = Number(counterPriceInput.replace(/\D/g, ''));
-    if (!counterNum || counterNum <= 0) return;
+    if (!counterNum || counterNum <= 0) {
+      setCounterError('Masukkan nominal harga balasan yang valid.');
+      return;
+    }
 
+    setCounterError(null);
     const ok = await confirm({
       title: 'Kirim Harga Balasan',
       message: `Ajukan harga balasan Rp ${counterNum.toLocaleString('id-ID')} ke pembeli?`,
@@ -1627,6 +1845,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
     });
     if (!ok) return;
 
+    setIsSubmittingCounter(true);
     const pendingMsgs = activeMessages.filter(
       (m) => m.messageType === 'offer' && m.offerStatus === 'pending'
     );
@@ -1642,41 +1861,47 @@ export const ChatModal: React.FC<ChatModalProps> = ({
     }));
 
     try {
-      await Promise.all(
-        pendingMsgs.map((m) =>
-          updateChatMessageOfferStatusInFirestore(activeConversation.id, m.id, 'countered')
-        )
-      );
-    } catch (err) {
-      setMessagesByConv((prev) => ({
-        ...prev,
-        [activeConversation.id]: (prev[activeConversation.id] || []).map((m) => {
-          const orig = prevMsgsSnapshot.find((s) => s.id === m.id);
-          return orig ? { ...m, offerStatus: orig.status } : m;
-        }),
-      }));
-      setComposerError(
-        err instanceof Error ? err.message : 'Gagal memperbarui status tawaran di server.'
-      );
-      return;
-    }
+      try {
+        await Promise.all(
+          pendingMsgs.map((m) =>
+            updateChatMessageOfferStatusInFirestore(activeConversation.id, m.id, 'countered')
+          )
+        );
+      } catch (err) {
+        setMessagesByConv((prev) => ({
+          ...prev,
+          [activeConversation.id]: (prev[activeConversation.id] || []).map((m) => {
+            const orig = prevMsgsSnapshot.find((s) => s.id === m.id);
+            return orig ? { ...m, offerStatus: orig.status } : m;
+          }),
+        }));
+        setCounterError(
+          err instanceof Error ? err.message : 'Gagal memperbarui status tawaran di server.'
+        );
+        return;
+      }
 
-    const sent = await sendMessageCore(`Menawarkan harga balasan Rp ${counterNum.toLocaleString('id-ID')}`, {
-      messageType: 'counter_offer',
-      counterAmount: counterNum,
-      offerStatus: 'countered',
-      convPatch: {
+      const sent = await sendMessageCore(`Menawarkan harga balasan Rp ${counterNum.toLocaleString('id-ID')}`, {
+        messageType: 'counter_offer',
+        counterAmount: counterNum,
         offerStatus: 'countered',
-        counterPrice: counterNum,
-        offerUpdatedBy: 'seller',
-      },
-      notifyTitle: `Harga Balasan Rp ${counterNum.toLocaleString('id-ID')}`,
-      notifyMessage: `${activeConversation.storeName} membalas tawaran Anda untuk ${activeConversation.product.name}.`,
-    });
+        convPatch: {
+          offerStatus: 'countered',
+          counterPrice: counterNum,
+          offerUpdatedBy: 'seller',
+        },
+        notifyTitle: `Harga Balasan Rp ${counterNum.toLocaleString('id-ID')}`,
+        notifyMessage: `${activeConversation.storeName} membalas tawaran Anda untuk ${activeConversation.product.name}.`,
+        onError: (errMsg) => setCounterError(errMsg),
+      });
 
-    if (sent) {
-      setIsCounterOpen(false);
-      setCounterPriceInput('');
+      if (sent) {
+        setCounterError(null);
+        setCounterPriceInput('');
+        setIsCounterOpen(false);
+      }
+    } finally {
+      setIsSubmittingCounter(false);
     }
   };
 
@@ -1837,6 +2062,14 @@ export const ChatModal: React.FC<ChatModalProps> = ({
     }
 
     const dealPrice = activeConversation.offeredPrice || activeConversation.product.price;
+    const methodLabelPreview = dealPaymentMethod === 'cod' ? 'COD / Ketemuan' : 'Transfer Langsung';
+    const ok = await confirm({
+      title: 'Catat Kesepakatan Deal',
+      message: `Catat deal Rp ${dealPrice.toLocaleString('id-ID')} (${methodLabelPreview})? Stok produk akan langsung berkurang.`,
+      confirmLabel: 'Catat Deal',
+    });
+    if (!ok) return;
+
     const resolvedBuyerId =
       activeConversation.buyerId || (activeRole === 'buyer' ? userProfile.id : undefined);
     const resolvedBuyerEmail = activeRole === 'buyer' ? userProfile.email : undefined;
@@ -2050,67 +2283,40 @@ export const ChatModal: React.FC<ChatModalProps> = ({
     ? activeConversation.offeredPrice || activeConversation.product.price
     : 0;
 
-  return (
-    <AnimatePresence>
-      {isOpen && (
-        <motion.div
-          key="chat-modal-backdrop"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={AROOS_BACKDROP_TRANSITION}
-          className="fixed inset-0 z-50 overflow-hidden bg-neutral-950/60 backdrop-blur-sm flex items-center justify-center p-0 sm:p-3 lg:p-5 select-none"
-          onClick={onClose}
-        >
-          <motion.div
-            key="chat-modal-panel"
-            variants={AROOS_MODAL_VARIANTS}
-            initial="initial"
-            animate="animate"
-            exit="exit"
-            transition={AROOS_MODAL_TRANSITION}
-            className="relative bg-white text-neutral-900 w-full max-w-[1440px] h-[100dvh] sm:h-[92vh] sm:rounded-3xl shadow-2xl overflow-hidden border border-neutral-200/90 flex flex-col font-sans"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex-1 flex overflow-hidden">
-              {/* LEFT COLUMN: INBOX */}
-              <div
-                className={`w-full sm:w-[270px] md:w-[300px] lg:w-[330px] bg-neutral-50/70 border-r border-neutral-200/80 flex flex-col shrink-0 ${
-                  mobileView === 'chat' ? 'hidden sm:flex' : 'flex'
-                }`}
-              >
+  const inboxColumnContent = (
+    <>
                 {/* Inbox Header */}
-                <div className="p-4 sm:p-5 bg-white border-b border-neutral-200/80 flex items-center justify-between gap-2 shrink-0">
+                <div className="px-3.5 py-2 sm:px-4 sm:py-3.5 bg-white border-b border-neutral-200/80 flex items-center justify-between gap-2 shrink-0">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <h2 className="text-base sm:text-lg font-bold tracking-tight text-neutral-900">
+                    <div className="flex items-center gap-1.5 sm:gap-2">
+                      <h2 className="text-sm sm:text-base font-bold tracking-tight text-neutral-900">
                         Chat
                       </h2>
                       {totalUnreadCount > 0 ? (
-                        <span className="px-2 py-0.5 bg-red-600 text-white rounded-full text-[10px] font-bold tabular-nums whitespace-nowrap">
+                        <span className="px-1.5 py-0.5 bg-red-600 text-white rounded-full text-[10px] font-bold tabular-nums whitespace-nowrap">
                           {totalUnreadCount} baru
                         </span>
                       ) : (
-                        <span className="px-2 py-0.5 bg-neutral-100 text-neutral-600 rounded-full text-[11px] font-semibold tabular-nums">
+                        <span className="px-1.5 py-0.5 bg-neutral-100 text-neutral-600 rounded-full text-[10px] sm:text-[11px] font-semibold tabular-nums">
                           {conversations.length}
                         </span>
                       )}
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-1 shrink-0">
                     {totalUnreadCount > 0 && (
                       <button
                         type="button"
                         onClick={handleMarkAllAsRead}
-                        className="px-2.5 py-1 text-[11px] font-semibold text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100 rounded-full transition-colors cursor-pointer whitespace-nowrap"
+                        className="px-2 py-1 text-[11px] font-semibold text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100 rounded-full transition-colors cursor-pointer whitespace-nowrap"
                       >
                         Baca semua
                       </button>
                     )}
                     <button
                       onClick={onClose}
-                      className="p-2 text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100 rounded-full transition-colors cursor-pointer sm:hidden"
+                      className="p-1.5 -mr-1 text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100 rounded-full transition-colors cursor-pointer sm:hidden"
                       aria-label="Tutup"
                     >
                       <X className="w-4 h-4" />
@@ -2119,22 +2325,22 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                 </div>
 
                 {/* Search + Role Tabs + Unread Toggle */}
-                <div className="p-3 bg-white/80 border-b border-neutral-200/60 space-y-2">
-                  <div className="flex items-center gap-2">
+                <div className="px-3 py-2 sm:p-3 bg-white/80 border-b border-neutral-200/60 space-y-1.5 sm:space-y-2">
+                  <div className="flex items-center gap-1.5 sm:gap-2">
                     <div className="relative flex-1">
-                      <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
+                      <Search className="w-3.5 h-3.5 absolute left-2.5 sm:left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
                       <input
                         type="text"
                         value={inboxSearch}
                         onChange={(e) => setInboxSearch(e.target.value)}
                         placeholder="Cari toko, pembeli, produk..."
-                        className="w-full bg-neutral-100/80 hover:bg-neutral-100 focus:bg-white text-xs text-neutral-900 pl-8 pr-3 py-2 rounded-xl placeholder:text-neutral-400 border border-transparent focus:border-neutral-300 focus:outline-none transition-all"
+                        className="w-full bg-neutral-100/80 hover:bg-neutral-100 focus:bg-white text-xs text-neutral-900 pl-8 pr-3 py-1.5 sm:py-2 rounded-xl placeholder:text-neutral-400 border border-transparent focus:border-neutral-300 focus:outline-none transition-all"
                       />
                     </div>
                     <button
                       type="button"
                       onClick={() => setOnlyUnread((prev) => !prev)}
-                      className={`px-2.5 py-2 rounded-xl text-[11px] font-semibold border transition-all cursor-pointer whitespace-nowrap tabular-nums shrink-0 ${
+                      className={`px-2.5 py-1.5 sm:py-2 rounded-xl text-[11px] font-semibold border transition-all cursor-pointer whitespace-nowrap tabular-nums shrink-0 ${
                         onlyUnread
                           ? 'bg-red-600 text-white border-red-600'
                           : 'bg-neutral-100/80 text-neutral-600 border-transparent hover:bg-neutral-200/70'
@@ -2146,11 +2352,11 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                   </div>
 
                   {/* Role Tabs: Semua, Pembelian, Penjualan */}
-                  <div className="grid grid-cols-3 gap-1 p-1 bg-neutral-100 rounded-xl border border-neutral-200/70">
+                  <div className="grid grid-cols-3 gap-1 p-0.5 sm:p-1 bg-neutral-100 rounded-xl border border-neutral-200/70">
                     <button
                       type="button"
                       onClick={() => setInboxRoleTab('all')}
-                      className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap tabular-nums ${
+                      className={`py-1 sm:py-1.5 px-2 rounded-lg text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap tabular-nums ${
                         inboxRoleTab === 'all'
                           ? 'bg-white text-neutral-900 shadow-2xs'
                           : 'text-neutral-500 hover:text-neutral-800'
@@ -2161,7 +2367,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setInboxRoleTab('buying')}
-                      className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap tabular-nums ${
+                      className={`py-1 sm:py-1.5 px-2 rounded-lg text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap tabular-nums ${
                         inboxRoleTab === 'buying'
                           ? 'bg-white text-neutral-900 shadow-2xs'
                           : 'text-neutral-500 hover:text-neutral-800'
@@ -2172,7 +2378,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setInboxRoleTab('selling')}
-                      className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap tabular-nums ${
+                      className={`py-1 sm:py-1.5 px-2 rounded-lg text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap tabular-nums ${
                         inboxRoleTab === 'selling'
                           ? 'bg-white text-neutral-900 shadow-2xs'
                           : 'text-neutral-500 hover:text-neutral-800'
@@ -2184,7 +2390,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                 </div>
 
                 {/* Conversation List */}
-                <div className="flex-1 overflow-y-auto p-2 space-y-1.5 relative">
+                <div className="flex-1 overflow-y-auto p-2 pb-[calc(0.75rem+env(safe-area-inset-bottom))] md:pb-2 space-y-1.5 relative">
                   {filteredConversations.length === 0 ? (
                     <div className="p-8 text-center text-xs text-neutral-400 space-y-2">
                       <p>
@@ -2244,7 +2450,9 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                                 setLiveConversations((prev) =>
                                   prev.map((c) => (c.id === conv.id ? { ...c, ...patch } : c))
                                 );
-                                void updateConversationInFirestore(conv.id, patch, conv);
+                                void updateConversationInFirestore(conv.id, patch, conv, {
+                                  skipIfQuotaExhausted: true,
+                                }).catch(() => {});
                               }
                             }}
                             onTogglePin={() => handleTogglePin(conv.id)}
@@ -2284,14 +2492,11 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                     </motion.div>
                   )}
                 </AnimatePresence>
-              </div>
+    </>
+  );
 
-              {/* RIGHT COLUMN: ACTIVE CHAT ROOM */}
-              <div
-                className={`flex-1 bg-white flex flex-col min-w-0 ${
-                  mobileView === 'inbox' ? 'hidden sm:flex' : 'flex'
-                }`}
-              >
+  const chatRoomColumnContent = (
+    <>
                 {activeConversation ? (
                   <>
                     {/* Top Bar: Counterparty Header with Live Presence & Report */}
@@ -2443,16 +2648,25 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                     </div>
 
                     {/* CLEAN COMPACT ITEM DISKUSI SECTION (Single-row on wide screens, compact on mobile) */}
+                    {(() => {
+                      const isStoreInquiry =
+                        activeConversation.product.id.startsWith('store-') ||
+                        activeConversation.product.price <= 0;
+                      return (
                     <div className="px-3 sm:px-4 py-1.5 bg-neutral-50/90 border-b border-neutral-200/80 space-y-1.5 shrink-0">
                       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-1.5">
                         <div className="flex items-center gap-2 min-w-0 flex-1">
-                          <div className="relative w-8 h-8 rounded-md overflow-hidden bg-neutral-200 border border-neutral-200 shrink-0">
-                            <img
-                              src={activeConversation.product.image}
-                              alt=""
-                              className="w-full h-full object-cover"
-                              referrerPolicy="no-referrer"
-                            />
+                          <div className="relative w-8 h-8 rounded-md overflow-hidden bg-neutral-200 border border-neutral-200 shrink-0 flex items-center justify-center">
+                            {activeConversation.product.image ? (
+                              <img
+                                src={activeConversation.product.image}
+                                alt=""
+                                className="w-full h-full object-cover"
+                                referrerPolicy="no-referrer"
+                              />
+                            ) : (
+                              <Store className="w-4 h-4 text-neutral-500" />
+                            )}
                           </div>
 
                           <div className="min-w-0 flex-1">
@@ -2484,7 +2698,11 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                             </div>
 
                             <div className="flex items-center gap-1.5 text-[11px] leading-tight tabular-nums mt-0.5">
-                              {activeConversation.offerStatus === 'accepted' && activeConversation.offeredPrice ? (
+                              {isStoreInquiry ? (
+                                <span className="text-neutral-500 font-medium">
+                                  Diskusi Umum Toko
+                                </span>
+                              ) : activeConversation.offerStatus === 'accepted' && activeConversation.offeredPrice ? (
                                 <>
                                   <span className="text-neutral-400 line-through text-[10px] whitespace-nowrap">
                                     Rp {activeConversation.product.price.toLocaleString('id-ID')}
@@ -2510,7 +2728,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                             </div>
                           </div>
 
-                          {onSelectProduct && (
+                          {onSelectProduct && !isStoreInquiry && (
                             <button
                               type="button"
                               onClick={() => onSelectProduct(activeConversation.product.id)}
@@ -2524,6 +2742,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                         </div>
 
                         {/* Clean Compact Action Bar: Role-Aware (Buyer vs Seller) */}
+                        {!isStoreInquiry && (
                         <div className="flex flex-wrap items-center gap-1 shrink-0">
                           {activeRole === 'buyer' ? (
                             <>
@@ -2559,6 +2778,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                                     <button
                                       type="button"
                                       onClick={() => {
+                                        setOfferError(null);
                                         setOfferPriceInput(String(activeConversation.counterPrice || activeConversation.product.price));
                                         setIsOfferOpen(true);
                                       }}
@@ -2578,6 +2798,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                                     <button
                                       type="button"
                                       onClick={() => {
+                                        setOfferError(null);
                                         setOfferPriceInput(
                                           String(activeConversation.offeredPrice || activeConversation.product.price)
                                         );
@@ -2594,6 +2815,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => {
+                                      setOfferError(null);
                                       setOfferPriceInput(String(activeConversation.product.price));
                                       setIsOfferOpen(true);
                                     }}
@@ -2621,6 +2843,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => {
+                                      setCounterError(null);
                                       setCounterPriceInput(
                                         String(
                                           Math.round(
@@ -2765,7 +2988,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                             </>
                           )}
 
-                          {onSelectProduct && (
+                          {onSelectProduct && !isStoreInquiry && (
                             <button
                               type="button"
                               onClick={() => onSelectProduct(activeConversation.product.id)}
@@ -2777,6 +3000,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                             </button>
                           )}
                         </div>
+                        )}
                       </div>
 
                       {buyerReviewNotice && (
@@ -2793,6 +3017,8 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                         </div>
                       )}
                     </div>
+                      );
+                    })()}
 
                     {/* MESSAGES FLOW AREA */}
                     <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-3 bg-[#fbfbfb]">
@@ -2955,16 +3181,24 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                                   }`}
                                 >
                                   {msg.image && (
-                                    <div className="mb-2 rounded-xl overflow-hidden max-w-[230px] border border-black/10 bg-black/5">
+                                    <button
+                                      type="button"
+                                      onClick={() => setChatLightboxImage(msg.image!)}
+                                      aria-label="Perbesar foto lampiran"
+                                      className="group/img relative block mb-2 rounded-xl overflow-hidden max-w-[230px] border border-black/10 bg-black/5 cursor-zoom-in text-left"
+                                    >
                                       <img
                                         src={msg.image}
                                         alt="Lampiran foto"
                                         loading="eager"
                                         decoding="async"
-                                        className="block w-full max-h-60 object-cover"
+                                        className="block w-full max-h-60 object-cover transition-transform duration-200 group-hover/img:scale-[1.02]"
                                         referrerPolicy="no-referrer"
                                       />
-                                    </div>
+                                      <span className="absolute bottom-1.5 right-1.5 w-6 h-6 rounded-full bg-black/55 backdrop-blur-xs text-white flex items-center justify-center opacity-80 group-hover/img:opacity-100 transition-opacity">
+                                        <ZoomIn className="w-3.5 h-3.5" />
+                                      </span>
+                                    </button>
                                   )}
                                   {msg.text}
                                 </div>
@@ -3075,7 +3309,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                     </div>
 
                     {/* Bottom Input Composer Bar */}
-                    <div className="p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-4 bg-white border-t border-neutral-200/80 flex items-center gap-2.5 shrink-0">
+                    <div className="px-3 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:p-4 bg-white border-t border-neutral-200/80 flex items-center gap-2.5 shrink-0">
                       <input
                         type="file"
                         ref={fileInputRef}
@@ -3129,8 +3363,61 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                     Pilih percakapan dari daftar inbox atau klik tombol Chat Penjual pada produk yang diminati.
                   </div>
                 )}
+    </>
+  );
+
+  if (!isOpen) return null;
+
+  return (
+    <div className="w-full flex-1 min-h-0 flex flex-col items-center px-0 md:px-6 lg:px-8 xl:px-10 pt-0 md:pt-2 pb-0 md:pb-5 select-none">
+      <div className="relative bg-white text-neutral-900 w-full max-w-[1440px] flex-1 min-h-0 md:rounded-2xl md:shadow-sm overflow-hidden border-t md:border border-neutral-200/80 flex flex-col font-sans">
+        <div className="flex-1 min-h-0 flex overflow-hidden">
+          {isMobileLayout ? (
+            <AnimatePresence mode="wait" initial={false}>
+              {mobileView === 'inbox' ? (
+                <motion.div
+                  key="chat-mobile-inbox"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.16, ease: 'easeOut' }}
+                  className="w-full bg-neutral-50/70 flex flex-col flex-1 min-h-0"
+                >
+                  {inboxColumnContent}
+                </motion.div>
+              ) : (
+                <motion.div
+                  key={`chat-mobile-room-${activeConversation?.id || 'empty'}`}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.16, ease: 'easeOut' }}
+                  className="flex-1 bg-white flex flex-col min-w-0 min-h-0"
+                >
+                  {chatRoomColumnContent}
+                </motion.div>
+              )}
+            </AnimatePresence>
+          ) : (
+            <>
+              <div className="w-[270px] md:w-[300px] lg:w-[330px] bg-neutral-50/70 border-r border-neutral-200/80 flex flex-col shrink-0 min-h-0">
+                {inboxColumnContent}
               </div>
-            </div>
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.div
+                  key={`chat-desktop-room-${activeConversation?.id || 'empty'}`}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.15, ease: 'easeOut' }}
+                  className="flex-1 bg-white flex flex-col min-w-0 min-h-0"
+                >
+                  {chatRoomColumnContent}
+                </motion.div>
+              </AnimatePresence>
+            </>
+          )}
+        </div>
 
             {/* MAKE OFFER MODAL DIALOG (BUYER) */}
             <AnimatePresence>
@@ -3142,7 +3429,12 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                   exit={{ opacity: 0 }}
                   transition={AROOS_BACKDROP_TRANSITION}
                   className="fixed inset-0 z-60 bg-neutral-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
-                  onClick={() => setIsOfferOpen(false)}
+                  onClick={() => {
+                    if (!isSubmittingOffer) {
+                      setIsOfferOpen(false);
+                      setOfferError(null);
+                    }
+                  }}
                 >
                   <motion.div
                     key="offer-modal"
@@ -3161,8 +3453,13 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                       </h3>
                       <button
                         type="button"
-                        onClick={() => setIsOfferOpen(false)}
-                        className="p-1 text-neutral-400 hover:text-neutral-700 rounded-lg hover:bg-neutral-100"
+                        disabled={isSubmittingOffer}
+                        onClick={() => {
+                          setIsOfferOpen(false);
+                          setOfferError(null);
+                        }}
+                        aria-label="Tutup"
+                        className="hidden sm:inline-flex p-1 text-neutral-400 hover:text-neutral-700 rounded-lg hover:bg-neutral-100 disabled:opacity-40 cursor-pointer"
                       >
                         <X className="w-4 h-4" />
                       </button>
@@ -3189,8 +3486,12 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                         <button
                           key={pct}
                           type="button"
-                          onClick={() => setQuickDiscount(pct)}
-                          className="px-2.5 py-1 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 rounded-lg text-xs font-medium transition-colors cursor-pointer"
+                          disabled={isSubmittingOffer}
+                          onClick={() => {
+                            setOfferError(null);
+                            setQuickDiscount(pct);
+                          }}
+                          className="px-2.5 py-1 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 rounded-lg text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
                         >
                           -{pct}%
                         </button>
@@ -3209,27 +3510,54 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                           <input
                             type="text"
                             required
+                            disabled={isSubmittingOffer}
                             value={offerPriceInput}
-                            onChange={(e) => setOfferPriceInput(e.target.value)}
+                            onChange={(e) => {
+                              setOfferError(null);
+                              setOfferPriceInput(e.target.value);
+                            }}
                             placeholder="Contoh: 110.000"
-                            className="w-full bg-neutral-50 text-neutral-900 pl-10 pr-4 py-2.5 rounded-xl border border-neutral-300 text-sm font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-neutral-900 focus:bg-white"
+                            className="w-full bg-neutral-50 text-neutral-900 pl-10 pr-4 py-2.5 rounded-xl border border-neutral-300 text-sm font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-neutral-900 focus:bg-white disabled:opacity-60"
                           />
                         </div>
                       </div>
 
+                      {offerError && (
+                        <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-medium leading-relaxed">
+                          {offerError}
+                        </div>
+                      )}
+
                       <div className="flex items-center gap-2 pt-1">
                         <button
                           type="button"
-                          onClick={() => setIsOfferOpen(false)}
-                          className="flex-1 py-2.5 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
+                          disabled={isSubmittingOffer}
+                          onClick={() => {
+                            setIsOfferOpen(false);
+                            setOfferError(null);
+                          }}
+                          aria-label="Tutup"
+                          className="sm:hidden shrink-0 w-11 h-11 rounded-full bg-neutral-100 hover:bg-neutral-200 active:scale-95 text-neutral-700 inline-flex items-center justify-center transition-all disabled:opacity-50 cursor-pointer"
+                        >
+                          <X className="w-5 h-5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isSubmittingOffer}
+                          onClick={() => {
+                            setIsOfferOpen(false);
+                            setOfferError(null);
+                          }}
+                          className="hidden sm:inline-flex flex-1 py-2.5 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-xs font-semibold rounded-xl items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
                         >
                           Batal
                         </button>
                         <button
                           type="submit"
-                          className="flex-1 py-2.5 bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-bold rounded-xl transition-all active:scale-95 cursor-pointer shadow-xs"
+                          disabled={isSubmittingOffer}
+                          className="flex-1 py-2.5 min-h-[44px] sm:min-h-0 bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-bold rounded-xl transition-all active:scale-95 cursor-pointer shadow-xs disabled:opacity-60 disabled:cursor-not-allowed"
                         >
-                          Kirim Tawaran
+                          {isSubmittingOffer ? 'Mengirim...' : 'Kirim Tawaran'}
                         </button>
                       </div>
                     </form>
@@ -3248,7 +3576,12 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                   exit={{ opacity: 0 }}
                   transition={AROOS_BACKDROP_TRANSITION}
                   className="fixed inset-0 z-60 bg-neutral-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
-                  onClick={() => setIsCounterOpen(false)}
+                  onClick={() => {
+                    if (!isSubmittingCounter) {
+                      setIsCounterOpen(false);
+                      setCounterError(null);
+                    }
+                  }}
                 >
                   <motion.div
                     key="counter-modal"
@@ -3267,8 +3600,13 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                       </h3>
                       <button
                         type="button"
-                        onClick={() => setIsCounterOpen(false)}
-                        className="p-1 text-neutral-400 hover:text-neutral-700 rounded-lg hover:bg-neutral-100"
+                        disabled={isSubmittingCounter}
+                        onClick={() => {
+                          setIsCounterOpen(false);
+                          setCounterError(null);
+                        }}
+                        aria-label="Tutup"
+                        className="hidden sm:inline-flex p-1 text-neutral-400 hover:text-neutral-700 rounded-lg hover:bg-neutral-100 disabled:opacity-40 cursor-pointer"
                       >
                         <X className="w-4 h-4" />
                       </button>
@@ -3302,27 +3640,54 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                           <input
                             type="text"
                             required
+                            disabled={isSubmittingCounter}
                             value={counterPriceInput}
-                            onChange={(e) => setCounterPriceInput(e.target.value)}
+                            onChange={(e) => {
+                              setCounterError(null);
+                              setCounterPriceInput(e.target.value);
+                            }}
                             placeholder="Contoh: 250.000"
-                            className="w-full bg-neutral-50 text-neutral-900 pl-10 pr-4 py-2.5 rounded-xl border border-neutral-300 text-sm font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-neutral-900 focus:bg-white"
+                            className="w-full bg-neutral-50 text-neutral-900 pl-10 pr-4 py-2.5 rounded-xl border border-neutral-300 text-sm font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-neutral-900 focus:bg-white disabled:opacity-60"
                           />
                         </div>
                       </div>
 
+                      {counterError && (
+                        <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-medium leading-relaxed">
+                          {counterError}
+                        </div>
+                      )}
+
                       <div className="flex items-center gap-2 pt-1">
                         <button
                           type="button"
-                          onClick={() => setIsCounterOpen(false)}
-                          className="flex-1 py-2.5 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
+                          disabled={isSubmittingCounter}
+                          onClick={() => {
+                            setIsCounterOpen(false);
+                            setCounterError(null);
+                          }}
+                          aria-label="Tutup"
+                          className="sm:hidden shrink-0 w-11 h-11 rounded-full bg-neutral-100 hover:bg-neutral-200 active:scale-95 text-neutral-700 inline-flex items-center justify-center transition-all disabled:opacity-50 cursor-pointer"
+                        >
+                          <X className="w-5 h-5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isSubmittingCounter}
+                          onClick={() => {
+                            setIsCounterOpen(false);
+                            setCounterError(null);
+                          }}
+                          className="hidden sm:inline-flex flex-1 py-2.5 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-xs font-semibold rounded-xl items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
                         >
                           Batal
                         </button>
                         <button
                           type="submit"
-                          className="flex-1 py-2.5 bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-bold rounded-xl transition-all active:scale-95 cursor-pointer shadow-xs"
+                          disabled={isSubmittingCounter}
+                          className="flex-1 py-2.5 min-h-[44px] sm:min-h-0 bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-bold rounded-xl transition-all active:scale-95 cursor-pointer shadow-xs disabled:opacity-60 disabled:cursor-not-allowed"
                         >
-                          Kirim Balasan
+                          {isSubmittingCounter ? 'Mengirim...' : 'Kirim Balasan'}
                         </button>
                       </div>
                     </form>
@@ -3361,7 +3726,8 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setIsAddressModalOpen(false)}
-                        className="p-1 text-neutral-400 hover:text-neutral-700 rounded-lg hover:bg-neutral-100"
+                        aria-label="Tutup"
+                        className="hidden sm:inline-flex p-1 text-neutral-400 hover:text-neutral-700 rounded-lg hover:bg-neutral-100 cursor-pointer"
                       >
                         <X className="w-4 h-4" />
                       </button>
@@ -3443,14 +3809,22 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                         <button
                           type="button"
                           onClick={() => setIsAddressModalOpen(false)}
-                          className="flex-1 py-2.5 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-xs font-semibold rounded-xl cursor-pointer"
+                          aria-label="Tutup"
+                          className="sm:hidden shrink-0 w-11 h-11 rounded-full bg-neutral-100 hover:bg-neutral-200 active:scale-95 text-neutral-700 inline-flex items-center justify-center transition-all cursor-pointer"
+                        >
+                          <X className="w-5 h-5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setIsAddressModalOpen(false)}
+                          className="hidden sm:inline-flex flex-1 py-2.5 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-xs font-semibold rounded-xl items-center justify-center cursor-pointer"
                         >
                           Batal
                         </button>
                         <button
                           type="submit"
                           disabled={addrSaving}
-                          className="flex-1 py-2.5 bg-neutral-900 hover:bg-neutral-800 disabled:opacity-50 text-white text-xs font-bold rounded-xl cursor-pointer shadow-xs"
+                          className="flex-1 py-2.5 min-h-[44px] sm:min-h-0 bg-neutral-900 hover:bg-neutral-800 disabled:opacity-50 text-white text-xs font-bold rounded-xl cursor-pointer shadow-xs"
                         >
                           {addrSaving ? 'Menyimpan...' : 'Simpan & Kirim Alamat'}
                         </button>
@@ -3491,7 +3865,8 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setIsDealModalOpen(false)}
-                        className="p-1 text-neutral-400 hover:text-neutral-700 rounded-lg hover:bg-neutral-100"
+                        aria-label="Tutup"
+                        className="hidden sm:inline-flex p-1 text-neutral-400 hover:text-neutral-700 rounded-lg hover:bg-neutral-100 cursor-pointer"
                       >
                         <X className="w-4 h-4" />
                       </button>
@@ -3659,14 +4034,22 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                         <button
                           type="button"
                           onClick={() => setIsDealModalOpen(false)}
-                          className="flex-1 py-2.5 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-xs font-semibold rounded-xl cursor-pointer"
+                          aria-label="Tutup"
+                          className="sm:hidden shrink-0 w-11 h-11 rounded-full bg-neutral-100 hover:bg-neutral-200 active:scale-95 text-neutral-700 inline-flex items-center justify-center transition-all cursor-pointer"
+                        >
+                          <X className="w-5 h-5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setIsDealModalOpen(false)}
+                          className="hidden sm:inline-flex flex-1 py-2.5 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-xs font-semibold rounded-xl items-center justify-center cursor-pointer"
                         >
                           Batal
                         </button>
                         <button
                           type="submit"
                           disabled={isSubmittingDeal}
-                          className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl cursor-pointer shadow-xs"
+                          className="flex-1 py-2.5 min-h-[44px] sm:min-h-0 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl cursor-pointer shadow-xs"
                         >
                           {isSubmittingDeal ? 'Menyimpan...' : 'Simpan Deal'}
                         </button>
@@ -3728,7 +4111,8 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setIsBuyerRatingModalOpen(false)}
-                        className="p-1 text-neutral-400 hover:text-neutral-700 rounded-lg hover:bg-neutral-100 cursor-pointer"
+                        aria-label="Tutup"
+                        className="hidden sm:inline-flex p-1 text-neutral-400 hover:text-neutral-700 rounded-lg hover:bg-neutral-100 cursor-pointer"
                       >
                         <X className="w-4 h-4" />
                       </button>
@@ -3843,14 +4227,22 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                         <button
                           type="button"
                           onClick={() => setIsBuyerRatingModalOpen(false)}
-                          className="flex-1 py-2.5 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
+                          aria-label="Tutup"
+                          className="sm:hidden shrink-0 w-11 h-11 rounded-full bg-neutral-100 hover:bg-neutral-200 active:scale-95 text-neutral-700 inline-flex items-center justify-center transition-all cursor-pointer"
+                        >
+                          <X className="w-5 h-5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setIsBuyerRatingModalOpen(false)}
+                          className="hidden sm:inline-flex flex-1 py-2.5 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-xs font-semibold rounded-xl items-center justify-center transition-colors cursor-pointer"
                         >
                           Batal
                         </button>
                         <button
                           type="submit"
                           disabled={isSavingBuyerReview}
-                          className="flex-1 py-2.5 bg-neutral-900 hover:bg-neutral-800 disabled:opacity-50 text-white text-xs font-bold rounded-xl transition-all active:scale-95 cursor-pointer shadow-xs"
+                          className="flex-1 py-2.5 min-h-[44px] sm:min-h-0 bg-neutral-900 hover:bg-neutral-800 disabled:opacity-50 text-white text-xs font-bold rounded-xl transition-all active:scale-95 cursor-pointer shadow-xs"
                         >
                           {isSavingBuyerReview
                             ? 'Menyimpan...'
@@ -3864,34 +4256,88 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                 </motion.div>
               )}
             </AnimatePresence>
-          </motion.div>
-        </motion.div>
-      )}
+      </div>
+
+      <AnimatePresence>
 
       {chatLightboxImage && (
-        <div
+        <motion.div
+          key="chat-image-lightbox"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={AROOS_BACKDROP_TRANSITION}
           role="dialog"
           aria-modal="true"
-          aria-label="Lightbox Foto Chat"
-          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/90 backdrop-blur-md p-4"
+          aria-label="Preview Foto Chat"
+          className="fixed inset-0 z-[100] flex flex-col bg-black/92 backdrop-blur-md"
           onClick={() => setChatLightboxImage(null)}
         >
-          <button
-            type="button"
-            onClick={() => setChatLightboxImage(null)}
-            className="absolute top-4 right-4 z-10 p-2.5 bg-white/25 hover:bg-white/40 text-white rounded-full transition-colors cursor-pointer"
-            aria-label="Tutup"
-          >
-            <X className="w-6 h-6" />
-          </button>
-          <img
-            src={chatLightboxImage}
-            alt="Lampiran chat perbesar"
-            className="max-w-full max-h-[90vh] object-contain rounded-2xl shadow-2xl"
+          <div
+            className="flex items-center justify-end gap-2 p-3 sm:p-4 shrink-0"
             onClick={(e) => e.stopPropagation()}
-          />
-        </div>
+          >
+            <button
+              type="button"
+              onClick={() => setIsLightboxZoomed((prev) => !prev)}
+              aria-label={isLightboxZoomed ? 'Perkecil gambar' : 'Perbesar gambar'}
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-white/15 hover:bg-white/25 text-white text-xs font-semibold rounded-full transition-colors cursor-pointer"
+            >
+              {isLightboxZoomed ? (
+                <>
+                  <ZoomOut className="w-4 h-4" />
+                  <span>Normal</span>
+                </>
+              ) : (
+                <>
+                  <ZoomIn className="w-4 h-4" />
+                  <span>Zoom</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setChatLightboxImage(null)}
+              className="hidden sm:inline-flex p-2 bg-white/15 hover:bg-white/25 text-white rounded-full transition-colors cursor-pointer"
+              aria-label="Tutup preview gambar"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          <div className="flex-1 overflow-auto flex items-center justify-center p-3 sm:p-6">
+            <img
+              src={chatLightboxImage}
+              alt="Lampiran chat perbesar"
+              onClick={(e) => {
+                e.stopPropagation();
+                setIsLightboxZoomed((prev) => !prev);
+              }}
+              className={`rounded-2xl shadow-2xl transition-all duration-200 select-none ${
+                isLightboxZoomed
+                  ? 'max-w-none w-[165vw] sm:w-[130vw] md:w-auto md:max-h-[160vh] cursor-zoom-out'
+                  : 'max-w-full max-h-[82dvh] object-contain cursor-zoom-in'
+              }`}
+              referrerPolicy="no-referrer"
+            />
+          </div>
+
+          <div
+            className="sm:hidden shrink-0 px-4 py-3 pb-[max(0.85rem,env(safe-area-inset-bottom))] flex items-center justify-center"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setChatLightboxImage(null)}
+              className="w-11 h-11 rounded-full bg-white/20 hover:bg-white/30 active:scale-95 text-white inline-flex items-center justify-center transition-all cursor-pointer"
+              aria-label="Tutup preview gambar"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+        </motion.div>
       )}
-    </AnimatePresence>
+      </AnimatePresence>
+    </div>
   );
 };

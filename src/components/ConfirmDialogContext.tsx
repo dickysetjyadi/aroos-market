@@ -79,7 +79,7 @@ export const ConfirmProvider: React.FC<{ children: React.ReactNode }> = ({ child
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              transition={{ duration: 0.15, ease: 'easeOut' }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
               className="fixed inset-0 bg-black/50 backdrop-blur-xs -z-10"
             />
 
@@ -87,7 +87,7 @@ export const ConfirmProvider: React.FC<{ children: React.ReactNode }> = ({ child
               initial={{ opacity: 0, scale: 0.96, y: 6 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.96, y: 6 }}
-              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
               onClick={(e) => e.stopPropagation()}
               className="relative w-full max-w-xs bg-white rounded-3xl border border-neutral-200/90 shadow-2xl p-5 sm:p-6 space-y-4"
             >

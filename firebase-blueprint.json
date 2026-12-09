@@ -70,7 +70,7 @@
         },
         "buyerProfile": {
           "type": "object",
-          "description": "Buyer shipping details and cross-device social state (wishlistIds, followingStores, recentlyViewedIds)"
+          "description": "Buyer shipping details and cross-device social/search state (wishlistIds, followingStores, recentlyViewedIds, savedSearches)"
         },
         "sellerProfile": {
           "type": "object",

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
 import {
   User, Store, Package, Star, MapPin, Camera,
   Check, Save, Loader2, Search, Eye, EyeOff,
@@ -17,10 +18,7 @@ import { compressImageForUpload } from '../utils/imageCompression';
 import { hashPassword } from '../utils/passwordHash';
 import { ProductCard } from './ProductCard';
 import { StoreTestimonialsModal } from './StoreTestimonialsModal';
-import {
-  getOutcomeBadgeClasses,
-  getOutcomeIcon,
-} from './BuyerTestimonialsModal';
+import { AROOS_TAB_TRANSITION, AROOS_TAB_VARIANTS } from '../utils/motionPresets';
 
 interface StoreTarget {
   brandName: string;
@@ -340,26 +338,40 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         throw new Error('Akun pengguna tidak ditemukan.');
       }
 
+      const trimmedCity = (city.trim() || currentAcc.sellerProfile?.brandCity || 'Jakarta').slice(0, 80);
+      const trimmedAddress = address.trim();
+      const trimmedPostal = postalCode.trim();
+      const existingSavedAddresses = currentAcc.buyerProfile?.savedAddresses || [];
+      const nextSavedAddresses =
+        trimmedAddress && !existingSavedAddresses.includes(trimmedAddress)
+          ? [trimmedAddress, ...existingSavedAddresses].slice(0, 5)
+          : existingSavedAddresses;
+
       const nextPassword = newPassword
         ? await hashPassword(newPassword)
         : currentAcc.password;
 
+      const phoneChanged =
+        phone.trim().replace(/\D/g, '') !== (currentAcc.phone || '').replace(/\D/g, '');
+
       const updatedAccount: UserAccount = {
         ...currentAcc,
-        name: name.trim(),
-        phone: phone.trim(),
+        name: name.trim().slice(0, 80),
+        phone: (phone.trim() || currentAcc.phone || '').slice(0, 30),
+        phoneVerified: phoneChanged ? false : Boolean(currentAcc.phoneVerified),
         avatarUrl: avatarUrl.trim(),
-        password: nextPassword,
+        password: nextPassword?.slice(0, 200),
         roles: Array.from(new Set([...(currentAcc.roles || ['buyer']), 'seller'])),
         buyerProfile: {
           ...currentAcc.buyerProfile,
-          address: address.trim(),
-          city: city.trim(),
-          postalCode: postalCode.trim(),
+          address: trimmedAddress,
+          city: trimmedCity,
+          postalCode: trimmedPostal,
+          savedAddresses: nextSavedAddresses,
         },
         sellerProfile: {
-          brandName: brandName.trim() || name.trim(),
-          brandCity: city.trim() || currentAcc.sellerProfile?.brandCity || 'Bandung',
+          brandName: (brandName.trim() || name.trim()).slice(0, 80),
+          brandCity: (trimmedCity || currentAcc.sellerProfile?.brandCity || 'Bandung').slice(0, 80),
           brandDescription: brandDescription.trim().slice(0, 300),
           planId: currentAcc.sellerProfile?.planId || 'starter',
           registeredAt: currentAcc.sellerProfile?.registeredAt || new Date().toISOString().split('T')[0],
@@ -367,9 +379,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         },
       };
 
-      await saveUserToFirestore(updatedAccount);
-      setCurrentUserAccount(updatedAccount);
-      onProfileUpdated(updatedAccount);
+      const savedAccount = await saveUserToFirestore(updatedAccount);
+      setCurrentUserAccount(savedAccount);
+      onProfileUpdated(savedAccount);
 
       setSuccessMessage('Profil & Alamat berhasil diperbarui.');
       setNewPassword('');
@@ -387,7 +399,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     <div className="min-h-screen bg-[#fafafa] pb-24 pt-0">
       <div className="max-w-5xl mx-auto px-4 sm:px-6 space-y-6">
         {/* Profile / Storefront Header Card */}
-        <div className="bg-white rounded-3xl border border-neutral-200/90 shadow-sm p-6 sm:p-8 flex flex-col sm:flex-row items-center sm:items-start gap-6">
+        <div className="bg-white rounded-3xl border border-neutral-200/90 shadow-sm p-5 sm:p-7 flex flex-col sm:flex-row items-center gap-4 sm:gap-6">
           <div className="relative w-24 h-24 sm:w-28 sm:h-28 rounded-full overflow-hidden bg-neutral-900 text-white flex items-center justify-center text-3xl font-extrabold uppercase shrink-0 shadow-md border-4 border-white">
             {displayAvatarUrl && !avatarError ? (
               <img
@@ -402,10 +414,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
             )}
           </div>
 
-          <div className="flex-1 min-w-0 text-center sm:text-left space-y-3 w-full">
-            <div className="flex flex-col sm:flex-row sm:items-start gap-3 justify-between">
+          <div className="flex-1 min-w-0 text-center sm:text-left space-y-2 w-full">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-3 justify-between">
               <div className="min-w-0">
-                <h1 className="text-xl sm:text-2xl font-extrabold text-neutral-900 tracking-tight truncate">
+                <h1 className="text-xl sm:text-2xl font-extrabold text-neutral-900 tracking-tight leading-tight truncate">
                   {targetBrandName}
                 </h1>
                 {displayOwnerName &&
@@ -414,21 +426,16 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                       @{displayOwnerName}
                     </p>
                   )}
-                {(isOwnStore ? brandDescription : sellerEntry?.description) && (
-                  <p className="text-xs text-neutral-600 mt-1.5 max-w-2xl leading-relaxed">
-                    {isOwnStore ? brandDescription : sellerEntry?.description}
-                  </p>
-                )}
               </div>
 
               {/* Action Cluster */}
               {isOwnStore ? (
-                <div className="flex items-center justify-center sm:justify-end gap-2 shrink-0">
+                <div className="flex flex-wrap items-center justify-center sm:justify-end gap-2 shrink-0">
                   {onManageListings && (
                     <button
                       type="button"
                       onClick={onManageListings}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 bg-neutral-900 hover:bg-black text-white rounded-full text-xs font-semibold transition-all cursor-pointer whitespace-nowrap"
+                      className="inline-flex items-center justify-center gap-1.5 h-9 px-4 bg-neutral-900 hover:bg-black text-white rounded-full text-xs font-semibold transition-all cursor-pointer whitespace-nowrap"
                     >
                       <Layers className="w-3.5 h-3.5 shrink-0" />
                       <span>Kelola Lapak</span>
@@ -436,12 +443,12 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   )}
                 </div>
               ) : (
-                <div className="flex items-center justify-center sm:justify-end gap-2 shrink-0">
+                <div className="flex flex-wrap items-center justify-center sm:justify-end gap-2 shrink-0">
                   {onToggleFollow && (
                     <button
                       type="button"
                       onClick={() => onToggleFollow(targetBrandName, targetSellerId)}
-                      className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold transition-all active:scale-95 cursor-pointer whitespace-nowrap border ${
+                      className={`inline-flex items-center justify-center gap-1.5 h-9 px-3.5 sm:px-4 rounded-full text-xs font-semibold transition-all active:scale-95 cursor-pointer whitespace-nowrap border ${
                         isFollowed
                           ? 'bg-neutral-100 text-neutral-900 border-neutral-300 hover:bg-neutral-200/70'
                           : 'bg-red-600 hover:bg-red-700 text-white border-red-600 shadow-2xs'
@@ -464,7 +471,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                     <button
                       type="button"
                       onClick={() => onOpenChat(targetBrandName, targetSellerId)}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 bg-white/75 hover:bg-white/90 text-neutral-900 shadow-[0_4px_20px_rgba(0,0,0,0.08)] backdrop-blur-xl border border-white/60 rounded-full text-xs font-semibold transition-all active:scale-95 cursor-pointer whitespace-nowrap"
+                      className="inline-flex items-center justify-center gap-1.5 h-9 px-3.5 sm:px-4 bg-white hover:bg-neutral-50 text-neutral-900 border border-neutral-200 hover:border-neutral-300 shadow-2xs rounded-full text-xs font-semibold transition-all active:scale-95 cursor-pointer whitespace-nowrap"
                     >
                       <MessageSquare className="w-3.5 h-3.5 shrink-0 text-neutral-800" />
                       <span>Chat</span>
@@ -480,7 +487,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                           source: 'storefront',
                         })
                       }
-                      className="inline-flex items-center gap-1.5 px-3 py-2 bg-neutral-100 hover:bg-red-50 text-neutral-700 hover:text-red-600 border border-neutral-200 hover:border-red-200 rounded-full text-xs font-semibold transition-all active:scale-95 cursor-pointer whitespace-nowrap"
+                      className="inline-flex items-center justify-center gap-1.5 h-9 px-3.5 bg-neutral-100 hover:bg-red-50 text-neutral-700 hover:text-red-600 border border-neutral-200 hover:border-red-200 rounded-full text-xs font-semibold transition-all active:scale-95 cursor-pointer whitespace-nowrap"
                       title="Laporkan Toko"
                     >
                       <Flag className="w-3.5 h-3.5 shrink-0" />
@@ -491,67 +498,87 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               )}
             </div>
 
-            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-2 gap-y-0.5 pt-0.5 text-[11px] sm:text-xs text-neutral-600 font-medium">
-              <span className="inline-flex items-center gap-1 text-neutral-500">
-                <MapPin className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
-                <span>{displayCity}</span>
-              </span>
-              <span aria-hidden="true" className="text-neutral-300">·</span>
-              <button
-                type="button"
-                onClick={() => setIsTestimonialsModalOpen(true)}
-                className="inline-flex items-center gap-1 tabular-nums hover:text-neutral-950 hover:underline cursor-pointer"
-                title="Lihat semua ulasan"
-              >
-                <Star
-                  className={`w-3.5 h-3.5 shrink-0 ${
-                    totalReviewsCount > 0
-                      ? 'text-amber-500 fill-amber-500'
-                      : 'text-neutral-300 fill-neutral-200'
-                  }`}
-                />
-                <span className="font-semibold text-neutral-900">{totalReviewsCount > 0 ? combinedAverageRating : '0'}</span>
-                <span className="text-neutral-500">({totalReviewsCount} Ulasan)</span>
-              </button>
-              {hitAndRunCount > 0 && (
-                <>
-                  <span aria-hidden="true" className="text-neutral-300">·</span>
+            {(isOwnStore ? brandDescription : sellerEntry?.description) && (
+              <p className="text-xs text-neutral-600 max-w-2xl leading-relaxed">
+                {isOwnStore ? brandDescription : sellerEntry?.description}
+              </p>
+            )}
+
+            <div className="flex flex-col sm:flex-row sm:flex-wrap items-center justify-center sm:justify-start gap-x-5 gap-y-1.5 pt-0.5 text-[11px] sm:text-xs text-neutral-600 font-medium">
+              <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-3.5 gap-y-1">
+                <span className="inline-flex items-center gap-1 text-neutral-500">
+                  <MapPin className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
+                  <span>{displayCity}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setIsTestimonialsModalOpen(true)}
+                  className="inline-flex items-center gap-1 tabular-nums hover:text-neutral-950 hover:underline cursor-pointer"
+                  title="Lihat semua ulasan"
+                >
+                  <Star
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      totalReviewsCount > 0
+                        ? 'text-amber-500 fill-amber-500'
+                        : 'text-neutral-300 fill-neutral-200'
+                    }`}
+                  />
+                  <span className="font-semibold text-neutral-900">
+                    {totalReviewsCount > 0 ? combinedAverageRating : '0'}
+                  </span>
+                  <span className="text-neutral-500">({totalReviewsCount} Ulasan)</span>
+                </button>
+                {hitAndRunCount > 0 && (
                   <button
                     type="button"
                     onClick={() => setIsTestimonialsModalOpen(true)}
-                    className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-red-50 hover:bg-red-100 text-red-700 font-semibold cursor-pointer tabular-nums text-[10px]"
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-50 hover:bg-red-100 text-red-700 font-semibold cursor-pointer tabular-nums text-[10px]"
                     title="Lihat detail laporan Hit & Run dari penjual"
                   >
                     <ShieldAlert className="w-3 h-3 shrink-0" />
                     <span>{hitAndRunCount}x Hit &amp; Run</span>
                   </button>
-                </>
-              )}
-              <span aria-hidden="true" className="text-neutral-300">·</span>
-              {onOpenFollowers ? (
-                <button
-                  type="button"
-                  onClick={() => onOpenFollowers(targetBrandName, 'followers', targetSellerId)}
-                  className="inline-flex items-center gap-1 hover:text-neutral-950 hover:underline cursor-pointer tabular-nums text-neutral-700"
-                >
-                  <Users className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
-                  <span><strong className="text-neutral-900 font-semibold">{followerCount}</strong> Pengikut</span>
-                </button>
-              ) : (
-                <span className="tabular-nums text-neutral-700"><strong>{followerCount}</strong> Pengikut</span>
-              )}
-              <span aria-hidden="true" className="text-neutral-300">·</span>
-              {onOpenFollowers ? (
-                <button
-                  type="button"
-                  onClick={() => onOpenFollowers(targetBrandName, 'following', targetSellerId)}
-                  className="hover:text-neutral-950 hover:underline cursor-pointer tabular-nums text-neutral-700"
-                >
-                  <span><strong className="text-neutral-900 font-semibold">{followingCount}</strong> Mengikuti</span>
-                </button>
-              ) : (
-                <span className="tabular-nums text-neutral-700"><strong>{followingCount}</strong> Mengikuti</span>
-              )}
+                )}
+              </div>
+
+              <div className="flex items-center justify-center sm:justify-start gap-x-3.5">
+                {onOpenFollowers ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpenFollowers(targetBrandName, 'followers', targetSellerId)}
+                    className="inline-flex items-center gap-1 hover:text-neutral-950 hover:underline cursor-pointer tabular-nums text-neutral-700"
+                  >
+                    <Users className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
+                    <span>
+                      <strong className="text-neutral-900 font-semibold">{followerCount}</strong> Pengikut
+                    </span>
+                  </button>
+                ) : (
+                  <span className="inline-flex items-center gap-1 tabular-nums text-neutral-700">
+                    <Users className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
+                    <span>
+                      <strong className="text-neutral-900 font-semibold">{followerCount}</strong> Pengikut
+                    </span>
+                  </span>
+                )}
+                {onOpenFollowers ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpenFollowers(targetBrandName, 'following', targetSellerId)}
+                    className="inline-flex items-center hover:text-neutral-950 hover:underline cursor-pointer tabular-nums text-neutral-700"
+                  >
+                    <span>
+                      <strong className="text-neutral-900 font-semibold">{followingCount}</strong> Mengikuti
+                    </span>
+                  </button>
+                ) : (
+                  <span className="inline-flex items-center tabular-nums text-neutral-700">
+                    <span>
+                      <strong className="text-neutral-900 font-semibold">{followingCount}</strong> Mengikuti
+                    </span>
+                  </span>
+                )}
+              </div>
             </div>
           </div>
         </div>
@@ -600,9 +627,18 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           )}
         </div>
 
+        <AnimatePresence mode="wait" initial={false}>
         {/* Tab 1: Listings */}
         {activeTab === 'listings' && (
-          <div className="space-y-4">
+          <motion.div
+            key="profile-tab-listings"
+            variants={AROOS_TAB_VARIANTS}
+            initial="initial"
+            animate="animate"
+            exit="exit"
+            transition={AROOS_TAB_TRANSITION}
+            className="space-y-4"
+          >
             {storeListings.length > 0 && (
               <div className="relative max-w-md">
                 <Search className="w-4 h-4 text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -663,12 +699,20 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 ))}
               </div>
             )}
-          </div>
+          </motion.div>
         )}
 
         {/* Tab 2: Edit Profil & Alamat Wajib (Owner Only) */}
         {isOwnStore && activeTab === 'edit' && (
-          <div className="bg-white rounded-3xl border border-neutral-200/90 shadow-sm p-6 sm:p-8">
+          <motion.div
+            key="profile-tab-edit"
+            variants={AROOS_TAB_VARIANTS}
+            initial="initial"
+            animate="animate"
+            exit="exit"
+            transition={AROOS_TAB_TRANSITION}
+            className="bg-white rounded-3xl border border-neutral-200/90 shadow-sm p-6 sm:p-8"
+          >
             <form onSubmit={handleSave} className="space-y-5 max-w-2xl">
               <div>
                 <h3 className="text-sm font-bold text-neutral-900 font-mono">
@@ -867,12 +911,20 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 </button>
               </div>
             </form>
-          </div>
+          </motion.div>
         )}
 
         {/* Tab: Ulasan (Unified Buyer & Seller Reviews) */}
         {activeTab === 'buyer_reviews' && (
-          <div className="space-y-4">
+          <motion.div
+            key="profile-tab-reviews"
+            variants={AROOS_TAB_VARIANTS}
+            initial="initial"
+            animate="animate"
+            exit="exit"
+            transition={AROOS_TAB_TRANSITION}
+            className="space-y-4"
+          >
             <div className="bg-white rounded-3xl border border-neutral-200/90 p-5 sm:p-6 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="flex items-center gap-3">
                 <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200/70 flex items-center justify-center shrink-0">
@@ -945,17 +997,6 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                           </div>
                         )}
                         <span className="font-bold text-neutral-900">{rev.sellerName}</span>
-                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-600">
-                          Sebagai Pembeli
-                        </span>
-                        <span
-                          className={`inline-flex items-center gap-1 text-[11px] px-2.5 py-0.5 rounded-full font-semibold border ${getOutcomeBadgeClasses(
-                            rev.outcomeTag
-                          )}`}
-                        >
-                          {getOutcomeIcon(rev.outcomeTag)}
-                          <span>{rev.outcomeTag}</span>
-                        </span>
                       </div>
                       <span className="text-neutral-400 text-[11px] shrink-0">{rev.date}</span>
                     </div>
@@ -1044,8 +1085,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 ))}
               </div>
             )}
-          </div>
+          </motion.div>
         )}
+        </AnimatePresence>
       </div>
 
       {/* Unified Ulasan Dedicated Modal */}

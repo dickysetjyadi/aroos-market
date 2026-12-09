@@ -1,9 +1,6 @@
 import {
   collection,
   doc,
-  setDoc,
-  updateDoc,
-  deleteDoc,
   onSnapshot,
   query,
   where,
@@ -20,9 +17,16 @@ import {
   hashEmailKey,
   sanitizeBuyerProfile,
   sanitizeSellerProfile,
+  saveUserToFirestore,
   syncPublicProfileToFirestore,
 } from './phoneAuthService';
 import { hashPassword } from '../utils/passwordHash';
+import {
+  firestoreDeleteDoc,
+  firestoreSetDoc,
+  firestoreUpdateDoc,
+  isFirestoreQuotaExhausted,
+} from '../utils/firestoreGuard';
 
 export interface AdminLoginResponse {
   token: string;
@@ -210,11 +214,23 @@ export function subscribeToAllUsers(
         });
         const sorted = sortUsers(list);
         try {
-          // Preserve email/password on locally cached accounts while refreshing public profile fields
+          // Preserve private fields, createdAt, and extended buyerProfile arrays on locally cached accounts
           const existingLocal = new Map(getAllUsersFromDb().map((u) => [u.id, u]));
           const mergedCache = sorted.map((pub) => {
             const prev = existingLocal.get(pub.id);
-            return prev ? { ...prev, ...pub, email: prev.email, phone: prev.phone, password: prev.password } : pub;
+            if (!prev) return pub;
+            return {
+              ...prev,
+              ...pub,
+              email: prev.email,
+              phone: prev.phone,
+              password: prev.password,
+              createdAt: prev.createdAt || pub.createdAt,
+              buyerProfile: {
+                ...(prev.buyerProfile || {}),
+                ...(pub.buyerProfile || {}),
+              },
+            };
           });
           localStorage.setItem('nura_users_database', JSON.stringify(mergedCache));
         } catch {}
@@ -292,7 +308,7 @@ export async function adminCreateUser(params: {
   if (cleanEmail) {
     try {
       const emailKey = await hashEmailKey(cleanEmail);
-      await setDoc(doc(db, 'email_registry', emailKey), {
+      await firestoreSetDoc(doc(db, 'email_registry', emailKey), {
         emailKey,
         userId: id,
         createdAt: nowIso,
@@ -300,7 +316,7 @@ export async function adminCreateUser(params: {
     } catch {}
   }
 
-  await setDoc(
+  await firestoreSetDoc(
     doc(db, 'users', id),
     {
       id: account.id,
@@ -397,34 +413,10 @@ export async function adminUpdateUser(
     updatedAt: nowIso,
   };
 
-  await setDoc(
-    doc(db, 'users', updated.id),
-    {
-      id: updated.id,
-      name: updated.name,
-      avatarUrl: updated.avatarUrl || '',
-      phone: updated.phone || '',
-      password: updated.password || '',
-      email: updated.email,
-      city: nextCity,
-      roles: updated.roles || ['buyer', 'seller'],
-      activeRole: updated.activeRole || 'buyer',
-      phoneVerified: Boolean(user.phoneVerified && updated.phone === user.phone),
-      buyerProfile: safeBuyerProfile || null,
-      sellerProfile: safeSellerProfile || null,
-      accountStatus: updated.accountStatus || 'active',
-      statusReason: updated.statusReason || '',
-      statusUpdatedAt: updated.statusUpdatedAt || nowIso,
-      createdAt: updated.createdAt || nowIso.split('T')[0],
-      updatedAt: nowIso,
-    },
-    { merge: true }
-  );
+  const saved = await saveUserToFirestore(updated);
+  saveUserToDb(sanitizeUserForClient(saved, false));
 
-  void syncPublicProfileToFirestore(updated);
-  saveUserToDb(sanitizeUserForClient(updated, false));
-
-  return updated;
+  return saved;
 }
 
 export async function adminResetUserPassword(
@@ -448,14 +440,13 @@ export async function adminSetUserStatus(
     try {
       const q = query(collection(db, 'products'), where('sellerId', '==', user.id));
       const snap = await getDocs(q);
-      await Promise.all(
-        snap.docs.map((d) =>
-          updateDoc(doc(db, 'products', d.id), {
-            isActive: false,
-            updatedAt: new Date().toISOString(),
-          }).catch(() => {})
-        )
-      );
+      for (const d of snap.docs) {
+        if (isFirestoreQuotaExhausted()) break;
+        await firestoreUpdateDoc(doc(db, 'products', d.id), {
+          isActive: false,
+          updatedAt: new Date().toISOString(),
+        }).catch(() => {});
+      }
     } catch {}
   }
 
@@ -475,17 +466,17 @@ export async function adminDeleteUser(
   if (email) {
     try {
       const emailKey = await hashEmailKey(email);
-      await deleteDoc(doc(db, 'email_registry', emailKey));
+      await firestoreDeleteDoc(doc(db, 'email_registry', emailKey));
     } catch {}
   }
 
   try {
-    await deleteDoc(doc(db, 'users', userId));
+    await firestoreDeleteDoc(doc(db, 'users', userId));
   } catch (err) {
     console.warn('Firestore user delete warning:', err);
   }
 
   try {
-    await deleteDoc(doc(db, 'public_profiles', userId));
+    await firestoreDeleteDoc(doc(db, 'public_profiles', userId));
   } catch {}
 }

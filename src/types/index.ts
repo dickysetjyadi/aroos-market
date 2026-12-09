@@ -289,6 +289,27 @@ export interface SubscriptionPlan {
 export type UserRole = 'buyer' | 'seller';
 export type AccountStatus = 'active' | 'blocked' | 'banned';
 
+export type CatalogConditionFilter = 'Semua' | 'Baru' | 'Pre-loved';
+export type CatalogSortByOption = 'baru' | 'murah' | 'mahal' | 'lama';
+
+export interface SavedSearchPreset {
+  id: string;
+  label: string;
+  query: string;
+  category: 'Semua' | ProductCategory;
+  subCategory: string;
+  sizes: string[];
+  gender: 'Semua' | ProductGender;
+  minPrice: string;
+  maxPrice: string;
+  condition: CatalogConditionFilter;
+  city: string;
+  onlyAvailable: boolean;
+  isFollowingOnly: boolean;
+  sortBy: CatalogSortByOption;
+  savedAt: string;
+}
+
 export interface BuyerProfile {
   address?: string;
   city?: string;
@@ -298,6 +319,7 @@ export interface BuyerProfile {
   wishlistIds?: string[];
   followingStores?: string[];
   recentlyViewedIds?: string[];
+  savedSearches?: SavedSearchPreset[];
 }
 
 export interface SellerProfile {

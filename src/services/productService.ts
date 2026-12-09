@@ -1,9 +1,6 @@
 import {
   collection,
   doc,
-  setDoc,
-  updateDoc,
-  deleteDoc,
   onSnapshot,
   runTransaction,
   query,
@@ -12,6 +9,15 @@ import {
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { Product } from '../types';
+import {
+  FIRESTORE_TX_TWO_ATTEMPTS,
+  firestoreDeleteDoc,
+  firestoreSetDoc,
+  firestoreUpdateDoc,
+  isFirestoreQuotaExhausted,
+  safeFirestoreWrite,
+  handleFirestoreWriteError,
+} from '../utils/firestoreGuard';
 import { INITIAL_PRODUCTS } from '../data/mockData';
 import {
   PRODUCT_ASSETS,
@@ -137,6 +143,15 @@ function getUtf8ByteLength(value: unknown): number {
 function formatProductFirestoreError(err: unknown): Error {
   const raw = err instanceof Error ? err.message : String(err || '');
   const lower = raw.toLowerCase();
+  if (
+    lower.includes('resource-exhausted') ||
+    lower.includes('quota') ||
+    lower.includes('too many requests')
+  ) {
+    return new Error(
+      'Kuota tulis harian database penuh. Perubahan produk belum dapat tersinkron ke perangkat lain.'
+    );
+  }
   if (
     lower.includes('longer than') ||
     lower.includes('exceeds the maximum allowed size') ||
@@ -417,11 +432,15 @@ export async function saveProductToFirestore(product: Product): Promise<void> {
   clearProductDeleted(product.id);
   const payload = sanitizeProductForFirestore(product);
 
-  try {
-    const docRef = doc(db, 'products', payload.id);
-    await setDoc(docRef, payload, { merge: true });
-  } catch (err) {
-    throw formatProductFirestoreError(err);
+  if (!isFirestoreQuotaExhausted()) {
+    try {
+      const docRef = doc(db, 'products', payload.id);
+      await safeFirestoreWrite(async () => {
+        await firestoreSetDoc(docRef, payload, { merge: true });
+      });
+    } catch (err) {
+      throw formatProductFirestoreError(err);
+    }
   }
 
   const current = getLocalProducts();
@@ -440,24 +459,28 @@ export async function toggleProductActiveStatus(
   newActiveState: boolean
 ): Promise<boolean> {
   const nowIso = new Date().toISOString();
-  try {
-    const docRef = doc(db, 'products', productId);
-    await updateDoc(docRef, {
-      isActive: newActiveState,
-      updatedAt: nowIso,
-    });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message.toLowerCase() : '';
-    const fallbackItem =
-      INITIAL_PRODUCTS.find((p) => p.id === productId) ||
-      getLocalProducts().find((p) => p.id === productId);
-    if (fallbackItem && (msg.includes('not-found') || msg.includes('no document to update'))) {
-      await saveProductToFirestore({
-        ...fallbackItem,
-        isActive: newActiveState,
+  if (!isFirestoreQuotaExhausted()) {
+    try {
+      const docRef = doc(db, 'products', productId);
+      await safeFirestoreWrite(async () => {
+        await firestoreUpdateDoc(docRef, {
+          isActive: newActiveState,
+          updatedAt: nowIso,
+        });
       });
-    } else {
-      throw formatProductFirestoreError(err);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message.toLowerCase() : '';
+      const fallbackItem =
+        INITIAL_PRODUCTS.find((p) => p.id === productId) ||
+        getLocalProducts().find((p) => p.id === productId);
+      if (fallbackItem && (msg.includes('not-found') || msg.includes('no document to update'))) {
+        await saveProductToFirestore({
+          ...fallbackItem,
+          isActive: newActiveState,
+        });
+      } else {
+        throw formatProductFirestoreError(err);
+      }
     }
   }
 
@@ -479,24 +502,28 @@ export async function updateProductStockInFirestore(
 ): Promise<void> {
   const safeStock = Math.max(0, Number(newStock) || 0);
   const nowIso = new Date().toISOString();
-  try {
-    const docRef = doc(db, 'products', productId);
-    await updateDoc(docRef, {
-      stock: safeStock,
-      updatedAt: nowIso,
-    });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message.toLowerCase() : '';
-    const fallbackItem =
-      INITIAL_PRODUCTS.find((p) => p.id === productId) ||
-      getLocalProducts().find((p) => p.id === productId);
-    if (fallbackItem && (msg.includes('not-found') || msg.includes('no document to update'))) {
-      await saveProductToFirestore({
-        ...fallbackItem,
-        stock: safeStock,
+  if (!isFirestoreQuotaExhausted()) {
+    try {
+      const docRef = doc(db, 'products', productId);
+      await safeFirestoreWrite(async () => {
+        await firestoreUpdateDoc(docRef, {
+          stock: safeStock,
+          updatedAt: nowIso,
+        });
       });
-    } else {
-      throw formatProductFirestoreError(err);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message.toLowerCase() : '';
+      const fallbackItem =
+        INITIAL_PRODUCTS.find((p) => p.id === productId) ||
+        getLocalProducts().find((p) => p.id === productId);
+      if (fallbackItem && (msg.includes('not-found') || msg.includes('no document to update'))) {
+        await saveProductToFirestore({
+          ...fallbackItem,
+          stock: safeStock,
+        });
+      } else {
+        throw formatProductFirestoreError(err);
+      }
     }
   }
 
@@ -522,11 +549,15 @@ export async function updateProductListingInFirestore(
       ...updates,
       id: productId,
     });
-    try {
-      const docRef = doc(db, 'products', productId);
-      await setDoc(docRef, mergedProduct, { merge: true });
-    } catch (err) {
-      throw formatProductFirestoreError(err);
+    if (!isFirestoreQuotaExhausted()) {
+      try {
+        const docRef = doc(db, 'products', productId);
+        await safeFirestoreWrite(async () => {
+          await firestoreSetDoc(docRef, mergedProduct, { merge: true });
+        });
+      } catch (err) {
+        throw formatProductFirestoreError(err);
+      }
     }
 
     const current = getLocalProducts();
@@ -540,11 +571,15 @@ export async function updateProductListingInFirestore(
     updatedAt: new Date().toISOString(),
   });
 
-  try {
-    const docRef = doc(db, 'products', productId);
-    await updateDoc(docRef, payload);
-  } catch (err) {
-    throw formatProductFirestoreError(err);
+  if (!isFirestoreQuotaExhausted()) {
+    try {
+      const docRef = doc(db, 'products', productId);
+      await safeFirestoreWrite(async () => {
+        await firestoreUpdateDoc(docRef, payload);
+      });
+    } catch (err) {
+      throw formatProductFirestoreError(err);
+    }
   }
 
   const current = getLocalProducts();
@@ -557,25 +592,31 @@ export async function updateProductListingInFirestore(
  */
 export async function deleteProductFromFirestore(productId: string): Promise<void> {
   const baseProd = INITIAL_PRODUCTS.find((bp) => bp.id === productId);
-  try {
-    const docRef = doc(db, 'products', productId);
-    if (baseProd) {
-      await setDoc(
-        docRef,
-        sanitizeProductForFirestore({
-          ...baseProd,
-          isActive: false,
-          listingStatus: 'sold',
-          stock: 0,
-          sku: DELETED_BASE_SKU,
-        }),
-        { merge: true }
-      );
-    } else {
-      await deleteDoc(docRef);
+  if (!isFirestoreQuotaExhausted()) {
+    try {
+      const docRef = doc(db, 'products', productId);
+      if (baseProd) {
+        await safeFirestoreWrite(async () => {
+          await firestoreSetDoc(
+            docRef,
+            sanitizeProductForFirestore({
+              ...baseProd,
+              isActive: false,
+              listingStatus: 'sold',
+              stock: 0,
+              sku: DELETED_BASE_SKU,
+            }),
+            { merge: true }
+          );
+        });
+      } else {
+        await safeFirestoreWrite(async () => {
+          await firestoreDeleteDoc(docRef);
+        });
+      }
+    } catch (err) {
+      throw formatProductFirestoreError(err);
     }
-  } catch (err) {
-    throw formatProductFirestoreError(err);
   }
 
   markProductDeleted(productId);
@@ -595,32 +636,48 @@ export async function toggleProductLikesTransaction(
   const localItem = getLocalProducts().find((p) => p.id === productId);
   const optimistic = Math.max(0, (fallbackCount ?? localItem?.likesCount ?? 0) + delta);
 
-  try {
-    const docRef = doc(db, 'products', productId);
-    const nextLikes = await runTransaction(db, async (tx) => {
-      const snap = await tx.get(docRef);
-      if (!snap.exists()) {
-        if (localItem) {
-          tx.set(docRef, sanitizeProductForFirestore({ ...localItem, likesCount: optimistic }));
-        }
-        return optimistic;
-      }
-      const data = snap.data() as Product;
-      const currentLikes = Math.max(0, Number(data.likesCount) || 0);
-      const computed = Math.max(0, currentLikes + delta);
-      tx.update(docRef, {
-        likesCount: computed,
-        updatedAt: new Date().toISOString(),
-      });
-      return computed;
-    });
-
+  if (isFirestoreQuotaExhausted()) {
     const updatedLocal = getLocalProducts().map((p) =>
-      p.id === productId ? { ...p, likesCount: nextLikes } : p
+      p.id === productId ? { ...p, likesCount: optimistic } : p
     );
     saveLocalProducts(updatedLocal);
-    return nextLikes;
+    return optimistic;
+  }
+
+  try {
+    const docRef = doc(db, 'products', productId);
+    const nextLikes = await safeFirestoreWrite(() =>
+      runTransaction(
+        db,
+        async (tx) => {
+          const snap = await tx.get(docRef);
+          if (!snap.exists()) {
+            if (localItem) {
+              tx.set(docRef, sanitizeProductForFirestore({ ...localItem, likesCount: optimistic }));
+            }
+            return optimistic;
+          }
+          const data = snap.data() as Product;
+          const currentLikes = Math.max(0, Number(data.likesCount) || 0);
+          const computed = Math.max(0, currentLikes + delta);
+          tx.update(docRef, {
+            likesCount: computed,
+            updatedAt: new Date().toISOString(),
+          });
+          return computed;
+        },
+        FIRESTORE_TX_TWO_ATTEMPTS
+      )
+    );
+    const resolvedLikes = nextLikes ?? optimistic;
+
+    const updatedLocal = getLocalProducts().map((p) =>
+      p.id === productId ? { ...p, likesCount: resolvedLikes } : p
+    );
+    saveLocalProducts(updatedLocal);
+    return resolvedLikes;
   } catch (err) {
+    handleFirestoreWriteError(err);
     console.warn('Atomic likes transaction fallback:', err);
     const updatedLocal = getLocalProducts().map((p) =>
       p.id === productId ? { ...p, likesCount: optimistic } : p
@@ -645,13 +702,18 @@ export async function updateProductRatingStatsInFirestore(
   );
   saveLocalProducts(updatedLocal);
 
+  if (isFirestoreQuotaExhausted()) return;
+
   try {
-    await updateDoc(doc(db, 'products', productId), {
-      rating: safeRating,
-      reviewsCount: safeCount,
-      updatedAt: nowIso,
+    await safeFirestoreWrite(async () => {
+      await firestoreUpdateDoc(doc(db, 'products', productId), {
+        rating: safeRating,
+        reviewsCount: safeCount,
+        updatedAt: nowIso,
+      });
     });
   } catch (err) {
+    handleFirestoreWriteError(err);
     console.warn('Gagal menyinkronkan rating produk ke Firestore:', err);
   }
 }
@@ -685,6 +747,8 @@ export async function syncSellerProfileToProductsInFirestore(
   });
   saveLocalProducts(localUpdated);
 
+  if (isFirestoreQuotaExhausted()) return;
+
   try {
     const snap = await getDocs(
       query(collection(db, 'products'), where('sellerId', '==', sellerId))
@@ -701,10 +765,16 @@ export async function syncSellerProfileToProductsInFirestore(
       payload.sellerAvatar = cleanAvatar;
     }
 
-    await Promise.all(
-      snap.docs.map((d) => updateDoc(doc(db, 'products', d.id), payload))
-    );
+    for (const d of snap.docs) {
+      if (isFirestoreQuotaExhausted()) break;
+      try {
+        await firestoreUpdateDoc(doc(db, 'products', d.id), payload);
+      } catch (err) {
+        if (handleFirestoreWriteError(err)) break;
+      }
+    }
   } catch (err) {
+    handleFirestoreWriteError(err);
     console.warn('Gagal menyinkronkan profil penjual ke listing produk:', err);
   }
 }

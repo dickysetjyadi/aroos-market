@@ -24,11 +24,37 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function isValidSavedSearchPreset(sp) {
+      return sp is map &&
+             sp.keys().hasAll(['id', 'label', 'savedAt']) &&
+             sp.keys().hasOnly([
+               'id', 'label', 'query', 'category', 'subCategory', 'sizes',
+               'gender', 'minPrice', 'maxPrice', 'condition', 'city',
+               'onlyAvailable', 'isFollowingOnly', 'sortBy', 'savedAt'
+             ]) &&
+             sp.id is string && sp.id.size() > 0 && sp.id.size() <= 128 &&
+             sp.label is string && sp.label.size() > 0 && sp.label.size() <= 200 &&
+             (!('query' in sp) || (sp.query is string && sp.query.size() <= 120)) &&
+             (!('category' in sp) || (sp.category is string && sp.category.size() <= 80)) &&
+             (!('subCategory' in sp) || (sp.subCategory is string && sp.subCategory.size() <= 80)) &&
+             (!('sizes' in sp) || (sp.sizes is list && sp.sizes.size() <= 30 && (sp.sizes.size() == 0 || (sp.sizes[0] is string && sp.sizes[0].size() <= 40)))) &&
+             (!('gender' in sp) || sp.gender in ['Semua', 'Pria', 'Wanita', 'Unisex']) &&
+             (!('minPrice' in sp) || (sp.minPrice is string && sp.minPrice.size() <= 30)) &&
+             (!('maxPrice' in sp) || (sp.maxPrice is string && sp.maxPrice.size() <= 30)) &&
+             (!('condition' in sp) || sp.condition in ['Semua', 'Baru', 'Pre-loved']) &&
+             (!('city' in sp) || (sp.city is string && sp.city.size() <= 80)) &&
+             (!('onlyAvailable' in sp) || sp.onlyAvailable is bool) &&
+             (!('isFollowingOnly' in sp) || sp.isFollowingOnly is bool) &&
+             (!('sortBy' in sp) || sp.sortBy in ['baru', 'murah', 'mahal', 'lama']) &&
+             sp.savedAt is string && sp.savedAt.size() > 0 && sp.savedAt.size() <= 64;
+    }
+
     function isValidBuyerProfile(bp) {
       return bp is map &&
              bp.keys().hasOnly([
                'address', 'city', 'postalCode', 'totalOrdersCount',
-               'savedAddresses', 'wishlistIds', 'followingStores', 'recentlyViewedIds'
+               'savedAddresses', 'wishlistIds', 'followingStores', 'recentlyViewedIds',
+               'savedSearches'
              ]) &&
              (!('address' in bp) || (bp.address is string && bp.address.size() <= 400)) &&
              (!('city' in bp) || (bp.city is string && bp.city.size() <= 80)) &&
@@ -37,7 +63,8 @@ service cloud.firestore {
              (!('savedAddresses' in bp) || (bp.savedAddresses is list && bp.savedAddresses.size() <= 10 && (bp.savedAddresses.size() == 0 || (bp.savedAddresses[0] is string && bp.savedAddresses[0].size() <= 400)))) &&
              (!('wishlistIds' in bp) || (bp.wishlistIds is list && bp.wishlistIds.size() <= 100 && (bp.wishlistIds.size() == 0 || (bp.wishlistIds[0] is string && bp.wishlistIds[0].size() <= 128)))) &&
              (!('followingStores' in bp) || (bp.followingStores is list && bp.followingStores.size() <= 150 && (bp.followingStores.size() == 0 || (bp.followingStores[0] is string && bp.followingStores[0].size() <= 128)))) &&
-             (!('recentlyViewedIds' in bp) || (bp.recentlyViewedIds is list && bp.recentlyViewedIds.size() <= 20 && (bp.recentlyViewedIds.size() == 0 || (bp.recentlyViewedIds[0] is string && bp.recentlyViewedIds[0].size() <= 128))));
+             (!('recentlyViewedIds' in bp) || (bp.recentlyViewedIds is list && bp.recentlyViewedIds.size() <= 20 && (bp.recentlyViewedIds.size() == 0 || (bp.recentlyViewedIds[0] is string && bp.recentlyViewedIds[0].size() <= 128)))) &&
+             (!('savedSearches' in bp) || (bp.savedSearches is list && bp.savedSearches.size() <= 8 && (bp.savedSearches.size() == 0 || isValidSavedSearchPreset(bp.savedSearches[0]))));
     }
 
     function isValidSellerProfile(sp) {

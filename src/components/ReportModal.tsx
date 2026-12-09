@@ -9,6 +9,7 @@ import {
   AROOS_MODAL_VARIANTS,
 } from '../utils/motionPresets';
 import { useBodyScrollLock } from '../utils/useBodyScrollLock';
+import { useConfirm } from './ConfirmDialogContext';
 
 export interface ReportTarget {
   reportedUserId: string;
@@ -47,6 +48,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({
   const [details, setDetails] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const confirm = useConfirm();
   useBodyScrollLock(isOpen && Boolean(target));
 
   useEffect(() => {
@@ -66,6 +68,14 @@ export const ReportModal: React.FC<ReportModalProps> = ({
       setErrorMsg('Pilih alasan laporan.');
       return;
     }
+
+    const ok = await confirm({
+      title: 'Kirim Laporan',
+      message: `Laporkan akun ${target.reportedUserName} dengan alasan "${reason}"?`,
+      confirmLabel: 'Kirim',
+      tone: 'warning',
+    });
+    if (!ok) return;
 
     setIsSubmitting(true);
     setErrorMsg('');
@@ -122,7 +132,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="w-9 h-9 flex items-center justify-center text-neutral-400 hover:text-neutral-800 hover:bg-neutral-100 rounded-full transition-colors cursor-pointer"
+                className="hidden sm:flex w-9 h-9 items-center justify-center text-neutral-400 hover:text-neutral-800 hover:bg-neutral-100 rounded-full transition-colors cursor-pointer"
                 aria-label="Tutup"
               >
                 <X className="w-4 h-4" />
@@ -192,7 +202,15 @@ export const ReportModal: React.FC<ReportModalProps> = ({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="min-h-[44px] px-4 py-2.5 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-xs font-semibold rounded-2xl cursor-pointer"
+                  className="sm:hidden w-11 h-11 shrink-0 rounded-2xl bg-neutral-100 hover:bg-neutral-200 active:scale-95 text-neutral-700 flex items-center justify-center transition-all cursor-pointer"
+                  aria-label="Tutup"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="hidden sm:inline-flex min-h-[44px] px-4 py-2.5 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 text-xs font-semibold rounded-2xl cursor-pointer items-center justify-center"
                 >
                   Batal
                 </button>

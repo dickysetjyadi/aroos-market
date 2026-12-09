@@ -1,11 +1,11 @@
 import {
   collection,
   doc,
-  setDoc,
   onSnapshot,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { LoginLogEntry } from '../types';
+import { firestoreSetDoc, safeFirestoreWrite } from '../utils/firestoreGuard';
 
 const LOCAL_LOGIN_LOGS_KEY = 'aroos_login_logs_v1';
 
@@ -179,7 +179,9 @@ export async function recordAuthTelemetryLog(params: {
   saveLocalLoginLogs([entry, ...local]);
 
   try {
-    await setDoc(doc(db, 'login_logs', entry.id), entry);
+    await safeFirestoreWrite(async () => {
+      await firestoreSetDoc(doc(db, 'login_logs', entry.id), entry);
+    });
   } catch (err) {
     console.warn('Login log saved locally:', err);
   }

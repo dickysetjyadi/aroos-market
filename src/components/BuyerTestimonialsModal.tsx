@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, Star, ShieldAlert, CheckCircle2, Clock, Zap } from 'lucide-react';
+import { X, Star, ShieldAlert } from 'lucide-react';
 import { BuyerReview, BuyerReviewOutcome } from '../types';
 import {
   AROOS_BACKDROP_TRANSITION,
@@ -16,34 +16,6 @@ interface BuyerTestimonialsModalProps {
   buyerCity: string;
   reviews: BuyerReview[];
   averageRating: string;
-}
-
-export function getOutcomeBadgeClasses(outcome: BuyerReviewOutcome): string {
-  switch (outcome) {
-    case 'Deal Lancar':
-      return 'bg-emerald-50 text-emerald-700 border-emerald-200';
-    case 'Fast Response':
-      return 'bg-blue-50 text-blue-700 border-blue-200';
-    case 'Slow Response':
-      return 'bg-amber-50 text-amber-800 border-amber-200';
-    case 'No-Show / Hit & Run':
-      return 'bg-red-50 text-red-700 border-red-200';
-    default:
-      return 'bg-neutral-100 text-neutral-700 border-neutral-200';
-  }
-}
-
-export function getOutcomeIcon(outcome: BuyerReviewOutcome) {
-  switch (outcome) {
-    case 'Deal Lancar':
-      return <CheckCircle2 className="w-3 h-3 shrink-0" />;
-    case 'Fast Response':
-      return <Zap className="w-3 h-3 shrink-0" />;
-    case 'Slow Response':
-      return <Clock className="w-3 h-3 shrink-0" />;
-    case 'No-Show / Hit & Run':
-      return <ShieldAlert className="w-3 h-3 shrink-0" />;
-  }
 }
 
 export const BuyerTestimonialsModal: React.FC<BuyerTestimonialsModalProps> = ({
@@ -117,7 +89,7 @@ export const BuyerTestimonialsModal: React.FC<BuyerTestimonialsModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="w-9 h-9 flex items-center justify-center text-neutral-400 hover:text-neutral-800 hover:bg-neutral-100 rounded-full transition-colors cursor-pointer shrink-0"
+                className="hidden sm:flex w-9 h-9 items-center justify-center text-neutral-400 hover:text-neutral-800 hover:bg-neutral-100 rounded-full transition-colors cursor-pointer shrink-0"
                 aria-label="Tutup"
               >
                 <X className="w-4 h-4" />
@@ -229,14 +201,6 @@ export const BuyerTestimonialsModal: React.FC<BuyerTestimonialsModalProps> = ({
                           <span className="font-bold text-neutral-900">
                             Penjual: {rev.sellerName}
                           </span>
-                          <span
-                            className={`inline-flex items-center gap-1 text-[11px] px-2.5 py-0.5 rounded-full font-semibold border ${getOutcomeBadgeClasses(
-                              rev.outcomeTag
-                            )}`}
-                          >
-                            {getOutcomeIcon(rev.outcomeTag)}
-                            <span>{rev.outcomeTag}</span>
-                          </span>
                         </div>
                         <span className="text-neutral-400 text-[11px] shrink-0">{rev.date}</span>
                       </div>
@@ -275,6 +239,18 @@ export const BuyerTestimonialsModal: React.FC<BuyerTestimonialsModalProps> = ({
                   ))
                 )}
               </div>
+            </div>
+
+            {/* Mobile-only Bottom Close Bar */}
+            <div className="sm:hidden shrink-0 px-4 py-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-neutral-100 bg-white flex items-center justify-center">
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-11 h-11 rounded-full bg-neutral-100 hover:bg-neutral-200 active:scale-95 text-neutral-700 flex items-center justify-center transition-all cursor-pointer"
+                aria-label="Tutup"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
           </motion.div>
         </motion.div>

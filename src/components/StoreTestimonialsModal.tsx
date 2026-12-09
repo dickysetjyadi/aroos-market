@@ -2,7 +2,6 @@ import React, { useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, Star, Check, Camera, Maximize2, ThumbsUp } from 'lucide-react';
 import { BuyerReview, Review } from '../types';
-import { getOutcomeBadgeClasses, getOutcomeIcon } from './BuyerTestimonialsModal';
 import {
   AROOS_BACKDROP_TRANSITION,
   AROOS_MODAL_TRANSITION,
@@ -145,7 +144,7 @@ export const StoreTestimonialsModal: React.FC<StoreTestimonialsModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="w-9 h-9 flex items-center justify-center text-neutral-400 hover:text-neutral-800 hover:bg-neutral-100 rounded-full transition-colors cursor-pointer shrink-0"
+                className="hidden sm:flex w-9 h-9 items-center justify-center text-neutral-400 hover:text-neutral-800 hover:bg-neutral-100 rounded-full transition-colors cursor-pointer shrink-0"
                 aria-label="Tutup"
               >
                 <X className="w-4 h-4" />
@@ -284,17 +283,6 @@ export const StoreTestimonialsModal: React.FC<StoreTestimonialsModalProps> = ({
                           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                             <div className="flex items-center gap-2 flex-wrap">
                               <span className="font-bold text-neutral-900">{rev.sellerName}</span>
-                              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-600">
-                                Sebagai Pembeli
-                              </span>
-                              <span
-                                className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full font-semibold border ${getOutcomeBadgeClasses(
-                                  rev.outcomeTag
-                                )}`}
-                              >
-                                {getOutcomeIcon(rev.outcomeTag)}
-                                <span>{rev.outcomeTag}</span>
-                              </span>
                             </div>
                             <span className="text-neutral-400 text-[11px] shrink-0">{rev.date}</span>
                           </div>
@@ -423,6 +411,18 @@ export const StoreTestimonialsModal: React.FC<StoreTestimonialsModalProps> = ({
                 )}
               </div>
             </div>
+
+            {/* Mobile-only Bottom Close Bar */}
+            <div className="sm:hidden shrink-0 px-4 py-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-neutral-100 bg-white flex items-center justify-center">
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-11 h-11 rounded-full bg-neutral-100 hover:bg-neutral-200 active:scale-95 text-neutral-700 flex items-center justify-center transition-all cursor-pointer"
+                aria-label="Tutup"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
           </motion.div>
 
           {/* Lightbox Modal */}
@@ -443,7 +443,8 @@ export const StoreTestimonialsModal: React.FC<StoreTestimonialsModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setActiveLightbox(null)}
-                    className="p-1.5 text-neutral-400 hover:text-white rounded-full bg-white/10"
+                    className="hidden sm:inline-flex p-1.5 text-neutral-400 hover:text-white rounded-full bg-white/10"
+                    aria-label="Tutup foto ulasan"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -457,6 +458,16 @@ export const StoreTestimonialsModal: React.FC<StoreTestimonialsModalProps> = ({
                   />
                 </div>
                 <p className="text-xs text-neutral-300 italic">&ldquo;{activeLightbox.comment}&rdquo;</p>
+                <div className="sm:hidden pt-2 border-t border-white/10 flex items-center justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setActiveLightbox(null)}
+                    className="w-11 h-11 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer"
+                    aria-label="Tutup foto ulasan"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
               </div>
             </div>
           )}

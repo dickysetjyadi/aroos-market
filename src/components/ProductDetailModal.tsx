@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { 
   X, Star, Check,
   ThumbsUp, Plus, ChevronDown, ChevronLeft, ChevronRight,
-  MessageSquare, Camera, Maximize2, Sparkles, MapPin, Search,
+  MessageSquare, Camera, Maximize2, Sparkles, Search,
   Share2, UserPlus, UserCheck, Heart, Flag, ExternalLink, Tag
 } from 'lucide-react';
 import { Product, Review, ChatProductContext } from '../types';
@@ -16,6 +16,8 @@ import { compressImageForUpload } from '../utils/imageCompression';
 import { PRODUCT_ASSETS } from '../assets/productAssets';
 import {
   AROOS_BACKDROP_TRANSITION,
+  AROOS_COLLAPSE_TRANSITION,
+  AROOS_COLLAPSE_VARIANTS,
   AROOS_MODAL_TRANSITION,
   AROOS_MODAL_VARIANTS,
 } from '../utils/motionPresets';
@@ -191,13 +193,6 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   };
 
   const productReviews = reviews.filter(r => r.productId === product.id);
-  const fitPasCount = productReviews.filter(r => r.fitFeedback === 'Pas').length;
-  const fitSmallCount = productReviews.filter(r => r.fitFeedback === 'Agak Kecil').length;
-  const fitLooseCount = productReviews.filter(r => r.fitFeedback === 'Agak Longgar').length;
-  const totalFitVotes = fitPasCount + fitSmallCount + fitLooseCount;
-  const fitPercentage = totalFitVotes > 0
-    ? Math.round((fitPasCount / totalFitVotes) * 100)
-    : null;
 
   // Filtered reviews
   const filteredReviews = productReviews.filter(r => {
@@ -340,185 +335,117 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
         className="relative bg-white rounded-3xl max-w-5xl w-full shadow-2xl overflow-hidden border border-neutral-200 max-h-[94dvh] sm:max-h-[90vh] flex flex-col my-auto"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header Bar — Unified Seller Identity & Actions */}
+        {/* Header Bar — Unified Seller Identity & Clean Icon Actions */}
         <div className="px-3.5 py-2.5 sm:px-6 sm:py-3.5 border-b border-neutral-100 bg-white sticky top-0 z-10 shrink-0">
-          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2.5 md:gap-4">
-            {/* Row 1: Seller Avatar, Single Name, Location/Followers + Mobile Share/Close */}
-            <div className="flex items-center justify-between gap-2 min-w-0 flex-1">
-              <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                {product.sellerAvatar && !sellerAvatarError ? (
-                  <img
-                    src={product.sellerAvatar}
-                    alt={product.sellerBrandName || product.brand}
-                    onError={() => setSellerAvatarError(true)}
-                    className="w-9 h-9 rounded-xl object-cover border border-neutral-200 shrink-0"
-                    referrerPolicy="no-referrer"
-                  />
-                ) : (
-                  <div className="w-9 h-9 rounded-xl bg-neutral-900 text-white flex items-center justify-center font-mono font-bold text-xs uppercase overflow-hidden shrink-0">
-                    {(product.sellerBrandName || product.brand).slice(0, 2).toUpperCase()}
-                  </div>
-                )}
-                <div className="min-w-0 flex-1">
-                  {onOpenStore ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        onOpenStore(product.sellerBrandName || product.brand, product.sellerId);
-                      }}
-                      className="text-xs sm:text-sm font-bold text-neutral-900 hover:underline underline-offset-2 truncate leading-tight block text-left cursor-pointer"
-                    >
-                      {product.sellerBrandName || product.brand}
-                    </button>
-                  ) : (
-                    <p className="text-xs sm:text-sm font-bold text-neutral-900 truncate leading-tight">
-                      {product.sellerBrandName || product.brand}
-                    </p>
-                  )}
-                  <p className="text-[11px] text-neutral-500 truncate mt-0.5">
-                    {product.brandCity || 'Indonesia'}
-                  </p>
+          <div className="flex items-center justify-between gap-2.5 sm:gap-4">
+            {/* Seller Avatar, Name & City */}
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              {product.sellerAvatar && !sellerAvatarError ? (
+                <img
+                  src={product.sellerAvatar}
+                  alt={product.sellerBrandName || product.brand}
+                  onError={() => setSellerAvatarError(true)}
+                  className="w-9 h-9 rounded-xl object-cover border border-neutral-200 shrink-0"
+                  referrerPolicy="no-referrer"
+                />
+              ) : (
+                <div className="w-9 h-9 rounded-xl bg-neutral-900 text-white flex items-center justify-center font-mono font-bold text-xs uppercase overflow-hidden shrink-0">
+                  {(product.sellerBrandName || product.brand).slice(0, 2).toUpperCase()}
                 </div>
-              </div>
-
-              {/* Mobile Share & Close */}
-              <div className="flex md:hidden items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={handleCopyProductLink}
-                  className={`inline-flex items-center gap-1.5 h-8 px-2.5 sm:px-3 rounded-full text-[11px] font-semibold border transition-all active:scale-95 cursor-pointer whitespace-nowrap ${
-                    copiedShareLink
-                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                      : 'bg-neutral-50 hover:bg-neutral-100 text-neutral-700 border-neutral-200/80'
-                  }`}
-                  aria-label="Bagikan link produk"
-                >
-                  {copiedShareLink ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                      <span>Disalin</span>
-                    </>
-                  ) : (
-                    <>
-                      <Share2 className="w-3.5 h-3.5 shrink-0" />
-                      <span>Bagikan</span>
-                    </>
-                  )}
-                </button>
-                {!isOwnProduct && onReport && (
+              )}
+              <div className="min-w-0 flex-1">
+                {onOpenStore ? (
                   <button
                     type="button"
                     onClick={() => {
-                      onReport({
-                        reportedUserId: product.sellerId || product.sellerBrandName || product.brand,
-                        reportedUserName: product.sellerBrandName || product.brand,
-                        source: 'product',
-                        targetProductId: product.id,
-                        targetProductName: product.name,
-                      });
+                      onClose();
+                      onOpenStore(product.sellerBrandName || product.brand, product.sellerId);
                     }}
-                    className="p-1.5 text-neutral-500 hover:text-red-600 hover:bg-red-50 rounded-full transition-colors shrink-0 cursor-pointer"
-                    aria-label="Laporkan produk atau penjual"
-                    title="Laporkan"
+                    className="text-xs sm:text-sm font-bold text-neutral-900 hover:underline underline-offset-2 truncate leading-tight block text-left cursor-pointer"
                   >
-                    <Flag className="w-4 h-4" />
+                    {product.sellerBrandName || product.brand}
                   </button>
+                ) : (
+                  <p className="text-xs sm:text-sm font-bold text-neutral-900 truncate leading-tight">
+                    {product.sellerBrandName || product.brand}
+                  </p>
                 )}
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="p-1.5 text-neutral-400 hover:text-neutral-800 hover:bg-neutral-100 rounded-full transition-colors shrink-0 cursor-pointer"
-                  aria-label="Tutup"
-                >
-                  <X className="w-5 h-5" />
-                </button>
+                <p className="text-[11px] text-neutral-500 truncate mt-0.5">
+                  {product.brandCity || 'Indonesia'}
+                </p>
               </div>
             </div>
 
-            {/* Row 2 (Mobile) / Right Cluster (Desktop): Ikuti + Desktop Bagikan & Close */}
+            {/* Right Action Cluster: Follow (icon-only), Share (icon-only), Report, & Desktop Close */}
             <div className="flex items-center gap-1.5 shrink-0">
               {onToggleFollowSeller && !isOwnProduct && (
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onToggleFollowSeller(product.sellerBrandName || product.brand, product.sellerId)
-                    }
-                    className={`justify-center h-8 px-3.5 rounded-full text-[11px] font-semibold transition-all active:scale-95 cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0 border ${
-                      isSellerFollowed
-                        ? 'bg-white text-neutral-800 border-neutral-300 hover:bg-neutral-100'
-                        : 'bg-red-600 hover:bg-red-700 text-white border-red-600 shadow-2xs'
-                    }`}
-                  >
-                    {isSellerFollowed ? (
-                      <>
-                        <UserCheck className="w-3 h-3 text-emerald-600 shrink-0" />
-                        <span>Mengikuti</span>
-                      </>
-                    ) : (
-                      <>
-                        <UserPlus className="w-3 h-3 shrink-0" />
-                        <span>Ikuti</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              )}
-
-              {/* Desktop Share & Close */}
-              <div className="hidden md:flex items-center gap-1.5 pl-1.5 border-l border-neutral-200/80 shrink-0">
                 <button
                   type="button"
-                  onClick={handleCopyProductLink}
-                  className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[11px] font-semibold border transition-all active:scale-95 cursor-pointer whitespace-nowrap ${
-                    copiedShareLink
-                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                      : 'bg-neutral-50 hover:bg-neutral-100 text-neutral-700 border-neutral-200/80'
+                  onClick={() =>
+                    onToggleFollowSeller(product.sellerBrandName || product.brand, product.sellerId)
+                  }
+                  aria-label={isSellerFollowed ? 'Mengikuti penjual (ketuk untuk berhenti mengikuti)' : 'Ikuti penjual'}
+                  title={isSellerFollowed ? 'Mengikuti' : 'Ikuti'}
+                  className={`w-8 h-8 rounded-full inline-flex items-center justify-center border transition-all active:scale-95 cursor-pointer shrink-0 ${
+                    isSellerFollowed
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                      : 'bg-red-600 hover:bg-red-700 text-white border-red-600 shadow-2xs'
                   }`}
-                  aria-label="Bagikan link produk"
                 >
-                  {copiedShareLink ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                      <span>Link Disalin</span>
-                    </>
+                  {isSellerFollowed ? (
+                    <UserCheck className="w-4 h-4 shrink-0" />
                   ) : (
-                    <>
-                      <Share2 className="w-3.5 h-3.5 shrink-0" />
-                      <span>Bagikan</span>
-                    </>
+                    <UserPlus className="w-4 h-4 shrink-0" />
                   )}
                 </button>
-                {!isOwnProduct && onReport && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onReport({
-                        reportedUserId: product.sellerId || product.sellerBrandName || product.brand,
-                        reportedUserName: product.sellerBrandName || product.brand,
-                        source: 'product',
-                        targetProductId: product.id,
-                        targetProductName: product.name,
-                      });
-                    }}
-                    className="inline-flex items-center gap-1 h-8 px-2.5 rounded-full text-[11px] font-semibold border border-neutral-200/80 bg-neutral-50 hover:bg-red-50 text-neutral-600 hover:text-red-600 hover:border-red-200 transition-all active:scale-95 cursor-pointer whitespace-nowrap"
-                    aria-label="Laporkan produk atau penjual"
-                    title="Laporkan"
-                  >
-                    <Flag className="w-3.5 h-3.5 shrink-0" />
-                    <span>Laporkan</span>
-                  </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleCopyProductLink}
+                className={`w-8 h-8 rounded-full inline-flex items-center justify-center border transition-all active:scale-95 cursor-pointer shrink-0 ${
+                  copiedShareLink
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : 'bg-neutral-50 hover:bg-neutral-100 text-neutral-700 border-neutral-200/80'
+                }`}
+                aria-label={copiedShareLink ? 'Link produk disalin' : 'Bagikan link produk'}
+                title={copiedShareLink ? 'Link disalin' : 'Bagikan'}
+              >
+                {copiedShareLink ? (
+                  <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+                ) : (
+                  <Share2 className="w-4 h-4 shrink-0" />
                 )}
+              </button>
+
+              {!isOwnProduct && onReport && (
                 <button
                   type="button"
-                  onClick={onClose}
-                  className="p-1.5 text-neutral-400 hover:text-neutral-800 hover:bg-neutral-100 rounded-full transition-colors shrink-0 cursor-pointer"
-                  aria-label="Tutup"
+                  onClick={() => {
+                    onReport({
+                      reportedUserId: product.sellerId || product.sellerBrandName || product.brand,
+                      reportedUserName: product.sellerBrandName || product.brand,
+                      source: 'product',
+                      targetProductId: product.id,
+                      targetProductName: product.name,
+                    });
+                  }}
+                  className="w-8 h-8 rounded-full inline-flex items-center justify-center border border-neutral-200/80 bg-neutral-50 hover:bg-red-50 text-neutral-600 hover:text-red-600 hover:border-red-200 transition-all active:scale-95 cursor-pointer shrink-0"
+                  aria-label="Laporkan produk atau penjual"
+                  title="Laporkan"
                 >
-                  <X className="w-5 h-5" />
+                  <Flag className="w-4 h-4 shrink-0" />
                 </button>
-              </div>
+              )}
+
+              <button
+                type="button"
+                onClick={onClose}
+                className="hidden md:inline-flex w-8 h-8 items-center justify-center text-neutral-400 hover:text-neutral-800 hover:bg-neutral-100 rounded-full transition-colors shrink-0 cursor-pointer ml-0.5"
+                aria-label="Tutup"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
           </div>
         </div>
@@ -622,7 +549,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 )}
                 {isReserved && (
                   <div className="absolute top-3 left-3 z-10 px-3 py-1 bg-amber-500/95 text-white rounded-full font-mono text-[11px] font-semibold tracking-wide">
-                    {product.reservedByUserName ? `RESERVED · ${product.reservedByUserName}` : 'RESERVED'}
+                    RESERVED
                   </div>
                 )}
 
@@ -716,11 +643,6 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                     <span>{Math.max(0, product.likesCount ?? 0)} disukai</span>
                   </span>
                 </div>
-                {isReserved && product.reservedByUserName && (
-                  <p className="text-xs font-semibold text-amber-700 pt-0.5">
-                    Dipesan / Reserved oleh {product.reservedByUserName}
-                  </p>
-                )}
               </div>
 
               {/* Inline Structured Specifications (Moved directly into Product Detail Modal) */}
@@ -771,19 +693,6 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   </div>
                 )}
 
-                {(product.allowMeetup || product.brandCity) && (
-                  <div className="flex items-start justify-between gap-3 pt-1.5 border-t border-neutral-200/70">
-                    <span className="text-neutral-500 shrink-0 flex items-center gap-1">
-                      <MapPin className="w-3 h-3 shrink-0" />
-                      <span>Lokasi / COD</span>
-                    </span>
-                    <span className="font-medium text-neutral-800 text-right">
-                      {product.allowMeetup
-                        ? product.meetupArea || `COD ${product.brandCity}`
-                        : product.brandCity}
-                    </span>
-                  </div>
-                )}
               </div>
 
               {(safeShopeeUrl || safeTokopediaUrl) && (
@@ -1058,32 +967,6 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
               ) : null}
             </div>
 
-            {/* Sizing Accuracy Trust Metric (Only shown when real buyer reviews exist) */}
-            {fitPercentage !== null && (
-              <div className="bg-neutral-50 border border-neutral-200/80 rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
-                <div className="flex items-center gap-3">
-                  <div className="p-2 bg-white rounded-xl text-neutral-900 border border-neutral-200 shadow-2xs shrink-0">
-                    <Check className="w-4 h-4 sm:w-5 sm:h-5 text-emerald-600" />
-                  </div>
-                  <div>
-                    <span className="font-bold text-neutral-900 block text-xs sm:text-sm tabular-nums">
-                      {fitPercentage}% Pembeli Menyatakan Ukuran "Pas"
-                    </span>
-                    <span className="text-neutral-500 text-[11px] sm:text-xs">
-                      Dihitung dari {totalFitVotes} ulasan pembeli yang sudah memakai produk ini.
-                    </span>
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 font-medium text-neutral-600 shrink-0 text-[11px] tabular-nums">
-                  <span className="text-emerald-700 font-semibold">Pas: {fitPasCount}</span>
-                  <span aria-hidden="true" className="text-neutral-300">·</span>
-                  <span className="text-amber-700 font-semibold">Kecil: {fitSmallCount}</span>
-                  <span aria-hidden="true" className="text-neutral-300">·</span>
-                  <span className="text-sky-700 font-semibold">Longgar: {fitLooseCount}</span>
-                </div>
-              </div>
-            )}
-
             {/* Galeri Foto Pembeli (Photo Showcase Strip) */}
             {allBuyerPhotos.length > 0 && (
               <div className="space-y-2.5">
@@ -1170,8 +1053,18 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
             </div>
 
             {/* Interactive Write Review Form with Photo Attachment */}
-            {showReviewForm && canWriteReview && !isOwnProduct && (
-              <form onSubmit={handleSubmitReview} className="p-5 sm:p-6 bg-neutral-50 rounded-2xl border border-neutral-200 space-y-4 animate-in fade-in duration-150">
+            <AnimatePresence initial={false}>
+              {showReviewForm && canWriteReview && !isOwnProduct && (
+                <motion.div
+                  key="product-review-form"
+                  variants={AROOS_COLLAPSE_VARIANTS}
+                  initial="initial"
+                  animate="animate"
+                  exit="exit"
+                  className="!my-0 overflow-hidden"
+                >
+                  <div className="pb-6">
+                  <form onSubmit={handleSubmitReview} className="p-5 sm:p-6 bg-neutral-50 rounded-2xl border border-neutral-200 space-y-4">
                 <div className="flex items-center justify-between">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-neutral-800 flex items-center gap-2">
                     <Sparkles className="w-3.5 h-3.5 text-neutral-700" />
@@ -1353,8 +1246,11 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                     {isSubmittingReview ? 'Mengirim...' : 'Publikasikan Ulasan'}
                   </button>
                 </div>
-              </form>
-            )}
+                </form>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
 
             {/* List of Verified Reviews */}
             <div className="space-y-4 divide-y divide-neutral-100">
@@ -1530,21 +1426,48 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 </button>
               </>
             )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="md:hidden w-11 h-11 rounded-2xl bg-neutral-100 hover:bg-neutral-200 active:scale-95 text-neutral-700 flex items-center justify-center shrink-0 transition-all cursor-pointer"
+              aria-label="Tutup"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+        )}
+
+        {/* Mobile-only Sticky Bottom Close Bar for own product */}
+        {isOwnProduct && (
+          <div className="md:hidden bg-white/95 backdrop-blur-md border-t border-neutral-200/80 px-4 py-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] z-20 shrink-0 flex items-center justify-center">
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-11 h-11 rounded-full bg-neutral-100 hover:bg-neutral-200 active:scale-95 text-neutral-700 flex items-center justify-center transition-all cursor-pointer"
+              aria-label="Tutup"
+            >
+              <X className="w-5 h-5" />
+            </button>
           </div>
         )}
 
         {/* Customer Photo Lightbox Viewer Modal */}
         <AnimatePresence>
           {activeLightbox && (
-            <div 
+            <motion.div
+              key="customer-photo-lightbox-backdrop"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={AROOS_BACKDROP_TRANSITION}
               className="fixed inset-0 z-70 bg-black/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-6"
               onClick={() => setActiveLightbox(null)}
             >
               <motion.div
-                initial={{ opacity: 0, scale: 0.9 }}
+                initial={{ opacity: 0, scale: 0.94 }}
                 animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.9 }}
-                transition={{ duration: 0.2 }}
+                exit={{ opacity: 0, scale: 0.94 }}
+                transition={AROOS_MODAL_TRANSITION}
                 className="relative max-w-2xl w-full bg-neutral-950 text-white rounded-3xl overflow-hidden shadow-2xl border border-white/10 flex flex-col max-h-[90vh]"
                 onClick={(e) => e.stopPropagation()}
               >
@@ -1557,7 +1480,8 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   </div>
                   <button
                     onClick={() => setActiveLightbox(null)}
-                    className="p-1.5 text-white/70 hover:text-white rounded-full hover:bg-white/10 transition-colors cursor-pointer"
+                    aria-label="Tutup foto ulasan"
+                    className="hidden sm:inline-flex p-1.5 text-white/70 hover:text-white rounded-full hover:bg-white/10 transition-colors cursor-pointer"
                   >
                     <X className="w-5 h-5" />
                   </button>
@@ -1591,8 +1515,19 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                     "{activeLightbox.comment}"
                   </p>
                 </div>
+
+                <div className="sm:hidden shrink-0 px-4 py-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-white/10 bg-neutral-950 flex items-center justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setActiveLightbox(null)}
+                    aria-label="Tutup foto ulasan"
+                    className="w-11 h-11 rounded-full bg-white/15 hover:bg-white/25 active:scale-95 text-white inline-flex items-center justify-center transition-all cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
               </motion.div>
-            </div>
+            </motion.div>
           )}
         </AnimatePresence>
 

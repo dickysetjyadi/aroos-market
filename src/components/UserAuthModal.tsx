@@ -141,7 +141,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
 
     const trimmedInput = loginIdentifier.trim();
     if (!trimmedInput) {
-      setLoginError('Silakan masukkan email atau nama lengkap Anda.');
+      setLoginError('Silakan masukkan email Anda.');
       return;
     }
 
@@ -581,11 +581,11 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                 animate="animate"
                 exit="exit"
                 transition={AROOS_MODAL_TRANSITION}
-                className="relative w-full max-w-md bg-white rounded-3xl shadow-2xl border border-neutral-200/80 p-4 sm:p-7 max-h-[92dvh] overflow-y-auto select-none"
+                className="relative w-full max-w-md bg-white rounded-3xl shadow-2xl border border-neutral-200/80 max-h-[92dvh] flex flex-col overflow-hidden select-none"
                 onClick={(e) => e.stopPropagation()}
               >
                 {/* Header Wordmark & Close Button */}
-                <div className="flex items-center justify-between pb-4 border-b border-neutral-100">
+                <div className="flex items-center justify-between px-4 sm:px-7 pt-4 sm:pt-7 pb-4 border-b border-neutral-100 shrink-0">
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
@@ -601,13 +601,15 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                   </div>
                   <button
                     onClick={onClose}
-                    className="p-1.5 text-neutral-400 hover:text-neutral-700 hover:bg-neutral-200/40 rounded-full transition-colors cursor-pointer"
+                    className="hidden sm:inline-flex p-1.5 text-neutral-400 hover:text-neutral-700 hover:bg-neutral-200/40 rounded-full transition-colors cursor-pointer"
                     aria-label="Tutup"
                   >
                     <X className="w-5 h-5" />
                   </button>
                 </div>
 
+                {/* Scrollable Body */}
+                <div className="flex-1 overflow-y-auto px-4 sm:px-7 pb-4 sm:pb-7">
                 {/* LOGIN VIEW */}
                 {mode === 'login' ? (
                   <div className="space-y-4 pt-4">
@@ -615,9 +617,6 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                       <h3 className="text-base font-bold text-neutral-900 tracking-tight">
                         Masuk ke Akun
                       </h3>
-                      <p className="text-xs text-neutral-500 mt-0.5">
-                        Masukkan email atau nama lengkap dan kata sandi Anda.
-                      </p>
                     </div>
 
                     {loginError && (
@@ -629,13 +628,13 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                     <form onSubmit={handleLoginSubmit} className="space-y-3.5 text-xs">
                       <div>
                         <label className="font-semibold text-neutral-700 block mb-1">
-                          Email atau Nama Lengkap
+                          Email
                         </label>
                         <input
                           type="text"
                           required
                           autoComplete="username"
-                          placeholder="Contoh: anindya@gmail.com atau Anindya Putri"
+                          placeholder="john.doe@gmail.com"
                           value={loginIdentifier}
                           onChange={(e) => setLoginIdentifier(e.target.value)}
                           className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-neutral-900 placeholder:text-neutral-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-400/40 transition-all"
@@ -1072,6 +1071,19 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                     </div>
                   </div>
                 )}
+                </div>
+
+                {/* Mobile-only Bottom Close Bar */}
+                <div className="sm:hidden shrink-0 px-4 py-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-neutral-100 bg-white flex items-center justify-center">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="w-11 h-11 rounded-full bg-neutral-100 hover:bg-neutral-200 active:scale-95 text-neutral-700 flex items-center justify-center transition-all cursor-pointer"
+                    aria-label="Tutup"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
               </motion.div>
             )}
           </AnimatePresence>
