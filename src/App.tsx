@@ -378,18 +378,35 @@ export default function App() {
   // Core Data Stores
   const [products, setProducts] = useState<Product[]>(() => {
     try {
+      const isTestOrDiagnosticProduct = (product: Product): boolean => {
+        if (!product || !product.id) return true;
+        const idLower = product.id.toLowerCase();
+        const nameLower = (product.name || '').toLowerCase();
+        const brandLower = (product.brand || '').toLowerCase();
+        return (
+          idLower.includes('test') ||
+          idLower.includes('diag') ||
+          idLower.includes('dummy') ||
+          nameLower.includes('test item') ||
+          nameLower.includes('product testing') ||
+          brandLower.includes('lapak test')
+        );
+      };
+
       const deletedIds = getDeletedProductIds();
       const saved = localStorage.getItem('nura_products');
       if (!saved) {
-        return INITIAL_PRODUCTS.filter(p => !deletedIds.has(p.id));
+        return INITIAL_PRODUCTS.filter(p => !deletedIds.has(p.id) && !isTestOrDiagnosticProduct(p));
       }
       const parsed = JSON.parse(saved);
       if (!Array.isArray(parsed) || parsed.length === 0) {
-        return INITIAL_PRODUCTS.filter(p => !deletedIds.has(p.id));
+        return INITIAL_PRODUCTS.filter(p => !deletedIds.has(p.id) && !isTestOrDiagnosticProduct(p));
       }
       
       const initialMap = new Map(INITIAL_PRODUCTS.map(p => [p.id, p]));
-      const sanitized: Product[] = parsed.map((p: Product): Product => {
+      const sanitized: Product[] = parsed
+        .filter((p: Product) => !isTestOrDiagnosticProduct(p))
+        .map((p: Product): Product => {
         const base = initialMap.get(p.id);
         if (base) {
           const resolvedImg = resolveBundledAssetUrl(p.image);
@@ -424,12 +441,12 @@ export default function App() {
       });
 
       INITIAL_PRODUCTS.forEach(ip => {
-        if (!deletedIds.has(ip.id) && !sanitized.some(p => p.id === ip.id)) {
+        if (!deletedIds.has(ip.id) && !sanitized.some(p => p.id === ip.id) && !isTestOrDiagnosticProduct(ip)) {
           sanitized.push(ip);
         }
       });
 
-      return sanitized.filter(p => !deletedIds.has(p.id));
+      return sanitized.filter(p => !deletedIds.has(p.id) && !isTestOrDiagnosticProduct(p));
     } catch {
       const deletedIds = getDeletedProductIds();
       return INITIAL_PRODUCTS.filter(p => !deletedIds.has(p.id));

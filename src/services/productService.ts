@@ -100,6 +100,21 @@ export const FASHION_IMAGE_PRESETS = [
   },
 ];
 
+function isTestOrDiagnosticProduct(product: Product): boolean {
+  if (!product || !product.id) return true;
+  const idLower = product.id.toLowerCase();
+  const nameLower = (product.name || '').toLowerCase();
+  const brandLower = (product.brand || '').toLowerCase();
+  return (
+    idLower.includes('test') ||
+    idLower.includes('diag') ||
+    idLower.includes('dummy') ||
+    nameLower.includes('test item') ||
+    nameLower.includes('product testing') ||
+    brandLower.includes('lapak test')
+  );
+}
+
 /**
  * Get locally cached products for initial optimistic paint or offline fallback
  */
@@ -109,11 +124,14 @@ export function getLocalProducts(): Product[] {
     if (!raw) return INITIAL_PRODUCTS;
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed) && parsed.length > 0) {
-      return parsed.map((item: Product) => ({
-        ...item,
-        image: resolveBundledAssetUrl(item.image) || item.image,
-        images: item.images ? resolveBundledAssetList(item.images) : item.images,
-      }));
+      const filtered = parsed
+        .filter((item: Product) => !isTestOrDiagnosticProduct(item))
+        .map((item: Product) => ({
+          ...item,
+          image: resolveBundledAssetUrl(item.image) || item.image,
+          images: item.images ? resolveBundledAssetList(item.images) : item.images,
+        }));
+      return filtered.length > 0 ? filtered : INITIAL_PRODUCTS;
     }
   } catch {
     // fallback
@@ -199,7 +217,7 @@ function mergeWithBaseCatalog(firestoreProducts: Product[]): Product[] {
 
   // 2. Apply authoritative Firestore products
   firestoreProducts.forEach((fp) => {
-    if (!fp || !fp.id) return;
+    if (!fp || !fp.id || isTestOrDiagnosticProduct(fp)) return;
     if (fp.sku === DELETED_BASE_SKU && baseIds.has(fp.id)) {
       mergedMap.delete(fp.id);
       return;
