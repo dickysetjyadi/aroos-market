@@ -48,6 +48,8 @@ interface ProductDetailModalProps {
   onShareProduct?: (product: Product, shareUrl: string) => void;
   onOpenFollowers?: (brandName: string, sellerId?: string) => void;
   onReport?: (target: ReportTarget) => void;
+  isWishlisted?: boolean;
+  onToggleWishlist?: (e: React.MouseEvent) => void;
 }
 
 export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
@@ -72,6 +74,8 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   onToggleFollowSeller,
   onShareProduct,
   onReport,
+  isWishlisted = false,
+  onToggleWishlist,
 }) => {
   const confirm = useConfirm();
   useBodyScrollLock(Boolean(product));
@@ -551,6 +555,22 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   <div className="absolute top-3 left-3 z-10 px-3 py-1 bg-amber-500/95 text-white rounded-full font-mono text-[11px] font-semibold tracking-wide">
                     RESERVED
                   </div>
+                )}
+
+                {onToggleWishlist && (
+                  <button
+                    type="button"
+                    onClick={onToggleWishlist}
+                    aria-label={isWishlisted ? 'Hapus dari wishlist' : 'Simpan ke wishlist'}
+                    title={isWishlisted ? 'Tersimpan di wishlist' : 'Simpan ke wishlist'}
+                    className={`absolute top-3 right-3 z-10 w-9 h-9 rounded-full backdrop-blur-md flex items-center justify-center transition-all duration-200 active:scale-90 cursor-pointer shadow-md ${
+                      isWishlisted
+                        ? 'bg-rose-500 text-white'
+                        : 'bg-white/90 hover:bg-white text-neutral-800 border border-black/10'
+                    }`}
+                  >
+                    <Heart className={`w-4 h-4 ${isWishlisted ? 'fill-white text-white' : 'text-neutral-700'}`} />
+                  </button>
                 )}
 
                 {/* Seamless Left / Right Slide Buttons & Pagination Indicator */}

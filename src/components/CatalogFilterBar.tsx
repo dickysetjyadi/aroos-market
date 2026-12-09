@@ -606,7 +606,7 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                   animate="animate"
                   exit="exit"
                   transition={isMobileViewport ? { duration: 0.22, ease: AROOS_EASE } : AROOS_DROPDOWN_TRANSITION}
-                  className="fixed inset-x-0 bottom-0 md:inset-auto md:absolute md:right-0 md:top-full md:mt-2 z-50 w-full md:w-[420px] max-h-[82dvh] md:max-h-[78vh] flex flex-col overflow-hidden bg-white rounded-t-3xl md:rounded-2xl border-t md:border border-neutral-200 shadow-2xl md:shadow-xl"
+                  className="fixed inset-x-0 bottom-0 md:inset-auto md:absolute md:right-0 md:top-full md:mt-2 z-50 w-full md:w-[420px] max-h-[90dvh] md:max-h-[88vh] flex flex-col overflow-hidden bg-white rounded-t-3xl md:rounded-2xl border-t md:border border-neutral-200 shadow-2xl md:shadow-xl"
                 >
                   {/* Panel Header */}
                   <div className="shrink-0 px-4 pt-2.5 pb-3 md:pt-3.5 border-b border-neutral-100 bg-white">

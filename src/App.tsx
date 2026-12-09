@@ -4214,6 +4214,8 @@ export default function App() {
                 );
               }}
               onReport={handleOpenReportModal}
+              isWishlisted={userProfile.isRegistered && wishlistIds.includes(activeSelectedProduct.id)}
+              onToggleWishlist={(e) => handleToggleWishlist(activeSelectedProduct, e)}
             />
           )}
         </AnimatePresence>
