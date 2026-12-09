@@ -124,17 +124,9 @@ export function getLocalProducts(): Product[] {
     if (!raw) return INITIAL_PRODUCTS;
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed) && parsed.length > 0) {
-      const filtered = parsed
-        .filter((item: Product) => !isTestOrDiagnosticProduct(item))
-        .map((item: Product) => ({
-          ...item,
-          image: resolveBundledAssetUrl(item.image) || item.image,
-          images: item.images ? resolveBundledAssetList(item.images) : item.images,
-        }));
-      if (filtered.length !== parsed.length) {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(filtered));
-      }
-      return filtered.length > 0 ? filtered : INITIAL_PRODUCTS;
+      const merged = mergeWithBaseCatalog(parsed);
+      saveLocalProducts(merged);
+      return merged.length > 0 ? merged : INITIAL_PRODUCTS;
     }
   } catch {
     // fallback

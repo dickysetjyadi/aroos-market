@@ -258,6 +258,7 @@ import {
   toggleProductLikesTransaction,
   syncSellerProfileToProductsInFirestore,
   getDeletedProductIds,
+  getLocalProducts,
 } from './services/productService';
 import {
   createOrderAndDecrementStockTransaction,
@@ -376,82 +377,7 @@ export default function App() {
   const [pendingAuthIntent, setPendingAuthIntent] = useState<PendingAuthIntent | null>(null);
 
   // Core Data Stores
-  const [products, setProducts] = useState<Product[]>(() => {
-    try {
-      const isTestOrDiagnosticProduct = (product: Product): boolean => {
-        if (!product || !product.id) return true;
-        const idLower = product.id.toLowerCase();
-        const nameLower = (product.name || '').toLowerCase();
-        const brandLower = (product.brand || '').toLowerCase();
-        return (
-          idLower.includes('test') ||
-          idLower.includes('diag') ||
-          idLower.includes('dummy') ||
-          nameLower.includes('test item') ||
-          nameLower.includes('product testing') ||
-          brandLower.includes('lapak test')
-        );
-      };
-
-      const deletedIds = getDeletedProductIds();
-      const saved = localStorage.getItem('nura_products');
-      if (!saved) {
-        return INITIAL_PRODUCTS.filter(p => !deletedIds.has(p.id) && !isTestOrDiagnosticProduct(p));
-      }
-      const parsed = JSON.parse(saved);
-      if (!Array.isArray(parsed) || parsed.length === 0) {
-        return INITIAL_PRODUCTS.filter(p => !deletedIds.has(p.id) && !isTestOrDiagnosticProduct(p));
-      }
-      
-      const initialMap = new Map(INITIAL_PRODUCTS.map(p => [p.id, p]));
-      const sanitized: Product[] = parsed
-        .filter((p: Product) => !isTestOrDiagnosticProduct(p))
-        .map((p: Product): Product => {
-        const base = initialMap.get(p.id);
-        if (base) {
-          const resolvedImg = resolveBundledAssetUrl(p.image);
-          const useBaseImg =
-            !resolvedImg ||
-            resolvedImg.startsWith('http') ||
-            resolvedImg.includes('unsplash') ||
-            p.id === 'prod-005' ||
-            p.id === 'prod-006';
-          return {
-            ...base,
-            ...p,
-            image: useBaseImg ? base.image : resolvedImg,
-            condition: p.condition || base.condition,
-            listingStatus: p.listingStatus || base.listingStatus || 'available',
-            images: p.images ? resolveBundledAssetList(p.images) : base.images,
-            allowMeetup: p.allowMeetup ?? base.allowMeetup,
-            meetupArea: p.meetupArea || base.meetupArea,
-            createdAt: p.createdAt || base.createdAt,
-            sellerAvatar: p.sellerAvatar || base.sellerAvatar,
-            subCategory: p.subCategory || base.subCategory,
-            gender: p.gender || base.gender,
-            fit: p.fit || base.fit,
-            itemBrand: p.itemBrand || base.itemBrand,
-          };
-        }
-        return {
-          ...p,
-          image: resolveBundledAssetUrl(p.image) || p.image,
-          images: p.images ? resolveBundledAssetList(p.images) : p.images,
-        };
-      });
-
-      INITIAL_PRODUCTS.forEach(ip => {
-        if (!deletedIds.has(ip.id) && !sanitized.some(p => p.id === ip.id) && !isTestOrDiagnosticProduct(ip)) {
-          sanitized.push(ip);
-        }
-      });
-
-      return sanitized.filter(p => !deletedIds.has(p.id) && !isTestOrDiagnosticProduct(p));
-    } catch {
-      const deletedIds = getDeletedProductIds();
-      return INITIAL_PRODUCTS.filter(p => !deletedIds.has(p.id));
-    }
-  });
+  const [products, setProducts] = useState<Product[]>(() => getLocalProducts());
 
   const [reviews, setReviews] = useState<Review[]>(() => getLocalReviews());
 
@@ -1096,17 +1022,9 @@ export default function App() {
   useEffect(() => {
     const unsubProducts = subscribeToLiveProducts((liveList) => {
       setProducts((prev) => {
-        if (
-          prev.length === liveList.length &&
-          prev.every(
-            (p, i) =>
-              p.id === liveList[i]?.id &&
-              p.updatedAt === liveList[i]?.updatedAt &&
-              p.price === liveList[i]?.price &&
-              p.listingStatus === liveList[i]?.listingStatus &&
-              p.isActive === liveList[i]?.isActive
-          )
-        ) {
+        const prevKeys = prev.map((p) => `${p.id}:${p.price}:${p.listingStatus}:${p.isActive !== false}`).join('|');
+        const nextKeys = liveList.map((p) => `${p.id}:${p.price}:${p.listingStatus}:${p.isActive !== false}`).join('|');
+        if (prevKeys === nextKeys) {
           return prev;
         }
         return liveList;
