@@ -53,6 +53,20 @@ export async function getSuperadminStatus(): Promise<AdminStatusResponse> {
   return (await res.json().catch(() => ({ configured: true, envManaged: false }))) as AdminStatusResponse;
 }
 
+function formatApiError(errVal: unknown, fallback: string): string {
+  if (!errVal) return fallback;
+  if (typeof errVal === 'string') return errVal;
+  if (typeof errVal === 'object') {
+    const obj = errVal as Record<string, unknown>;
+    if (typeof obj.error === 'string') return obj.error;
+    if (typeof obj.message === 'string') return obj.message;
+    try {
+      return JSON.stringify(obj);
+    } catch {}
+  }
+  return String(errVal) || fallback;
+}
+
 export async function claimSuperadminPassword(password: string): Promise<AdminLoginResponse> {
   const res = await fetch('/api/admin/claim', {
     method: 'POST',
@@ -64,11 +78,11 @@ export async function claimSuperadminPassword(password: string): Promise<AdminLo
   });
 
   const data = (await res.json().catch(() => ({}))) as Partial<AdminLoginResponse> & {
-    error?: string;
+    error?: unknown;
   };
 
   if (!res.ok || !data.token) {
-    throw new Error(data.error || 'Gagal mengatur kata sandi Superadmin.');
+    throw new Error(formatApiError(data.error, 'Gagal mengatur kata sandi Superadmin.'));
   }
 
   return data as AdminLoginResponse;
@@ -88,11 +102,11 @@ export async function loginSuperadmin(
   });
 
   const data = (await res.json().catch(() => ({}))) as Partial<AdminLoginResponse> & {
-    error?: string;
+    error?: unknown;
   };
 
   if (!res.ok || !data.token) {
-    throw new Error(data.error || 'Gagal masuk sebagai Superadmin.');
+    throw new Error(formatApiError(data.error, 'Gagal masuk sebagai Superadmin.'));
   }
 
   return data as AdminLoginResponse;

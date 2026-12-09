@@ -25,6 +25,7 @@ import {
   resolveBundledAssetUrl,
 } from '../assets/productAssets';
 import { sanitizeExternalUrl } from '../utils/safeExternalUrl';
+import { generateProductSlug } from '../utils/slug';
 
 const STORAGE_KEY = 'nura_products';
 const DELETED_IDS_KEY = 'nura_deleted_products';
@@ -320,6 +321,7 @@ function sanitizeProductForFirestore(product: Product): Product {
   const buildPayload = (): Product =>
     stripUndefined({
       id: String(product.id).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128),
+      slug: generateProductSlug(product.slug || product.name),
       name: String(product.name || 'Produk').trim().slice(0, 200) || 'Produk',
       brand: String(product.brand || 'AROOS').trim().slice(0, 100) || 'AROOS',
       itemBrand: product.itemBrand ? String(product.itemBrand).slice(0, 100) : undefined,

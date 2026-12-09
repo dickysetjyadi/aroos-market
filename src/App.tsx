@@ -42,6 +42,7 @@ import {
   saveRecentlyViewedIds,
 } from './utils/marketplaceSocial';
 import { resolveBundledAssetList, resolveBundledAssetUrl } from './assets/productAssets';
+import { generateProductSlug } from './utils/slug';
 import {
   AROOS_COLLAPSE_TRANSITION,
   AROOS_COLLAPSE_VARIANTS,
@@ -2479,6 +2480,7 @@ export default function App() {
 
   const syncUrlParams = useCallback((updates: {
     item?: string | null;
+    slug?: string | null;
     toko?: string | null;
     sid?: string | null;
   }) => {
@@ -2487,6 +2489,10 @@ export default function App() {
       if ('item' in updates) {
         if (updates.item) url.searchParams.set('item', updates.item);
         else url.searchParams.delete('item');
+      }
+      if ('slug' in updates) {
+        if (updates.slug) url.searchParams.set('slug', updates.slug);
+        else url.searchParams.delete('slug');
       }
       if ('toko' in updates) {
         if (updates.toko) url.searchParams.set('toko', updates.toko);
@@ -2514,12 +2520,13 @@ export default function App() {
     setSelectedProduct(product);
     const nextRecent = pushRecentlyViewedId(recentlyViewedIdsRef.current, product.id);
     setRecentlyViewedIds(nextRecent);
-    syncUrlParams({ item: product.id, toko: null, sid: null });
+    const productSlug = product.slug || generateProductSlug(product.name);
+    syncUrlParams({ item: product.id, slug: productSlug, toko: null, sid: null });
   }, [syncUrlParams]);
 
   const handleCloseProductDetail = useCallback(() => {
     setSelectedProduct(null);
-    syncUrlParams({ item: null });
+    syncUrlParams({ item: null, slug: null });
   }, [syncUrlParams]);
 
   const handleOpenStorefront = useCallback((brandName: string, sellerId?: string) => {

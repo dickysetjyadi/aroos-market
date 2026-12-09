@@ -139,7 +139,7 @@ service cloud.firestore {
     function isValidProduct(data) {
       return data.keys().hasAll(['id', 'name', 'brand', 'price', 'stock', 'category']) &&
              data.keys().hasOnly([
-               'id', 'name', 'brand', 'itemBrand', 'brandCity', 'category', 'subCategory',
+               'id', 'slug', 'name', 'brand', 'itemBrand', 'brandCity', 'category', 'subCategory',
                'gender', 'fit', 'measurements', 'price', 'originalPrice', 'stock', 'sku',
                'barcode', 'sizes', 'colors', 'material', 'image', 'images', 'condition',
                'listingStatus', 'reservedByUserId', 'reservedByUserName', 'likesCount',
@@ -148,6 +148,7 @@ service cloud.firestore {
                'sellerBrandName', 'sellerAvatar', 'isActive', 'createdAt', 'updatedAt'
              ]) &&
              data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+             (!('slug' in data) || (data.slug is string && data.slug.size() <= 120)) &&
              data.name is string && data.name.size() > 0 && data.name.size() <= 200 &&
              data.brand is string && data.brand.size() > 0 && data.brand.size() <= 100 &&
              (!('itemBrand' in data) || (data.itemBrand is string && data.itemBrand.size() <= 100)) &&

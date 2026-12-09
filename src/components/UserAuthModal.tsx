@@ -250,8 +250,15 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
         );
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : '';
-      setLoginError(msg || 'Terjadi kesalahan saat memeriksa akun. Silakan coba lagi.');
+      const rawMsg = err instanceof Error ? err.message : String(err || '');
+      let cleanMsg = rawMsg;
+      if (cleanMsg === '[object Object]' || cleanMsg === '[object, object]' || cleanMsg.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(cleanMsg);
+          cleanMsg = parsed.error || parsed.message || cleanMsg;
+        } catch {}
+      }
+      setLoginError(cleanMsg || 'Terjadi kesalahan saat memeriksa akun. Silakan coba lagi.');
     } finally {
       setIsCheckingLogin(false);
     }
@@ -287,11 +294,15 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
       });
       onClose();
     } catch (err: unknown) {
-      setClaimError(
-        err instanceof Error && err.message
-          ? err.message
-          : 'Gagal mengatur kata sandi Superadmin.'
-      );
+      const rawMsg = err instanceof Error ? err.message : String(err || '');
+      let cleanMsg = rawMsg;
+      if (cleanMsg === '[object Object]' || cleanMsg === '[object, object]' || cleanMsg.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(cleanMsg);
+          cleanMsg = parsed.error || parsed.message || cleanMsg;
+        } catch {}
+      }
+      setClaimError(cleanMsg || 'Gagal mengatur kata sandi Superadmin.');
     } finally {
       setIsClaimingAdmin(false);
     }
