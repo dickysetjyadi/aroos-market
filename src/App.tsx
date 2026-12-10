@@ -4243,7 +4243,7 @@ export default function App() {
                   activeTab={activeSellerTab}
                   setActiveTab={setActiveSellerTab}
                   listingsCount={products.filter((p) => isProductOwnedByUser(p, userProfile)).length}
-                  pendingOrdersCount={pendingSellerOrdersCount}
+                  pendingOrdersCount={sellerIncomingOrders.filter(o => o.orderStatus !== 'selesai' && o.orderStatus !== 'dibatalkan').length}
                 />
 
                 <div className="w-full max-w-[1840px] mx-auto px-3.5 sm:px-6 lg:px-8 xl:px-10 space-y-4">
