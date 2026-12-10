@@ -1282,34 +1282,6 @@ export default function App() {
       setLiveConversations(merged);
       if (!isChatOpenRef.current) {
         setUnreadChatCount(computeTotalUnread(merged, latestProfile));
-        if (newlyIncomingConv) {
-          const targetConv: ChatConversation = newlyIncomingConv;
-          const role = getRoleInConversation(targetConv, latestProfile);
-          const senderName =
-            role === 'seller'
-              ? targetConv.buyerName || 'Pembeli'
-              : targetConv.storeName || 'Penjual';
-          const isIncomingOffer =
-            role === 'seller' &&
-            targetConv.offerStatus === 'pending' &&
-            targetConv.offerUpdatedBy === 'buyer' &&
-            Boolean(targetConv.offeredPrice);
-          const copy = isIncomingOffer
-            ? {
-                title: `Tawaran Masuk Rp ${(targetConv.offeredPrice || 0).toLocaleString('id-ID')}`,
-                message: `${senderName} menawar "${targetConv.product.name}". Ketuk untuk merespons.`,
-              }
-            : getRandomChatToastCopy(senderName);
-          void playGlassyBubblePopSound();
-          triggerToast(copy.title, copy.message, 'chat', false, () => {
-            setChatStoreName('');
-            setChatSellerId('');
-            setChatProductContext(null);
-            setChatOpenOffer(false);
-            setChatConvId(targetConv.id);
-            setIsChatOpen(true);
-          });
-        }
       }
     });
 
