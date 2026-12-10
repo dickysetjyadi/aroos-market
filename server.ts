@@ -1,8 +1,35 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
+import type { IncomingMessage } from 'node:http';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import path from 'path';
+import { WebSocketServer, WebSocket } from 'ws';
+import {
+  canUserAccessConversation,
+  getConversationById,
+  listConversationsForUser,
+  listMessagesForConversation,
+  markMessagesAsRead,
+  patchConversation,
+  sendConversationMessageBatch,
+  syncSellerProfileToConversations,
+  updateMessageOfferStatus,
+  updateTypingStatus,
+  upsertConversation,
+  type ChatUserIdentity,
+} from './src/db/chatRepo.ts';
+import {
+  clearChatSessionCookie,
+  requireChatAuth,
+  resolveChatUserFromTokenOrCookie,
+  setChatSessionCookie,
+  signChatSessionToken,
+  verifyFirebaseIdTokenToChatUser,
+  verifyPasswordAgainstFirestoreUser,
+  type AuthenticatedChatRequest,
+} from './src/middleware/auth.ts';
+import type { ChatConversation, ChatMessage, OfferStatus } from './src/types/index.ts';
 
 const EPHEMERAL_ADMIN_SECRET = crypto.randomBytes(32).toString('hex');
 
@@ -73,6 +100,14 @@ const adminAuthLimiter = createRateLimiter({
   message: 'Terlalu banyak percobaan login Superadmin. Coba lagi dalam 1 menit.',
 });
 
+const chatAuthLimiter = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 25,
+  message: 'Terlalu banyak percobaan verifikasi chat. Coba lagi dalam 1 menit.',
+});
+
+const VALID_OFFER_STATUSES = new Set<OfferStatus>(['accepted', 'pending', 'rejected', 'countered']);
+
 function timingSafeEqualsText(a: string, b: string): boolean {
   const hashA = crypto.createHash('sha256').update(a).digest();
   const hashB = crypto.createHash('sha256').update(b).digest();
@@ -114,11 +149,35 @@ function verifyAdminToken(token: string): { valid: boolean; sub?: string; exp?: 
   }
 }
 
+interface ChatSocketClient {
+  ws: WebSocket;
+  user: ChatUserIdentity | null;
+  isAlive: boolean;
+}
+
 async function startServer() {
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
 
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '5mb' }));
+
+  const wsClients = new Set<ChatSocketClient>();
+
+  function broadcastToConversationParticipants(
+    conv: Pick<ChatConversation, 'buyerId' | 'sellerId' | 'storeName' | 'product'>,
+    event: Record<string, unknown>
+  ) {
+    const serialized = JSON.stringify(event);
+    for (const client of wsClients) {
+      if (client.ws.readyState !== WebSocket.OPEN || !client.user) continue;
+      if (canUserAccessConversation(conv, client.user)) {
+        try {
+          client.ws.send(serialized);
+        } catch {}
+      }
+    }
+  }
 
   // Superadmin status & first-run claim endpoints (no hardcoded default password)
   app.get('/api/admin/status', (_req: Request, res: Response) => {
@@ -213,6 +272,374 @@ async function startServer() {
     res.json({ valid: true, username: result.sub, expiresAt: result.exp });
   });
 
+  // ── Cloud SQL Chat Auth Session Routes ──────────────────────────────────
+  app.get('/api/chat/session', async (req: Request, res: Response) => {
+    const authHeader = req.headers.authorization || '';
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const user = await resolveChatUserFromTokenOrCookie(bearer, req.headers.cookie);
+    if (!user) {
+      res.status(401).json({ authenticated: false });
+      return;
+    }
+    res.json({ authenticated: true, user });
+  });
+
+  app.post('/api/chat/session/firebase', chatAuthLimiter, async (req: Request, res: Response) => {
+    const authHeader = req.headers.authorization || '';
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const body = (req.body || {}) as { idToken?: unknown; name?: unknown; brandName?: unknown };
+    const idToken =
+      bearer || (typeof body.idToken === 'string' ? body.idToken.trim() : '');
+
+    if (!idToken) {
+      res.status(400).json({ error: 'Token Firebase tidak ditemukan.' });
+      return;
+    }
+
+    try {
+      const user = await verifyFirebaseIdTokenToChatUser(idToken, {
+        name: typeof body.name === 'string' ? body.name.trim() : undefined,
+        brandName: typeof body.brandName === 'string' ? body.brandName.trim() : undefined,
+      });
+      const { token, expiresAt } = signChatSessionToken(user);
+      setChatSessionCookie(req, res, token);
+      res.json({ token, expiresAt, user });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg === 'ACCOUNT_RESTRICTED') {
+        res.status(403).json({ error: 'Akun Anda sedang dibatasi oleh admin.' });
+        return;
+      }
+      res.status(401).json({ error: 'Token Firebase tidak valid atau kedaluwarsa.' });
+    }
+  });
+
+  app.post('/api/chat/session/password', chatAuthLimiter, async (req: Request, res: Response) => {
+    const body = (req.body || {}) as { identifier?: unknown; password?: unknown };
+    const identifier = typeof body.identifier === 'string' ? body.identifier : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+
+    const result = await verifyPasswordAgainstFirestoreUser(identifier, password);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+
+    const { token, expiresAt } = signChatSessionToken(result.user);
+    setChatSessionCookie(req, res, token);
+    res.json({ token, expiresAt, user: result.user });
+  });
+
+  app.post('/api/chat/logout', (req: Request, res: Response) => {
+    clearChatSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
+  // ── Cloud SQL Chat REST API (PostgreSQL + Real-Time WebSocket Broadcast) ─
+  app.get('/api/chat/conversations', requireChatAuth, async (req: AuthenticatedChatRequest, res: Response) => {
+    try {
+      const conversations = await listConversationsForUser(req.chatUser!);
+      res.json({ conversations });
+    } catch (err) {
+      console.error('GET /api/chat/conversations failed:', err);
+      res.status(500).json({ error: 'Gagal memuat daftar percakapan dari server.' });
+    }
+  });
+
+  app.post('/api/chat/conversations', requireChatAuth, async (req: AuthenticatedChatRequest, res: Response) => {
+    const body = (req.body || {}) as { conversation?: ChatConversation };
+    const conv = body.conversation;
+    if (!conv || typeof conv.id !== 'string' || !conv.id.trim() || !conv.product?.id) {
+      res.status(400).json({ error: 'Data percakapan tidak valid.' });
+      return;
+    }
+
+    if (!canUserAccessConversation(conv, req.chatUser!)) {
+      res.status(403).json({ error: 'Anda tidak memiliki akses ke percakapan ini.' });
+      return;
+    }
+
+    try {
+      const saved = await upsertConversation(conv);
+      broadcastToConversationParticipants(saved, {
+        type: 'conversation:upsert',
+        conversation: saved,
+      });
+      res.json({ conversation: saved });
+    } catch (err) {
+      console.error('POST /api/chat/conversations failed:', err);
+      res.status(500).json({ error: 'Gagal menyimpan percakapan ke server.' });
+    }
+  });
+
+  app.patch('/api/chat/conversations/:convId', requireChatAuth, async (req: AuthenticatedChatRequest, res: Response) => {
+    const convId = String(req.params.convId || '').trim();
+    if (!convId) {
+      res.status(400).json({ error: 'ID percakapan tidak valid.' });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      updates?: Partial<ChatConversation>;
+      fallbackConv?: ChatConversation;
+    };
+    const updates = body.updates || {};
+
+    try {
+      const existing = await getConversationById(convId);
+      const targetForAuth = existing || body.fallbackConv;
+      if (!targetForAuth) {
+        res.status(404).json({ error: 'Percakapan tidak ditemukan.' });
+        return;
+      }
+      if (!canUserAccessConversation(targetForAuth, req.chatUser!)) {
+        res.status(403).json({ error: 'Anda tidak memiliki akses ke percakapan ini.' });
+        return;
+      }
+
+      const saved = await patchConversation(convId, updates, body.fallbackConv);
+      if (!saved) {
+        res.status(404).json({ error: 'Percakapan tidak ditemukan.' });
+        return;
+      }
+      broadcastToConversationParticipants(saved, {
+        type: 'conversation:upsert',
+        conversation: saved,
+      });
+      res.json({ conversation: saved });
+    } catch (err) {
+      console.error('PATCH /api/chat/conversations/:convId failed:', err);
+      res.status(500).json({ error: 'Gagal memperbarui percakapan di server.' });
+    }
+  });
+
+  app.post('/api/chat/conversations/:convId/typing', requireChatAuth, async (req: AuthenticatedChatRequest, res: Response) => {
+    const convId = String(req.params.convId || '').trim();
+    const body = (req.body || {}) as { role?: unknown; typingAt?: unknown };
+    const role = body.role === 'seller' ? 'seller' : body.role === 'buyer' ? 'buyer' : null;
+    if (!convId || !role) {
+      res.status(400).json({ error: 'Parameter status mengetik tidak valid.' });
+      return;
+    }
+
+    try {
+      const existing = await getConversationById(convId);
+      if (!existing) {
+        res.json({ ok: true });
+        return;
+      }
+      if (!canUserAccessConversation(existing, req.chatUser!)) {
+        res.status(403).json({ error: 'Anda tidak memiliki akses ke percakapan ini.' });
+        return;
+      }
+      const typingAt = Math.max(0, Number(body.typingAt) || 0);
+      const updated = await updateTypingStatus(convId, role, typingAt);
+      if (updated) {
+        broadcastToConversationParticipants(updated, {
+          type: 'typing:updated',
+          convId,
+          role,
+          typingAt,
+        });
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('POST /api/chat/conversations/:convId/typing failed:', err);
+      res.status(500).json({ error: 'Gagal memperbarui status mengetik.' });
+    }
+  });
+
+  app.get('/api/chat/conversations/:convId/messages', requireChatAuth, async (req: AuthenticatedChatRequest, res: Response) => {
+    const convId = String(req.params.convId || '').trim();
+    if (!convId) {
+      res.status(400).json({ error: 'ID percakapan tidak valid.' });
+      return;
+    }
+
+    try {
+      const existing = await getConversationById(convId);
+      if (!existing) {
+        res.json({ messages: [] });
+        return;
+      }
+      if (!canUserAccessConversation(existing, req.chatUser!)) {
+        res.status(403).json({ error: 'Anda tidak memiliki akses ke percakapan ini.' });
+        return;
+      }
+      const messages = await listMessagesForConversation(convId);
+      res.json({ messages });
+    } catch (err) {
+      console.error('GET /api/chat/conversations/:convId/messages failed:', err);
+      res.status(500).json({ error: 'Gagal memuat pesan dari server.' });
+    }
+  });
+
+  app.post('/api/chat/conversations/:convId/messages', requireChatAuth, async (req: AuthenticatedChatRequest, res: Response) => {
+    const convId = String(req.params.convId || '').trim();
+    const body = (req.body || {}) as {
+      convUpdates?: Partial<ChatConversation>;
+      message?: ChatMessage;
+      fullConversation?: ChatConversation;
+    };
+
+    const msg = body.message;
+    if (!convId || !msg || typeof msg.id !== 'string' || !msg.id.trim()) {
+      res.status(400).json({ error: 'Data pesan tidak valid.' });
+      return;
+    }
+
+    try {
+      const existing = await getConversationById(convId);
+      const targetConv = existing || body.fullConversation;
+      if (!targetConv) {
+        res.status(404).json({ error: 'Percakapan belum tersedia.' });
+        return;
+      }
+      if (!canUserAccessConversation(targetConv, req.chatUser!)) {
+        res.status(403).json({ error: 'Anda tidak memiliki akses ke percakapan ini.' });
+        return;
+      }
+
+      const normalizedMsg: ChatMessage = {
+        ...msg,
+        conversationId: convId,
+        senderId: req.chatUser!.uid,
+        senderName: msg.senderName || req.chatUser!.name || 'Pengguna AROOS',
+      };
+
+      const result = await sendConversationMessageBatch(
+        convId,
+        body.convUpdates || {},
+        normalizedMsg,
+        body.fullConversation
+      );
+
+      broadcastToConversationParticipants(result.conversation, {
+        type: 'conversation:upsert',
+        conversation: result.conversation,
+      });
+      broadcastToConversationParticipants(result.conversation, {
+        type: 'message:created',
+        convId,
+        message: result.message,
+      });
+
+      res.json({
+        conversation: result.conversation,
+        message: result.message,
+      });
+    } catch (err) {
+      const msgText = err instanceof Error ? err.message : '';
+      if (msgText.includes('Ukuran foto terlalu besar')) {
+        res.status(413).json({ error: msgText });
+        return;
+      }
+      console.error('POST /api/chat/conversations/:convId/messages failed:', err);
+      res.status(500).json({ error: 'Gagal mengirim pesan ke server.' });
+    }
+  });
+
+  app.patch('/api/chat/conversations/:convId/messages/:messageId', requireChatAuth, async (req: AuthenticatedChatRequest, res: Response) => {
+    const convId = String(req.params.convId || '').trim();
+    const messageId = String(req.params.messageId || '').trim();
+    const body = (req.body || {}) as { offerStatus?: unknown };
+    const offerStatus =
+      typeof body.offerStatus === 'string' && VALID_OFFER_STATUSES.has(body.offerStatus as OfferStatus)
+        ? (body.offerStatus as OfferStatus)
+        : null;
+
+    if (!convId || !messageId || !offerStatus) {
+      res.status(400).json({ error: 'Status tawaran tidak valid.' });
+      return;
+    }
+
+    try {
+      const existing = await getConversationById(convId);
+      if (!existing) {
+        res.status(404).json({ error: 'Percakapan tidak ditemukan.' });
+        return;
+      }
+      if (!canUserAccessConversation(existing, req.chatUser!)) {
+        res.status(403).json({ error: 'Anda tidak memiliki akses ke percakapan ini.' });
+        return;
+      }
+
+      const updatedMsg = await updateMessageOfferStatus(convId, messageId, offerStatus);
+      if (updatedMsg) {
+        broadcastToConversationParticipants(existing, {
+          type: 'message:updated',
+          convId,
+          message: updatedMsg,
+        });
+      }
+      res.json({ message: updatedMsg });
+    } catch (err) {
+      console.error('PATCH /api/chat/conversations/:convId/messages/:messageId failed:', err);
+      res.status(500).json({ error: 'Gagal memperbarui status tawaran.' });
+    }
+  });
+
+  app.post('/api/chat/conversations/:convId/read', requireChatAuth, async (req: AuthenticatedChatRequest, res: Response) => {
+    const convId = String(req.params.convId || '').trim();
+    const body = (req.body || {}) as { messageIds?: unknown };
+    const messageIds = Array.isArray(body.messageIds)
+      ? body.messageIds.filter((id): id is string => typeof id === 'string')
+      : [];
+
+    if (!convId || messageIds.length === 0) {
+      res.json({ updatedIds: [] });
+      return;
+    }
+
+    try {
+      const existing = await getConversationById(convId);
+      if (!existing) {
+        res.json({ updatedIds: [] });
+        return;
+      }
+      if (!canUserAccessConversation(existing, req.chatUser!)) {
+        res.status(403).json({ error: 'Anda tidak memiliki akses ke percakapan ini.' });
+        return;
+      }
+
+      const updatedIds = await markMessagesAsRead(convId, messageIds);
+      if (updatedIds.length > 0) {
+        broadcastToConversationParticipants(existing, {
+          type: 'messages:read',
+          convId,
+          messageIds: updatedIds,
+        });
+      }
+      res.json({ updatedIds });
+    } catch (err) {
+      console.error('POST /api/chat/conversations/:convId/read failed:', err);
+      res.status(500).json({ error: 'Gagal menandai pesan sudah dibaca.' });
+    }
+  });
+
+  app.post('/api/chat/seller-sync', requireChatAuth, async (req: AuthenticatedChatRequest, res: Response) => {
+    const body = (req.body || {}) as { brandName?: unknown; avatarUrl?: unknown };
+    const brandName = typeof body.brandName === 'string' ? body.brandName.trim() : '';
+    const avatarUrl = typeof body.avatarUrl === 'string' ? body.avatarUrl : undefined;
+
+    try {
+      const updatedConvs = await syncSellerProfileToConversations(req.chatUser!.uid, {
+        brandName,
+        avatarUrl,
+      });
+      for (const conv of updatedConvs) {
+        broadcastToConversationParticipants(conv, {
+          type: 'conversation:upsert',
+          conversation: conv,
+        });
+      }
+      res.json({ updatedCount: updatedConvs.length });
+    } catch (err) {
+      console.error('POST /api/chat/seller-sync failed:', err);
+      res.status(500).json({ error: 'Gagal menyinkronkan profil toko ke chat.' });
+    }
+  });
+
   // Never let unknown /api/* routes fall through to SPA HTML fallback
   app.all('/api/*', (_req: Request, res: Response) => {
     res.status(404).json({ error: 'Endpoint API tidak ditemukan.' });
@@ -242,8 +669,88 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running on http://0.0.0.0:${PORT}`);
+  });
+
+  const wss = new WebSocketServer({ noServer: true });
+
+  const heartbeatTimer = setInterval(() => {
+    for (const client of wsClients) {
+      if (!client.isAlive) {
+        wsClients.delete(client);
+        client.ws.terminate();
+        continue;
+      }
+      client.isAlive = false;
+      try {
+        client.ws.ping();
+      } catch {}
+    }
+  }, 30_000);
+
+  server.on('close', () => {
+    clearInterval(heartbeatTimer);
+  });
+
+  server.on('upgrade', (req: IncomingMessage, socket, head) => {
+    const reqUrl = new URL(req.url || '/', 'http://localhost');
+    if (reqUrl.pathname !== '/ws/chat') {
+      return;
+    }
+
+    wss.handleUpgrade(req, socket, head, async (ws) => {
+      const client: ChatSocketClient = {
+        ws,
+        user: null,
+        isAlive: true,
+      };
+      wsClients.add(client);
+
+      ws.on('pong', () => {
+        client.isAlive = true;
+      });
+
+      ws.on('close', () => {
+        wsClients.delete(client);
+      });
+
+      ws.on('error', () => {
+        wsClients.delete(client);
+      });
+
+      const cookieUser = await resolveChatUserFromTokenOrCookie(undefined, req.headers.cookie);
+      if (cookieUser) {
+        client.user = cookieUser;
+        try {
+          ws.send(JSON.stringify({ type: 'auth:ok', uid: cookieUser.uid }));
+        } catch {}
+      }
+
+      const authTimeout = setTimeout(() => {
+        if (!client.user && ws.readyState === WebSocket.OPEN) {
+          ws.close(4001, 'Authentication required');
+        }
+      }, 6000);
+
+      ws.on('message', async (raw) => {
+        try {
+          const parsed = JSON.parse(raw.toString()) as { type?: string; token?: string };
+          if (parsed?.type === 'auth' && typeof parsed.token === 'string') {
+            const resolved = await resolveChatUserFromTokenOrCookie(parsed.token, req.headers.cookie);
+            if (resolved) {
+              client.user = resolved;
+              clearTimeout(authTimeout);
+              ws.send(JSON.stringify({ type: 'auth:ok', uid: resolved.uid }));
+            } else {
+              ws.close(4001, 'Invalid token');
+            }
+          } else if (parsed?.type === 'ping' && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'pong' }));
+          }
+        } catch {}
+      });
+    });
   });
 }
 

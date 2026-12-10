@@ -12,6 +12,7 @@ import {
   updateUserEmailWithRegistry,
   verifyPhoneOtpCode,
 } from '../services/phoneAuthService';
+import { syncSellerProfileToConversationsInFirestore } from '../services/chatService';
 import type { ConfirmationResult } from 'firebase/auth';
 import { hashPassword } from '../utils/passwordHash';
 import { compressImageForUpload } from '../utils/imageCompression';
@@ -359,6 +360,10 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
       const savedAccount = await saveUserToFirestore(updatedAccount);
       setCurrentUserAccount(savedAccount);
       onProfileUpdated(savedAccount);
+      void syncSellerProfileToConversationsInFirestore(savedAccount.id, {
+        brandName: savedAccount.sellerProfile?.brandName || savedAccount.name,
+        avatarUrl: savedAccount.avatarUrl,
+      }).catch(() => {});
 
       setSuccessMessage('Profil & alamat berhasil disimpan.');
       setNewPassword('');

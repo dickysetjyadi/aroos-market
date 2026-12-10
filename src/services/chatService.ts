@@ -1,68 +1,156 @@
-import {
-  collection,
-  doc,
-  onSnapshot,
-  query,
-  orderBy,
-  where,
-  or,
-  getDocs,
-  runTransaction,
-  type QueryFieldFilterConstraint,
-} from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { auth } from '../lib/firebase';
 import {
   ChatConversation,
   ChatMessage,
-  ChatProductContext,
   OfferStatus,
   UserProfile,
 } from '../types';
 import { isStoreOwnedByUser } from '../utils/ownership';
-import {
-  FIRESTORE_TX_ONE_ATTEMPT,
-  firestoreSetDoc,
-  firestoreUpdateDoc,
-  isFirestoreQuotaExhausted,
-  handleFirestoreWriteError,
-  clearFirestoreQuotaBackoff,
-  safeFirestoreWrite,
-} from '../utils/firestoreGuard';
 
 const LOCAL_CONVS_KEY = 'aroos_chat_conversations_v4';
 const LOCAL_MSGS_KEY = 'aroos_chat_messages_v4';
+
+// Memory-only server chat session token (cookie is HttpOnly; token never written to localStorage/sessionStorage)
+let inMemoryChatToken: string | null = null;
+let chatAuthRequiredState = false;
+const authRequiredListeners = new Set<(required: boolean) => void>();
+
+function setChatAuthRequired(required: boolean) {
+  chatAuthRequiredState = required;
+  authRequiredListeners.forEach((cb) => {
+    try {
+      cb(required);
+    } catch {}
+  });
+}
+
+export function isChatAuthRequired(): boolean {
+  return chatAuthRequiredState;
+}
+
+export function onChatAuthRequired(cb: (required: boolean) => void): () => void {
+  authRequiredListeners.add(cb);
+  cb(chatAuthRequiredState);
+  return () => {
+    authRequiredListeners.delete(cb);
+  };
+}
+
+export async function getChatAuthHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {};
+  if (inMemoryChatToken) {
+    headers['Authorization'] = `Bearer ${inMemoryChatToken}`;
+    return headers;
+  }
+  const currentUser = auth.currentUser;
+  if (currentUser) {
+    try {
+      const idToken = await currentUser.getIdToken();
+      if (idToken) {
+        headers['Authorization'] = `Bearer ${idToken}`;
+      }
+    } catch {}
+  }
+  return headers;
+}
+
+export async function checkChatSessionStatus(): Promise<boolean> {
+  try {
+    const headers = await getChatAuthHeaders();
+    const res = await fetch('/api/chat/session', {
+      method: 'GET',
+      headers,
+      credentials: 'include',
+    });
+    if (res.ok) {
+      setChatAuthRequired(false);
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
+export async function establishFirebaseChatSession(hints?: {
+  name?: string;
+  brandName?: string;
+}): Promise<boolean> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) return false;
+  try {
+    const idToken = await currentUser.getIdToken();
+    if (!idToken) return false;
+    const res = await fetch('/api/chat/session/firebase', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      credentials: 'include',
+      body: JSON.stringify({
+        idToken,
+        name: hints?.name,
+        brandName: hints?.brandName,
+      }),
+    });
+    if (!res.ok) return false;
+    const data = (await res.json()) as { token?: string };
+    if (data?.token) {
+      inMemoryChatToken = data.token;
+    }
+    setChatAuthRequired(false);
+    restartChatWebSocketIfNeeded();
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('aroos:chat-session-ready'));
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function establishPasswordChatSession(
+  identifier: string,
+  password: string
+): Promise<boolean> {
+  try {
+    const res = await fetch('/api/chat/session/password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ identifier, password }),
+    });
+    if (!res.ok) return false;
+    const data = (await res.json()) as { token?: string };
+    if (data?.token) {
+      inMemoryChatToken = data.token;
+    }
+    setChatAuthRequired(false);
+    restartChatWebSocketIfNeeded();
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('aroos:chat-session-ready'));
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function clearChatSession(): Promise<void> {
+  inMemoryChatToken = null;
+  setChatAuthRequired(false);
+  closeChatWebSocket();
+  try {
+    await fetch('/api/chat/logout', {
+      method: 'POST',
+      credentials: 'include',
+    });
+  } catch {}
+}
 
 function stripUndefined<T extends Record<string, unknown>>(obj: T): Partial<T> {
   return Object.fromEntries(
     Object.entries(obj).filter(([, value]) => value !== undefined)
   ) as Partial<T>;
-}
-
-function formatChatFirestoreError(err: unknown): Error {
-  const raw = err instanceof Error ? err.message : String(err || '');
-  const lower = raw.toLowerCase();
-  if (
-    lower.includes('resource-exhausted') ||
-    lower.includes('quota limit exceeded') ||
-    lower.includes('too many requests')
-  ) {
-    return new Error('Kuota tulis harian database penuh. Pesan/tawaran belum dapat dikirim ke perangkat lain sampai kuota reset.');
-  }
-  if (
-    lower.includes('unavailable') ||
-    lower.includes('network') ||
-    lower.includes('offline') ||
-    lower.includes('failed to fetch')
-  ) {
-    return new Error('Koneksi ke server chat terputus. Pesan belum tersinkron, coba lagi.');
-  }
-  if (lower.includes('permission-denied')) {
-    return new Error('Pesan atau data percakapan tidak memenuhi validasi server.');
-  }
-  if (lower.includes('exceeds the maximum') || lower.includes('too large')) {
-    return new Error('Ukuran lampiran foto chat terlalu besar untuk dikirim ke server.');
-  }
-  return new Error(raw || 'Gagal menyimpan percakapan ke server. Silakan coba lagi.');
 }
 
 export function sanitizeFirestoreId(raw: string): string {
@@ -73,82 +161,6 @@ export function buildConversationId(productId: string, buyerId: string): string 
   const safeProd = sanitizeFirestoreId(productId).slice(0, 56);
   const safeBuyer = sanitizeFirestoreId(buyerId).slice(0, 56);
   return `conv-${safeProd}-${safeBuyer}`.slice(0, 128);
-}
-
-function sanitizeImageString(img?: string, maxLen = 700000): string | undefined {
-  if (!img) return undefined;
-  if (img.length <= maxLen) return img;
-  return undefined;
-}
-
-function sanitizeProductContext(p: ChatProductContext, maxImgLen = 500000): Record<string, unknown> {
-  return stripUndefined({
-    id: String(p.id).slice(0, 128),
-    name: String(p.name).slice(0, 200),
-    price: Number(p.price) || 0,
-    image: sanitizeImageString(p.image, maxImgLen) || '',
-    brand: String(p.brand).slice(0, 100),
-    sellerId: p.sellerId ? String(p.sellerId).slice(0, 128) : undefined,
-    status: p.status,
-  });
-}
-
-function sanitizeConversationForFirestore(conv: ChatConversation): Record<string, unknown> {
-  return stripUndefined({
-    ...conv,
-    id: String(conv.id).slice(0, 128),
-    storeId: String(conv.storeId || conv.storeName || 'store').slice(0, 128),
-    storeName: String(conv.storeName || 'Penjual').slice(0, 100),
-    storeAvatar: sanitizeImageString(conv.storeAvatar, 200000),
-    buyerId: conv.buyerId ? String(conv.buyerId).slice(0, 128) : undefined,
-    buyerName: conv.buyerName ? String(conv.buyerName).slice(0, 100) : undefined,
-    buyerPhone: conv.buyerPhone ? String(conv.buyerPhone).slice(0, 30) : undefined,
-    buyerCity: conv.buyerCity ? String(conv.buyerCity).slice(0, 80) : undefined,
-    buyerAddress: conv.buyerAddress ? String(conv.buyerAddress).slice(0, 400) : undefined,
-    sellerId: conv.sellerId ? String(conv.sellerId).slice(0, 128) : undefined,
-    onlineStatus: conv.onlineStatus ? String(conv.onlineStatus).slice(0, 80) : undefined,
-    buyerTypingAt:
-      conv.buyerTypingAt !== undefined ? Math.max(0, Number(conv.buyerTypingAt) || 0) : undefined,
-    sellerTypingAt:
-      conv.sellerTypingAt !== undefined ? Math.max(0, Number(conv.sellerTypingAt) || 0) : undefined,
-    product: sanitizeProductContext(conv.product, 500000),
-    lastMessage: String(conv.lastMessage || '').slice(0, 1000),
-    lastTimestamp: String(conv.lastTimestamp || 'Baru saja').slice(0, 64),
-    unreadCount: Number(conv.unreadCount) || 0,
-    buyerUnreadCount:
-      conv.buyerUnreadCount !== undefined ? Number(conv.buyerUnreadCount) : undefined,
-    sellerUnreadCount:
-      conv.sellerUnreadCount !== undefined ? Number(conv.sellerUnreadCount) : undefined,
-    hiddenBy: Array.isArray(conv.hiddenBy) ? conv.hiddenBy.slice(0, 10) : undefined,
-    createdAtIso: conv.createdAtIso || new Date().toISOString(),
-    updatedAtIso: conv.updatedAtIso || new Date().toISOString(),
-  });
-}
-
-function sanitizeMessageForFirestore(msg: ChatMessage): Record<string, unknown> {
-  if (msg.image && msg.image.length > 740000) {
-    throw new Error('Ukuran foto terlalu besar untuk dikirim. Silakan pilih atau ambil ulang foto.');
-  }
-  const safeMsgImage = sanitizeImageString(msg.image, 740000);
-  const maxContextImage = safeMsgImage
-    ? Math.max(0, 820000 - safeMsgImage.length)
-    : 500000;
-  return stripUndefined({
-    ...msg,
-    id: String(msg.id).slice(0, 128),
-    conversationId: msg.conversationId ? String(msg.conversationId).slice(0, 128) : undefined,
-    storeId: String(msg.storeId || msg.storeName || 'store').slice(0, 128),
-    storeName: String(msg.storeName || 'Penjual').slice(0, 100),
-    senderId: msg.senderId ? String(msg.senderId).slice(0, 128) : undefined,
-    senderName: msg.senderName ? String(msg.senderName).slice(0, 100) : undefined,
-    text: String(msg.text || '').slice(0, 2000),
-    timestamp: String(msg.timestamp || '').slice(0, 64),
-    image: safeMsgImage,
-    productContext: msg.productContext
-      ? sanitizeProductContext(msg.productContext, maxContextImage)
-      : undefined,
-    createdAtIso: msg.createdAtIso || new Date().toISOString(),
-  });
 }
 
 export function getLocalConversations(): ChatConversation[] {
@@ -219,158 +231,343 @@ export function getUnreadCountForUser(
   return conv.buyerUnreadCount ?? conv.unreadCount ?? 0;
 }
 
+async function apiChatFetch<T>(
+  url: string,
+  options: RequestInit = {}
+): Promise<T> {
+  let headers = {
+    'Content-Type': 'application/json',
+    ...(await getChatAuthHeaders()),
+    ...(options.headers as Record<string, string> | undefined),
+  };
+
+  let res = await fetch(url, {
+    ...options,
+    headers,
+    credentials: 'include',
+  });
+
+  if (res.status === 401 && auth.currentUser) {
+    const refreshed = await establishFirebaseChatSession();
+    if (refreshed) {
+      headers = {
+        'Content-Type': 'application/json',
+        ...(await getChatAuthHeaders()),
+        ...(options.headers as Record<string, string> | undefined),
+      };
+      res = await fetch(url, {
+        ...options,
+        headers,
+        credentials: 'include',
+      });
+    }
+  }
+
+  if (res.status === 401) {
+    setChatAuthRequired(true);
+    let errMsg = 'Sesi chat perlu verifikasi ulang. Silakan masuk ulang untuk mengirim atau menerima pesan.';
+    try {
+      const payload = (await res.json()) as { error?: string };
+      if (payload?.error) errMsg = payload.error;
+    } catch {}
+    throw new Error(errMsg);
+  }
+
+  if (!res.ok) {
+    let errMsg = 'Koneksi ke server chat gagal. Silakan coba lagi.';
+    try {
+      const payload = (await res.json()) as { error?: string };
+      if (payload?.error) errMsg = payload.error;
+    } catch {}
+    throw new Error(errMsg);
+  }
+
+  setChatAuthRequired(false);
+  return (await res.json()) as T;
+}
+
+// ── Shared WebSocket Real-Time Client ────────────────────────────────────
+type WsEventPayload =
+  | { type: 'auth:ok'; uid: string }
+  | { type: 'conversation:upsert'; conversation: ChatConversation }
+  | { type: 'message:created'; convId: string; message: ChatMessage }
+  | { type: 'message:updated'; convId: string; message: ChatMessage }
+  | { type: 'messages:read'; convId: string; messageIds: string[] }
+  | { type: 'typing:updated'; convId: string; role: 'buyer' | 'seller'; typingAt: number };
+
+type ConvSubscriber = {
+  profile: UserProfile;
+  onUpdate: (convs: ChatConversation[]) => void;
+};
+
+type MsgSubscriber = {
+  convId: string;
+  onUpdate: (msgs: ChatMessage[]) => void;
+};
+
+const convSubscribers = new Set<ConvSubscriber>();
+const msgSubscribers = new Set<MsgSubscriber>();
+let sharedWs: WebSocket | null = null;
+let wsReconnectTimer: number | null = null;
+let wsShouldStayConnected = false;
+let liveConversationsCache: ChatConversation[] = [];
+const liveMessagesCache: Record<string, ChatMessage[]> = {};
+
+function notifyConvSubscribers() {
+  for (const sub of convSubscribers) {
+    const visible = liveConversationsCache
+      .filter((c) => isConversationVisibleToUser(c, sub.profile))
+      .sort((a, b) => {
+        const ta = a.updatedAtIso || a.createdAtIso || a.id;
+        const tb = b.updatedAtIso || b.createdAtIso || b.id;
+        return tb.localeCompare(ta);
+      });
+    sub.onUpdate(visible);
+  }
+}
+
+function notifyMsgSubscribers(convId: string) {
+  const list = liveMessagesCache[convId] || [];
+  for (const sub of msgSubscribers) {
+    if (sub.convId === convId) {
+      sub.onUpdate(list);
+    }
+  }
+}
+
+function mergeConversationIntoCache(conv: ChatConversation) {
+  const idx = liveConversationsCache.findIndex((c) => c.id === conv.id);
+  if (idx > -1) {
+    liveConversationsCache = liveConversationsCache.map((c, i) => (i === idx ? conv : c));
+  } else {
+    liveConversationsCache = [conv, ...liveConversationsCache];
+  }
+  saveLocalConversations(liveConversationsCache);
+  notifyConvSubscribers();
+}
+
+function mergeMessageIntoCache(convId: string, msg: ChatMessage) {
+  const current = liveMessagesCache[convId] || getLocalMessagesMap()[convId] || [];
+  const exists = current.some((m) => m.id === msg.id);
+  const next = exists
+    ? current.map((m) => (m.id === msg.id ? msg : m))
+    : [...current, msg].sort((a, b) => (a.createdAtIso || a.id).localeCompare(b.createdAtIso || b.id));
+  liveMessagesCache[convId] = next;
+  const map = getLocalMessagesMap();
+  saveLocalMessagesMap({ ...map, [convId]: next });
+  notifyMsgSubscribers(convId);
+}
+
+function closeChatWebSocket() {
+  wsShouldStayConnected = false;
+  if (wsReconnectTimer !== null) {
+    window.clearTimeout(wsReconnectTimer);
+    wsReconnectTimer = null;
+  }
+  if (sharedWs) {
+    try {
+      sharedWs.close();
+    } catch {}
+    sharedWs = null;
+  }
+}
+
+function restartChatWebSocketIfNeeded() {
+  if (convSubscribers.size === 0 && msgSubscribers.size === 0) return;
+  if (sharedWs) {
+    try {
+      sharedWs.close();
+    } catch {}
+    sharedWs = null;
+  }
+  ensureChatWebSocket();
+}
+
+function ensureChatWebSocket() {
+  if (typeof window === 'undefined') return;
+  wsShouldStayConnected = true;
+  if (sharedWs && (sharedWs.readyState === WebSocket.OPEN || sharedWs.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
+
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const wsUrl = `${proto}//${window.location.host}/ws/chat`;
+
+  try {
+    const ws = new WebSocket(wsUrl);
+    sharedWs = ws;
+
+    ws.onopen = async () => {
+      const headers = await getChatAuthHeaders();
+      const authVal = headers['Authorization'];
+      if (authVal && authVal.startsWith('Bearer ')) {
+        try {
+          ws.send(JSON.stringify({ type: 'auth', token: authVal.slice(7).trim() }));
+        } catch {}
+      }
+    };
+
+    ws.onmessage = (event) => {
+      try {
+        const data = JSON.parse(String(event.data || '{}')) as WsEventPayload;
+        if (!data || typeof data.type !== 'string') return;
+        if (data.type === 'conversation:upsert' && data.conversation) {
+          mergeConversationIntoCache(data.conversation);
+        } else if (data.type === 'message:created' && data.convId && data.message) {
+          mergeMessageIntoCache(data.convId, data.message);
+        } else if (data.type === 'message:updated' && data.convId && data.message) {
+          mergeMessageIntoCache(data.convId, data.message);
+        } else if (data.type === 'messages:read' && data.convId && Array.isArray(data.messageIds)) {
+          const idSet = new Set(data.messageIds);
+          const cur = liveMessagesCache[data.convId] || getLocalMessagesMap()[data.convId] || [];
+          const next = cur.map((m) => (idSet.has(m.id) ? { ...m, isRead: true } : m));
+          liveMessagesCache[data.convId] = next;
+          const map = getLocalMessagesMap();
+          saveLocalMessagesMap({ ...map, [data.convId]: next });
+          notifyMsgSubscribers(data.convId);
+        } else if (data.type === 'typing:updated' && data.convId) {
+          const field = data.role === 'buyer' ? 'buyerTypingAt' : 'sellerTypingAt';
+          liveConversationsCache = liveConversationsCache.map((c) =>
+            c.id === data.convId ? { ...c, [field]: data.typingAt } : c
+          );
+          notifyConvSubscribers();
+        }
+      } catch {}
+    };
+
+    ws.onclose = () => {
+      if (sharedWs === ws) sharedWs = null;
+      if (wsShouldStayConnected && (convSubscribers.size > 0 || msgSubscribers.size > 0)) {
+        if (wsReconnectTimer !== null) window.clearTimeout(wsReconnectTimer);
+        wsReconnectTimer = window.setTimeout(() => {
+          ensureChatWebSocket();
+        }, 3000);
+      }
+    };
+
+    ws.onerror = () => {
+      try {
+        ws.close();
+      } catch {}
+    };
+  } catch {}
+}
+
 export async function saveConversationInFirestore(
   conv: ChatConversation
 ): Promise<void> {
-  const payload = sanitizeConversationForFirestore(conv);
-  const nextConv = payload as unknown as ChatConversation;
-
-  try {
-    await firestoreSetDoc(doc(db, 'chat_conversations', nextConv.id), payload);
-  } catch (error) {
-    try {
-      handleFirestoreError(
-        error,
-        OperationType.WRITE,
-        `chat_conversations/${nextConv.id}`
-      );
-    } catch {}
-    throw formatChatFirestoreError(error);
+  const res = await apiChatFetch<{ conversation: ChatConversation }>('/api/chat/conversations', {
+    method: 'POST',
+    body: JSON.stringify({ conversation: conv }),
+  });
+  if (res.conversation) {
+    mergeConversationIntoCache(res.conversation);
   }
-
-  const existing = getLocalConversations();
-  const idx = existing.findIndex((c) => c.id === nextConv.id);
-  const updated =
-    idx > -1
-      ? existing.map((c, i) => (i === idx ? nextConv : c))
-      : [nextConv, ...existing];
-  saveLocalConversations(updated);
 }
 
 export async function updateConversationInFirestore(
   convId: string,
   updates: Partial<ChatConversation>,
   fallbackConv?: ChatConversation,
-  options?: { skipIfQuotaExhausted?: boolean }
+  _options?: { skipIfQuotaExhausted?: boolean }
 ): Promise<void> {
   const nextUpdates = stripUndefined({
     ...updates,
     updatedAtIso: updates.updatedAtIso || new Date().toISOString(),
   });
 
-  if (!(options?.skipIfQuotaExhausted && isFirestoreQuotaExhausted())) {
-    try {
-      await firestoreUpdateDoc(doc(db, 'chat_conversations', convId), nextUpdates);
-    } catch (error: unknown) {
-      const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
-      if (fallbackConv && (msg.includes('not-found') || msg.includes('no document to update'))) {
-        try {
-          await firestoreSetDoc(
-            doc(db, 'chat_conversations', convId),
-            sanitizeConversationForFirestore({ ...fallbackConv, ...nextUpdates } as ChatConversation)
-          );
-        } catch (fallbackErr) {
-          handleFirestoreWriteError(fallbackErr);
-          try {
-            handleFirestoreError(
-              fallbackErr,
-              OperationType.WRITE,
-              `chat_conversations/${convId}`
-            );
-          } catch {}
-          throw formatChatFirestoreError(fallbackErr);
-        }
-      } else {
-        handleFirestoreWriteError(error);
-        try {
-          handleFirestoreError(
-            error,
-            OperationType.UPDATE,
-            `chat_conversations/${convId}`
-          );
-        } catch {}
-        throw formatChatFirestoreError(error);
-      }
+  const res = await apiChatFetch<{ conversation: ChatConversation }>(
+    `/api/chat/conversations/${encodeURIComponent(convId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ updates: nextUpdates, fallbackConv }),
     }
+  );
+  if (res.conversation) {
+    mergeConversationIntoCache(res.conversation);
   }
-
-  const existing = getLocalConversations();
-  const hasExisting = existing.some((c) => c.id === convId);
-  const updatedLocal = hasExisting
-    ? existing.map((c) => (c.id === convId ? { ...c, ...nextUpdates } : c))
-    : fallbackConv
-      ? [{ ...fallbackConv, ...nextUpdates } as ChatConversation, ...existing]
-      : existing;
-  saveLocalConversations(updatedLocal);
 }
 
 const lastTypingWriteAt = new Map<string, number>();
+const activeTypingKeys = new Set<string>();
 
 export async function updateTypingStatusInFirestore(
   convId: string,
   role: 'buyer' | 'seller',
   typingAt: number
 ): Promise<void> {
-  if (!convId || isFirestoreQuotaExhausted()) return;
+  if (!convId) return;
   const key = `${convId}:${role}`;
   const now = Date.now();
   const last = lastTypingWriteAt.get(key) || 0;
-  if (typingAt > 0 && now - last < 3500) {
-    return;
+
+  if (typingAt <= 0) {
+    if (!activeTypingKeys.has(key)) {
+      return;
+    }
+    activeTypingKeys.delete(key);
+    lastTypingWriteAt.delete(key);
+  } else {
+    if (now - last < 5000) {
+      return;
+    }
+    lastTypingWriteAt.set(key, now);
+    activeTypingKeys.add(key);
   }
-  lastTypingWriteAt.set(key, now);
 
-  const field = role === 'buyer' ? 'buyerTypingAt' : 'sellerTypingAt';
-  const payload = { [field]: Math.max(0, typingAt) };
-
-  const existing = getLocalConversations();
-  if (existing.some((c) => c.id === convId)) {
-    saveLocalConversations(
-      existing.map((c) => (c.id === convId ? { ...c, ...payload } : c))
+  try {
+    await apiChatFetch<{ ok: boolean }>(
+      `/api/chat/conversations/${encodeURIComponent(convId)}/typing`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ role, typingAt: Math.max(0, typingAt) }),
+      }
     );
-  }
+  } catch {}
+}
 
-  await safeFirestoreWrite(async () => {
-    await firestoreUpdateDoc(doc(db, 'chat_conversations', convId), payload);
+export async function sendConversationMessageBatchInFirestore(
+  convId: string,
+  convUpdates: Partial<ChatConversation>,
+  message: ChatMessage,
+  options?: { isNewConversation?: boolean; fullConversation?: ChatConversation }
+): Promise<void> {
+  const nowIso = convUpdates.updatedAtIso || message.createdAtIso || new Date().toISOString();
+  const withIso: ChatMessage = {
+    ...message,
+    conversationId: convId,
+    createdAtIso: message.createdAtIso || nowIso,
+  };
+  const nextConvUpdates = stripUndefined({
+    ...convUpdates,
+    updatedAtIso: nowIso,
   });
+
+  const res = await apiChatFetch<{
+    conversation: ChatConversation;
+    message: ChatMessage;
+  }>(`/api/chat/conversations/${encodeURIComponent(convId)}/messages`, {
+    method: 'POST',
+    body: JSON.stringify({
+      convUpdates: nextConvUpdates,
+      message: withIso,
+      fullConversation: options?.fullConversation,
+    }),
+  });
+
+  if (res.conversation) {
+    mergeConversationIntoCache(res.conversation);
+  }
+  if (res.message) {
+    mergeMessageIntoCache(convId, res.message);
+  }
 }
 
 export async function sendChatMessageInFirestore(
   convId: string,
   message: ChatMessage
 ): Promise<void> {
-  const withIso: ChatMessage = {
-    ...message,
-    conversationId: convId,
-    createdAtIso: message.createdAtIso || new Date().toISOString(),
-  };
-  const payload = sanitizeMessageForFirestore(withIso);
-  const nextMsg = payload as unknown as ChatMessage;
-
-  try {
-    await firestoreSetDoc(
-      doc(db, 'chat_conversations', convId, 'messages', nextMsg.id),
-      payload
-    );
-  } catch (error) {
-    try {
-      handleFirestoreError(
-        error,
-        OperationType.CREATE,
-        `chat_conversations/${convId}/messages/${nextMsg.id}`
-      );
-    } catch {}
-    throw formatChatFirestoreError(error);
-  }
-
-  const map = getLocalMessagesMap();
-  const currentList = map[convId] || [];
-  if (!currentList.some((m) => m.id === nextMsg.id)) {
-    saveLocalMessagesMap({
-      ...map,
-      [convId]: [...currentList, nextMsg],
-    });
-  }
+  await sendConversationMessageBatchInFirestore(convId, {}, message);
 }
 
 export async function updateChatMessageOfferStatusInFirestore(
@@ -378,30 +575,16 @@ export async function updateChatMessageOfferStatusInFirestore(
   messageId: string,
   offerStatus: OfferStatus
 ): Promise<void> {
-  try {
-    await firestoreUpdateDoc(
-      doc(db, 'chat_conversations', convId, 'messages', messageId),
-      { offerStatus }
-    );
-  } catch (error) {
-    try {
-      handleFirestoreError(
-        error,
-        OperationType.UPDATE,
-        `chat_conversations/${convId}/messages/${messageId}`
-      );
-    } catch {}
-    throw formatChatFirestoreError(error);
+  const res = await apiChatFetch<{ message: ChatMessage | null }>(
+    `/api/chat/conversations/${encodeURIComponent(convId)}/messages/${encodeURIComponent(messageId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ offerStatus }),
+    }
+  );
+  if (res.message) {
+    mergeMessageIntoCache(convId, res.message);
   }
-
-  const map = getLocalMessagesMap();
-  const currentList = map[convId] || [];
-  saveLocalMessagesMap({
-    ...map,
-    [convId]: currentList.map((m) =>
-      m.id === messageId ? { ...m, offerStatus } : m
-    ),
-  });
 }
 
 export async function markChatMessagesAsReadInFirestore(
@@ -411,36 +594,23 @@ export async function markChatMessagesAsReadInFirestore(
   if (!convId || messageIds.length === 0) return;
 
   const idSet = new Set(messageIds);
-  const map = getLocalMessagesMap();
-  const currentList = map[convId] || [];
-  if (currentList.length > 0) {
-    saveLocalMessagesMap({
-      ...map,
-      [convId]: currentList.map((m) =>
-        idSet.has(m.id) ? { ...m, isRead: true } : m
-      ),
-    });
+  const current = liveMessagesCache[convId] || getLocalMessagesMap()[convId] || [];
+  if (current.length > 0) {
+    const next = current.map((m) => (idSet.has(m.id) ? { ...m, isRead: true } : m));
+    liveMessagesCache[convId] = next;
+    saveLocalMessagesMap({ ...getLocalMessagesMap(), [convId]: next });
+    notifyMsgSubscribers(convId);
   }
 
-  if (isFirestoreQuotaExhausted()) return;
-
-  const targetIds = messageIds.slice(-3);
   try {
-    await runTransaction(
-      db,
-      async (tx) => {
-        for (const messageId of targetIds) {
-          tx.update(doc(db, 'chat_conversations', convId, 'messages', messageId), {
-            isRead: true,
-          });
-        }
-      },
-      FIRESTORE_TX_ONE_ATTEMPT
+    await apiChatFetch<{ updatedIds: string[] }>(
+      `/api/chat/conversations/${encodeURIComponent(convId)}/read`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ messageIds }),
+      }
     );
-    clearFirestoreQuotaBackoff();
-  } catch (err) {
-    handleFirestoreWriteError(err);
-  }
+  } catch {}
 }
 
 export function subscribeToLiveConversations(
@@ -452,81 +622,52 @@ export function subscribeToLiveConversations(
     return () => {};
   }
 
-  const mergeAndEmit = (firestoreList: ChatConversation[]) => {
-    const localList = getLocalConversations();
-    const map = new Map<string, ChatConversation>();
-    localList.forEach((c) => {
-      if (c && c.id) map.set(c.id, c);
-    });
-    firestoreList.forEach((c) => {
-      if (c && c.id) map.set(c.id, c);
-    });
+  const sub: ConvSubscriber = { profile, onUpdate };
+  convSubscribers.add(sub);
 
-    const visible = Array.from(map.values())
-      .filter((c) => isConversationVisibleToUser(c, profile))
-      .sort((a, b) => {
-        const ta = a.updatedAtIso || a.createdAtIso || a.id;
-        const tb = b.updatedAtIso || b.createdAtIso || b.id;
-        return tb.localeCompare(ta);
-      });
+  if (liveConversationsCache.length === 0) {
+    liveConversationsCache = getLocalConversations();
+  }
+  notifyConvSubscribers();
 
-    onUpdate(visible);
+  let cancelled = false;
+  const fetchConversations = async () => {
+    try {
+      const data = await apiChatFetch<{ conversations: ChatConversation[] }>(
+        '/api/chat/conversations',
+        { method: 'GET' }
+      );
+      if (cancelled) return;
+      liveConversationsCache = Array.isArray(data.conversations) ? data.conversations : [];
+      saveLocalConversations(liveConversationsCache);
+      notifyConvSubscribers();
+      ensureChatWebSocket();
+    } catch {
+      if (!cancelled) {
+        notifyConvSubscribers();
+      }
+    }
   };
 
-  try {
-    const filters: QueryFieldFilterConstraint[] = [];
-    if (profile.id) {
-      filters.push(where('buyerId', '==', profile.id));
-      filters.push(where('sellerId', '==', profile.id));
-    }
-    const brandNames = Array.from(
-      new Set(
-        [profile.brandName, profile.sellerProfile?.brandName, profile.name]
-          .map((v) => (v || '').trim())
-          .filter(Boolean)
-      )
-    ).slice(0, 4);
-    brandNames.forEach((b) => {
-      filters.push(where('storeName', '==', b));
-    });
-
-    if (filters.length === 0) {
-      mergeAndEmit([]);
-      return () => {};
-    }
-
-    const convQuery =
-      filters.length === 1
-        ? query(collection(db, 'chat_conversations'), filters[0])
-        : query(collection(db, 'chat_conversations'), or(...filters));
-
-    return onSnapshot(
-      convQuery,
-      (snapshot) => {
-        const firestoreList: ChatConversation[] = [];
-        snapshot.forEach((docSnap) => {
-          const data = docSnap.data() as ChatConversation;
-          firestoreList.push({
-            ...data,
-            id: docSnap.id,
-          });
-        });
-        mergeAndEmit(firestoreList);
-      },
-      (error) => {
-        try {
-          handleFirestoreError(error, OperationType.LIST, 'chat_conversations');
-        } catch (wrapped) {
-          console.warn('Conversations listener fallback to local:', wrapped);
-        }
-        mergeAndEmit([]);
-      }
-    );
-  } catch (err) {
-    console.warn('Could not subscribe to chat_conversations:', err);
-    mergeAndEmit([]);
-    return () => {};
+  const handleSessionReady = () => {
+    void fetchConversations();
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('aroos:chat-session-ready', handleSessionReady);
   }
+
+  void fetchConversations();
+
+  return () => {
+    cancelled = true;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('aroos:chat-session-ready', handleSessionReady);
+    }
+    convSubscribers.delete(sub);
+    if (convSubscribers.size === 0 && msgSubscribers.size === 0) {
+      closeChatWebSocket();
+    }
+  };
 }
 
 export function subscribeToConversationMessages(
@@ -538,60 +679,53 @@ export function subscribeToConversationMessages(
     return () => {};
   }
 
-  const mergeAndEmit = (firestoreMsgs: ChatMessage[]) => {
-    const localMsgs = getLocalMessagesMap()[convId] || [];
-    const map = new Map<string, ChatMessage>();
-    localMsgs.forEach((m) => {
-      if (m && m.id) map.set(m.id, m);
-    });
-    firestoreMsgs.forEach((m) => {
-      if (m && m.id) map.set(m.id, m);
-    });
+  const sub: MsgSubscriber = { convId, onUpdate };
+  msgSubscribers.add(sub);
 
-    const sorted = Array.from(map.values()).sort((a, b) => {
-      const ta = a.createdAtIso || a.id;
-      const tb = b.createdAtIso || b.id;
-      return ta.localeCompare(tb);
-    });
+  if (!liveMessagesCache[convId]) {
+    liveMessagesCache[convId] = getLocalMessagesMap()[convId] || [];
+  }
+  notifyMsgSubscribers(convId);
 
-    const currentMap = getLocalMessagesMap();
-    saveLocalMessagesMap({ ...currentMap, [convId]: sorted });
-    onUpdate(sorted);
+  let cancelled = false;
+  const fetchMessages = async () => {
+    try {
+      const data = await apiChatFetch<{ messages: ChatMessage[] }>(
+        `/api/chat/conversations/${encodeURIComponent(convId)}/messages`,
+        { method: 'GET' }
+      );
+      if (cancelled) return;
+      const serverMsgs = Array.isArray(data.messages) ? data.messages : [];
+      liveMessagesCache[convId] = serverMsgs;
+      saveLocalMessagesMap({ ...getLocalMessagesMap(), [convId]: serverMsgs });
+      notifyMsgSubscribers(convId);
+      ensureChatWebSocket();
+    } catch {
+      if (!cancelled) {
+        notifyMsgSubscribers(convId);
+      }
+    }
   };
 
-  try {
-    const q = query(
-      collection(db, 'chat_conversations', convId, 'messages'),
-      orderBy('createdAtIso', 'asc')
-    );
-    return onSnapshot(
-      q,
-      (snapshot) => {
-        const list: ChatMessage[] = [];
-        snapshot.forEach((docSnap) => {
-          const data = docSnap.data() as ChatMessage;
-          list.push({ ...data, id: docSnap.id });
-        });
-        mergeAndEmit(list);
-      },
-      (error) => {
-        try {
-          handleFirestoreError(
-            error,
-            OperationType.LIST,
-            `chat_conversations/${convId}/messages`
-          );
-        } catch (wrapped) {
-          console.warn('Chat messages listener fallback to local:', wrapped);
-        }
-        mergeAndEmit([]);
-      }
-    );
-  } catch (err) {
-    console.warn('Could not subscribe to chat messages:', err);
-    mergeAndEmit([]);
-    return () => {};
+  const handleSessionReady = () => {
+    void fetchMessages();
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('aroos:chat-session-ready', handleSessionReady);
   }
+
+  void fetchMessages();
+
+  return () => {
+    cancelled = true;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('aroos:chat-session-ready', handleSessionReady);
+    }
+    msgSubscribers.delete(sub);
+    if (convSubscribers.size === 0 && msgSubscribers.size === 0) {
+      closeChatWebSocket();
+    }
+  };
 }
 
 export async function syncSellerProfileToConversationsInFirestore(
@@ -599,46 +733,12 @@ export async function syncSellerProfileToConversationsInFirestore(
   updates: { brandName: string; avatarUrl?: string }
 ): Promise<void> {
   if (!sellerId) return;
-  const safeBrand = updates.brandName.trim().slice(0, 100);
-  const safeAvatar =
-    updates.avatarUrl !== undefined && updates.avatarUrl.length <= 200000
-      ? updates.avatarUrl
-      : undefined;
-  const nowIso = new Date().toISOString();
-
-  if (!isFirestoreQuotaExhausted()) {
-    try {
-      const q = query(collection(db, 'chat_conversations'), where('sellerId', '==', sellerId));
-      const snap = await getDocs(q);
-      for (const d of snap.docs) {
-        if (isFirestoreQuotaExhausted()) break;
-        try {
-          await firestoreUpdateDoc(doc(db, 'chat_conversations', d.id), {
-            ...(safeBrand ? { storeName: safeBrand } : {}),
-            ...(safeAvatar !== undefined ? { storeAvatar: safeAvatar } : {}),
-            updatedAtIso: nowIso,
-          });
-        } catch (err) {
-          if (handleFirestoreWriteError(err)) break;
-        }
-      }
-    } catch (err) {
-      handleFirestoreWriteError(err);
-      console.warn('Could not sync seller profile to chat_conversations:', err);
-    }
+  try {
+    await apiChatFetch<{ updatedCount: number }>('/api/chat/seller-sync', {
+      method: 'POST',
+      body: JSON.stringify(updates),
+    });
+  } catch (err) {
+    console.warn('Could not sync seller profile to chat:', err);
   }
-
-  const local = getLocalConversations();
-  saveLocalConversations(
-    local.map((c) =>
-      c.sellerId === sellerId
-        ? {
-            ...c,
-            ...(safeBrand ? { storeName: safeBrand } : {}),
-            ...(safeAvatar !== undefined ? { storeAvatar: safeAvatar } : {}),
-            updatedAtIso: nowIso,
-          }
-        : c
-    )
-  );
 }

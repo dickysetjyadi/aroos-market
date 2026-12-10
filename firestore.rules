@@ -258,7 +258,7 @@ service cloud.firestore {
              data.keys().hasOnly([
                'id', 'productId', 'buyerId', 'orderId', 'author', 'authorAvatar', 'city', 'rating', 'comment',
                'sizePurchased', 'fitFeedback', 'verifiedPurchase', 'date',
-               'helpfulCount', 'images', 'userStats', 'createdAtIso'
+               'helpfulCount', 'helpfulVoterIds', 'helpfulVoterNames', 'images', 'userStats', 'createdAtIso'
              ]) &&
              data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
              data.productId is string && data.productId.size() > 0 && data.productId.size() <= 128 &&
@@ -274,6 +274,8 @@ service cloud.firestore {
              data.verifiedPurchase is bool &&
              data.date is string && data.date.size() > 0 && data.date.size() <= 64 &&
              data.helpfulCount is number && data.helpfulCount >= 0 &&
+             (!('helpfulVoterIds' in data) || (data.helpfulVoterIds is list && data.helpfulVoterIds.size() <= 200 && (data.helpfulVoterIds.size() == 0 || (data.helpfulVoterIds[0] is string && data.helpfulVoterIds[0].size() <= 128)))) &&
+             (!('helpfulVoterNames' in data) || (data.helpfulVoterNames is list && data.helpfulVoterNames.size() <= 200 && (data.helpfulVoterNames.size() == 0 || (data.helpfulVoterNames[0] is string && data.helpfulVoterNames[0].size() <= 100)))) &&
              (!('images' in data) || (data.images is list && data.images.size() <= 4 && (data.images.size() == 0 || (data.images[0] is string && data.images[0].size() <= 760000)))) &&
              (!('userStats' in data) || (data.userStats is string && data.userStats.size() <= 100)) &&
              (!('createdAtIso' in data) || (data.createdAtIso is string && data.createdAtIso.size() <= 64));
@@ -550,7 +552,7 @@ service cloud.firestore {
       allow update: if isValidId(reviewId) &&
                        isValidReview(incoming()) &&
                        incoming().id == existing().id &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['helpfulCount']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['helpfulCount', 'helpfulVoterIds', 'helpfulVoterNames']);
       allow delete: if isValidId(reviewId);
     }
 

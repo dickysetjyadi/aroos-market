@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   SlidersHorizontal, MapPin, Check, X, Search,
   Users, UserCheck, ChevronLeft, ChevronRight, Bookmark, BookmarkCheck
@@ -18,8 +19,8 @@ import {
   AROOS_BACKDROP_TRANSITION,
   AROOS_COLLAPSE_TRANSITION,
   AROOS_COLLAPSE_VARIANTS,
-  AROOS_DROPDOWN_TRANSITION,
-  AROOS_DROPDOWN_VARIANTS,
+  AROOS_MODAL_TRANSITION,
+  AROOS_MODAL_VARIANTS,
   AROOS_EASE,
 } from '../utils/motionPresets';
 
@@ -129,7 +130,7 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
     return () => mq.removeEventListener('change', syncViewport);
   }, []);
 
-  useBodyScrollLock(isOpen && isMobileViewport);
+  useBodyScrollLock(isOpen);
 
   const categoryScrollRef = useRef<HTMLDivElement>(null);
   const categoryItemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
@@ -576,411 +577,442 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
               )}
             </button>
 
-          <AnimatePresence>
-            {isOpen && (
-              <>
-                {/* Click-outside backdrop */}
-                <motion.div
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  transition={AROOS_BACKDROP_TRANSITION}
-                  onClick={() => setIsOpen(false)}
-                  className="fixed inset-0 z-40 bg-black/30 md:bg-transparent backdrop-blur-[1px] md:backdrop-blur-none"
-                />
+          {typeof document !== 'undefined' &&
+            createPortal(
+              <AnimatePresence>
+                {isOpen && (
+                  <>
+                    {/* Backdrop */}
+                    <motion.div
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      exit={{ opacity: 0 }}
+                      transition={AROOS_BACKDROP_TRANSITION}
+                      onClick={() => setIsOpen(false)}
+                      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px]"
+                    />
 
-                {/* Responsive Panel: Mobile bottom sheet / Desktop popover */}
-                <motion.div
-                  role="dialog"
-                  aria-label="Filter dan Urutkan Katalog"
-                  variants={
-                    isMobileViewport
-                      ? {
-                          initial: { opacity: 0, y: 28 },
-                          animate: { opacity: 1, y: 0 },
-                          exit: { opacity: 0, y: 28 },
-                        }
-                      : AROOS_DROPDOWN_VARIANTS
-                  }
-                  initial="initial"
-                  animate="animate"
-                  exit="exit"
-                  transition={isMobileViewport ? { duration: 0.22, ease: AROOS_EASE } : AROOS_DROPDOWN_TRANSITION}
-                  className="fixed inset-x-0 bottom-0 md:inset-auto md:absolute md:right-0 md:top-full md:mt-2 z-50 w-full md:w-[420px] max-h-[90dvh] md:max-h-[88vh] flex flex-col overflow-hidden bg-white rounded-t-3xl md:rounded-2xl border-t md:border border-neutral-200 shadow-2xl md:shadow-xl"
-                >
-                  {/* Panel Header */}
-                  <div className="shrink-0 px-4 pt-2.5 pb-3 md:pt-3.5 border-b border-neutral-100 bg-white">
-                    <div className="w-9 h-1 rounded-full bg-neutral-200 mx-auto mb-2.5 md:hidden" />
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-bold tracking-tight text-neutral-900">
-                        Filter &amp; Urutkan
-                      </span>
-                      <div className="flex items-center gap-2.5">
-                        {activeFilterCount > 0 && (
-                          <button
-                            type="button"
-                            onClick={onResetFilters}
-                            className="text-xs font-medium text-neutral-500 hover:text-neutral-900 underline underline-offset-2 cursor-pointer"
-                          >
-                            Reset
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setIsOpen(false)}
-                          className="hidden md:inline-flex p-1.5 -mr-1 text-neutral-400 hover:text-neutral-700 rounded-lg hover:bg-neutral-100 transition-colors cursor-pointer"
-                          aria-label="Tutup panel filter"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Scrollable Filter Body */}
-                  <div className="flex-1 overflow-y-auto overscroll-contain px-4 py-3.5 space-y-3.5">
-                    {/* 1. Sort (Compact 2x2 Grid) */}
-                    <div className="space-y-1.5">
-                      <span className="block text-[11px] font-semibold text-neutral-500">
-                        Urutkan
-                      </span>
-                      <div className="grid grid-cols-2 gap-1.5">
-                        {sortOptions.map((option) => {
-                          const isSelected = sortBy === option.value;
-                          return (
-                            <button
-                              key={option.value}
-                              type="button"
-                              onClick={() => onChangeSort(option.value)}
-                              className={`h-9 px-3 rounded-lg text-xs font-medium flex items-center justify-between gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                                isSelected
-                                  ? 'bg-neutral-900 text-white font-semibold'
-                                  : 'bg-neutral-50 text-neutral-700 border border-neutral-200/80 hover:border-neutral-300 hover:bg-neutral-100/70'
-                              }`}
-                            >
-                              <span className="truncate">{option.label}</span>
-                              {isSelected && <Check className="w-3.5 h-3.5 shrink-0" />}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    {/* 2. Quick Toggles & Store Directory (Compact single row/wrap) */}
-                    {(onToggleOnlyAvailable || onToggleFollowingOnly || onOpenSellerDirectory) && (
-                      <div className="pt-3 border-t border-neutral-100 space-y-1.5">
-                        <span className="block text-[11px] font-semibold text-neutral-500">
-                          Tampilkan
-                        </span>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {onToggleOnlyAvailable && (
-                            <button
-                              type="button"
-                              onClick={onToggleOnlyAvailable}
-                              aria-pressed={onlyAvailable}
-                              className={`h-8 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                                onlyAvailable
-                                  ? 'bg-emerald-50 border-emerald-300 text-emerald-800 font-semibold'
-                                  : 'bg-white border-neutral-200 text-neutral-700 hover:border-neutral-400'
-                              }`}
-                            >
-                              <Check className={`w-3.5 h-3.5 shrink-0 ${onlyAvailable ? 'text-emerald-600' : 'text-neutral-400'}`} />
-                              <span>Tersedia saja</span>
-                            </button>
-                          )}
-
-                          {onToggleFollowingOnly && (
-                            <button
-                              type="button"
-                              onClick={onToggleFollowingOnly}
-                              aria-pressed={isFollowingOnly}
-                              className={`h-8 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
-                                isFollowingOnly
-                                  ? 'bg-red-50 border-red-300 text-red-700 font-semibold'
-                                  : 'bg-white border-neutral-200 text-neutral-700 hover:border-neutral-400'
-                              }`}
-                            >
-                              <UserCheck className={`w-3.5 h-3.5 shrink-0 ${isFollowingOnly ? 'text-red-600' : 'text-neutral-400'}`} />
-                              <span>Diikuti ({followingCount})</span>
-                            </button>
-                          )}
-
-                          {onOpenSellerDirectory && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setIsOpen(false);
-                                onOpenSellerDirectory();
-                              }}
-                              className="h-8 px-2.5 rounded-lg border border-neutral-200 bg-white hover:border-neutral-400 text-xs font-medium text-neutral-700 hover:text-neutral-900 inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-                            >
-                              <Users className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
-                              <span>Toko &amp; User</span>
-                              <ChevronRight className="w-3 h-3 text-neutral-400 shrink-0" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* 3. Category & City (Compact 2-Column Row) */}
-                    <div className="pt-3 border-t border-neutral-100 space-y-2">
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <label
-                            htmlFor="catalog-category-filter"
-                            className="block text-[11px] font-semibold text-neutral-500 mb-1"
-                          >
-                            Kategori
-                          </label>
-                          <select
-                            id="catalog-category-filter"
-                            value={selectedCategory}
-                            onChange={(e) => onChangeCategory(e.target.value as 'Semua' | ProductCategory)}
-                            className="w-full h-9 bg-white border border-neutral-200 rounded-lg px-2.5 text-xs font-medium text-neutral-800 focus:outline-none focus:border-neutral-900 cursor-pointer truncate"
-                          >
-                            <option value="Semua">Semua Kategori</option>
-                            <optgroup label="Fashion">
-                              {fashionCategories.map((cat) => (
-                                <option key={cat} value={cat}>
-                                  {getCategorySpec(cat).label}
-                                </option>
-                              ))}
-                            </optgroup>
-                            <optgroup label="Elektronik, Hobi &amp; Umum">
-                              {generalCategories.map((cat) => (
-                                <option key={cat} value={cat}>
-                                  {getCategorySpec(cat).label}
-                                </option>
-                              ))}
-                            </optgroup>
-                          </select>
-                        </div>
-
-                        <div>
-                          <label
-                            htmlFor="catalog-city-filter"
-                            className="block text-[11px] font-semibold text-neutral-500 mb-1"
-                          >
-                            Kota Asal
-                          </label>
-                          <div className="relative flex items-center">
-                            <MapPin className="w-3.5 h-3.5 text-neutral-400 absolute left-2.5 pointer-events-none" />
-                            <select
-                              id="catalog-city-filter"
-                              value={selectedCity}
-                              onChange={(e) => onChangeCity(e.target.value)}
-                              className="w-full h-9 bg-white border border-neutral-200 rounded-lg pl-7 pr-6 text-xs font-medium text-neutral-800 focus:outline-none focus:border-neutral-900 cursor-pointer appearance-none truncate bg-[url('data:image/svg+xml;charset=US-ASCII,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22292.4%22%20height%3D%22292.4%22%3E%3Cpath%20fill%3D%22%23666666%22%20d%3D%22M287%2069.4a17.6%2017.6%200%200%200-13-5.4H18.4c-5%200-9.3%201.8-12.9%205.4A17.6%2017.6%200%200%200%200%2082.2c0%205%201.8%209.3%205.4%2012.9l128%20127.9c3.6%203.6%207.8%205.4%2012.8%205.4s9.2-1.8%2012.8-5.4L287%2095c3.5-3.5%205.4-7.8%205.4-12.8%200-5-1.9-9.2-5.5-12.8z%22%2F%3E%3C%2Fsvg%3E')] bg-[length:8px_8px] bg-[right_10px_center] bg-no-repeat"
-                            >
-                              {availableCities.map((city) => (
-                                <option key={city} value={city}>
-                                  {city}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        </div>
-                      </div>
-
-                      {selectedCategorySpec && onChangeSubCategory && (
-                        <div>
-                          <label
-                            htmlFor="catalog-subcategory-filter"
-                            className="block text-[11px] font-semibold text-neutral-500 mb-1"
-                          >
-                            Sub-Kategori
-                          </label>
-                          <select
-                            id="catalog-subcategory-filter"
-                            value={selectedSubCategory}
-                            onChange={(e) => onChangeSubCategory(e.target.value)}
-                            className="w-full h-9 bg-white border border-neutral-200 rounded-lg px-2.5 text-xs font-medium text-neutral-800 focus:outline-none focus:border-neutral-900 cursor-pointer"
-                          >
-                            <option value="Semua">Semua {selectedCategorySpec.label}</option>
-                            {selectedCategorySpec.subCategories.map((sub) => (
-                              <option key={sub} value={sub}>
-                                {sub}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* 4. Condition & Gender (Compact Segmented Controls) */}
-                    <div className="pt-3 border-t border-neutral-100 space-y-2.5">
-                      <div className="space-y-1">
-                        <span className="block text-[11px] font-semibold text-neutral-500">
-                          Kondisi
-                        </span>
-                        <div className="grid grid-cols-3 gap-1 p-1 bg-neutral-100 rounded-lg border border-neutral-200/60">
-                          {(['Semua', 'Baru', 'Pre-loved'] as const).map((cond) => (
-                            <button
-                              key={cond}
-                              type="button"
-                              onClick={() => onChangeCondition(cond)}
-                              className={`h-7 px-2 rounded-md text-[11px] font-medium transition-all cursor-pointer whitespace-nowrap ${
-                                selectedCondition === cond
-                                  ? 'bg-white text-neutral-900 font-semibold shadow-2xs'
-                                  : 'text-neutral-600 hover:text-neutral-900'
-                              }`}
-                            >
-                              {cond}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      {supportsGenderFilter && (
-                        <div className="space-y-1">
-                          <span className="block text-[11px] font-semibold text-neutral-500">
-                            Gender
-                          </span>
-                          <div className="grid grid-cols-4 gap-1 p-1 bg-neutral-100 rounded-lg border border-neutral-200/60">
-                            {(['Semua', ...GENDER_OPTIONS] as const).map((g) => (
-                              <button
-                                key={g}
-                                type="button"
-                                onClick={() => onChangeGender(g)}
-                                className={`h-7 px-1.5 rounded-md text-[11px] font-medium transition-all cursor-pointer whitespace-nowrap ${
-                                  selectedGender === g
-                                    ? 'bg-white text-neutral-900 font-semibold shadow-2xs'
-                                    : 'text-neutral-600 hover:text-neutral-900'
-                                }`}
-                              >
-                                {g}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* 5. Price Range (Compact Inputs + Quick Chips) */}
-                    <div className="pt-3 border-t border-neutral-100 space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-semibold text-neutral-500">
-                          Rentang Harga (Rp)
-                        </span>
-                        {hasPriceFilter && (
-                          <button
-                            type="button"
-                            onClick={() => onChangePriceRange('', '')}
-                            className="text-[11px] font-medium text-neutral-500 hover:text-neutral-900 underline cursor-pointer"
-                          >
-                            Hapus
-                          </button>
-                        )}
-                      </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        <input
-                          type="number"
-                          min={0}
-                          inputMode="numeric"
-                          placeholder="Min Rp"
-                          value={minPrice}
-                          onChange={(e) => onChangePriceRange(e.target.value, maxPrice)}
-                          className="w-full h-9 px-2.5 bg-white border border-neutral-200 rounded-lg text-xs text-neutral-900 tabular-nums placeholder:text-neutral-400 focus:outline-none focus:border-neutral-900"
-                        />
-                        <input
-                          type="number"
-                          min={0}
-                          inputMode="numeric"
-                          placeholder="Max Rp"
-                          value={maxPrice}
-                          onChange={(e) => onChangePriceRange(minPrice, e.target.value)}
-                          className="w-full h-9 px-2.5 bg-white border border-neutral-200 rounded-lg text-xs text-neutral-900 tabular-nums placeholder:text-neutral-400 focus:outline-none focus:border-neutral-900"
-                        />
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {PRICE_PRESETS.map((preset) => {
-                          const presetMin = preset.min ? String(preset.min) : '';
-                          const presetMax = preset.max ? String(preset.max) : '';
-                          const isPresetActive = minPrice === presetMin && maxPrice === presetMax;
-                          return (
-                            <button
-                              key={preset.id}
-                              type="button"
-                              onClick={() =>
-                                isPresetActive
-                                  ? onChangePriceRange('', '')
-                                  : onChangePriceRange(presetMin, presetMax)
+                    {/* Centered 1-page Modal Wrapper */}
+                    <div className="fixed inset-0 z-50 flex items-end md:items-center justify-center md:p-6 pointer-events-none">
+                      <motion.div
+                        role="dialog"
+                        aria-modal="true"
+                        aria-label="Filter dan Urutkan Katalog"
+                        variants={
+                          isMobileViewport
+                            ? {
+                                initial: { opacity: 0, y: 28 },
+                                animate: { opacity: 1, y: 0 },
+                                exit: { opacity: 0, y: 28 },
                               }
-                              className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer tabular-nums ${
-                                isPresetActive
-                                  ? 'bg-neutral-900 text-white border-neutral-900'
-                                  : 'bg-neutral-50 text-neutral-600 border-neutral-200/80 hover:border-neutral-400'
-                              }`}
-                            >
-                              {preset.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
+                            : AROOS_MODAL_VARIANTS
+                        }
+                        initial="initial"
+                        animate="animate"
+                        exit="exit"
+                        transition={isMobileViewport ? { duration: 0.22, ease: AROOS_EASE } : AROOS_MODAL_TRANSITION}
+                        className="pointer-events-auto w-full md:w-[760px] max-w-full max-h-[92dvh] md:max-h-[88vh] flex flex-col overflow-hidden bg-white rounded-t-3xl md:rounded-2xl border-t md:border border-neutral-200 shadow-2xl"
+                      >
+                        {/* Panel Header */}
+                        <div className="shrink-0 px-4 sm:px-6 pt-2.5 pb-3 md:pt-4 border-b border-neutral-100 bg-white">
+                          <div className="w-9 h-1 rounded-full bg-neutral-200 mx-auto mb-2.5 md:hidden" />
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <span className="text-sm sm:text-base font-bold tracking-tight text-neutral-900">
+                                Filter &amp; Urutkan
+                              </span>
+                              {activeFilterCount > 0 && (
+                                <span className="text-xs font-medium text-neutral-500 tabular-nums">
+                                  · {activeFilterCount} aktif
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-3">
+                              {activeFilterCount > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={onResetFilters}
+                                  className="text-xs font-medium text-neutral-500 hover:text-neutral-900 underline underline-offset-2 cursor-pointer"
+                                >
+                                  Reset semua
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setIsOpen(false)}
+                                className="p-1.5 -mr-1 text-neutral-400 hover:text-neutral-700 rounded-lg hover:bg-neutral-100 transition-colors cursor-pointer"
+                                aria-label="Tutup panel filter"
+                              >
+                                <X className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
 
-                    {/* 6. Dynamic Sizes (Contextual, Fashion only) */}
-                    {supportsSizeFilter && availableSizes.length > 0 && (
-                      <div className="pt-3 border-t border-neutral-100 space-y-1.5">
-                        <div className="flex items-center justify-between">
-                          <span className="text-[11px] font-semibold text-neutral-500">
-                            {activeSizeLabel} {selectedSizes.length > 0 ? `(${selectedSizes.length})` : ''}
-                          </span>
-                          {selectedSizes.length > 0 && (
+                        {/* 1-Page Balanced Body (2 columns on desktop, single compact flow on mobile) */}
+                        <div className="flex-1 overflow-y-auto overscroll-contain px-4 sm:px-6 py-4">
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-6 items-start">
+                            {/* Left Column: Urutkan, Tampilkan, Kategori & Kota */}
+                            <div className="space-y-3.5">
+                              {/* 1. Sort (Compact 2x2 Grid) */}
+                              <div className="space-y-1.5">
+                                <span className="block text-[11px] font-semibold text-neutral-500">
+                                  Urutkan
+                                </span>
+                                <div className="grid grid-cols-2 gap-1.5">
+                                  {sortOptions.map((option) => {
+                                    const isSelected = sortBy === option.value;
+                                    return (
+                                      <button
+                                        key={option.value}
+                                        type="button"
+                                        onClick={() => onChangeSort(option.value)}
+                                        className={`h-9 px-3 rounded-lg text-xs font-medium flex items-center justify-between gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                                          isSelected
+                                            ? 'bg-neutral-900 text-white font-semibold'
+                                            : 'bg-neutral-50 text-neutral-700 border border-neutral-200/80 hover:border-neutral-300 hover:bg-neutral-100/70'
+                                        }`}
+                                      >
+                                        <span className="truncate">{option.label}</span>
+                                        {isSelected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+
+                              {/* 2. Quick Toggles & Store Directory */}
+                              {(onToggleOnlyAvailable || onToggleFollowingOnly || onOpenSellerDirectory) && (
+                                <div className="pt-3 border-t border-neutral-100 space-y-1.5">
+                                  <span className="block text-[11px] font-semibold text-neutral-500">
+                                    Tampilkan
+                                  </span>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {onToggleOnlyAvailable && (
+                                      <button
+                                        type="button"
+                                        onClick={onToggleOnlyAvailable}
+                                        aria-pressed={onlyAvailable}
+                                        className={`h-8 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                                          onlyAvailable
+                                            ? 'bg-emerald-50 border-emerald-300 text-emerald-800 font-semibold'
+                                            : 'bg-white border-neutral-200 text-neutral-700 hover:border-neutral-400'
+                                        }`}
+                                      >
+                                        <Check className={`w-3.5 h-3.5 shrink-0 ${onlyAvailable ? 'text-emerald-600' : 'text-neutral-400'}`} />
+                                        <span>Tersedia saja</span>
+                                      </button>
+                                    )}
+
+                                    {onToggleFollowingOnly && (
+                                      <button
+                                        type="button"
+                                        onClick={onToggleFollowingOnly}
+                                        aria-pressed={isFollowingOnly}
+                                        className={`h-8 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                                          isFollowingOnly
+                                            ? 'bg-red-50 border-red-300 text-red-700 font-semibold'
+                                            : 'bg-white border-neutral-200 text-neutral-700 hover:border-neutral-400'
+                                        }`}
+                                      >
+                                        <UserCheck className={`w-3.5 h-3.5 shrink-0 ${isFollowingOnly ? 'text-red-600' : 'text-neutral-400'}`} />
+                                        <span>Diikuti ({followingCount})</span>
+                                      </button>
+                                    )}
+
+                                    {onOpenSellerDirectory && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setIsOpen(false);
+                                          onOpenSellerDirectory();
+                                        }}
+                                        className="h-8 px-2.5 rounded-lg border border-neutral-200 bg-white hover:border-neutral-400 text-xs font-medium text-neutral-700 hover:text-neutral-900 inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                                      >
+                                        <Users className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
+                                        <span>Toko &amp; User</span>
+                                        <ChevronRight className="w-3 h-3 text-neutral-400 shrink-0" />
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+
+                              {/* 3. Category & City */}
+                              <div className="pt-3 border-t border-neutral-100 space-y-2.5">
+                                <div className="grid grid-cols-2 gap-2">
+                                  <div>
+                                    <label
+                                      htmlFor="catalog-category-filter"
+                                      className="block text-[11px] font-semibold text-neutral-500 mb-1"
+                                    >
+                                      Kategori
+                                    </label>
+                                    <select
+                                      id="catalog-category-filter"
+                                      value={selectedCategory}
+                                      onChange={(e) => onChangeCategory(e.target.value as 'Semua' | ProductCategory)}
+                                      className="w-full h-9 bg-white border border-neutral-200 rounded-lg px-2.5 text-xs font-medium text-neutral-800 focus:outline-none focus:border-neutral-900 cursor-pointer truncate"
+                                    >
+                                      <option value="Semua">Semua Kategori</option>
+                                      <optgroup label="Fashion">
+                                        {fashionCategories.map((cat) => (
+                                          <option key={cat} value={cat}>
+                                            {getCategorySpec(cat).label}
+                                          </option>
+                                        ))}
+                                      </optgroup>
+                                      <optgroup label="Elektronik, Hobi &amp; Umum">
+                                        {generalCategories.map((cat) => (
+                                          <option key={cat} value={cat}>
+                                            {getCategorySpec(cat).label}
+                                          </option>
+                                        ))}
+                                      </optgroup>
+                                    </select>
+                                  </div>
+
+                                  <div>
+                                    <label
+                                      htmlFor="catalog-city-filter"
+                                      className="block text-[11px] font-semibold text-neutral-500 mb-1"
+                                    >
+                                      Kota Asal
+                                    </label>
+                                    <div className="relative flex items-center">
+                                      <MapPin className="w-3.5 h-3.5 text-neutral-400 absolute left-2.5 pointer-events-none" />
+                                      <select
+                                        id="catalog-city-filter"
+                                        value={selectedCity}
+                                        onChange={(e) => onChangeCity(e.target.value)}
+                                        className="w-full h-9 bg-white border border-neutral-200 rounded-lg pl-7 pr-6 text-xs font-medium text-neutral-800 focus:outline-none focus:border-neutral-900 cursor-pointer appearance-none truncate bg-[url('data:image/svg+xml;charset=US-ASCII,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22292.4%22%20height%3D%22292.4%22%3E%3Cpath%20fill%3D%22%23666666%22%20d%3D%22M287%2069.4a17.6%2017.6%200%200%200-13-5.4H18.4c-5%200-9.3%201.8-12.9%205.4A17.6%2017.6%200%200%200%200%2082.2c0%205%201.8%209.3%205.4%2012.9l128%20127.9c3.6%203.6%207.8%205.4%2012.8%205.4s9.2-1.8%2012.8-5.4L287%2095c3.5-3.5%205.4-7.8%205.4-12.8%200-5-1.9-9.2-5.5-12.8z%22%2F%3E%3C%2Fsvg%3E')] bg-[length:8px_8px] bg-[right_10px_center] bg-no-repeat"
+                                      >
+                                        {availableCities.map((city) => (
+                                          <option key={city} value={city}>
+                                            {city}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                  </div>
+                                </div>
+
+                                {selectedCategorySpec && onChangeSubCategory && (
+                                  <div>
+                                    <label
+                                      htmlFor="catalog-subcategory-filter"
+                                      className="block text-[11px] font-semibold text-neutral-500 mb-1"
+                                    >
+                                      Sub-Kategori
+                                    </label>
+                                    <select
+                                      id="catalog-subcategory-filter"
+                                      value={selectedSubCategory}
+                                      onChange={(e) => onChangeSubCategory(e.target.value)}
+                                      className="w-full h-9 bg-white border border-neutral-200 rounded-lg px-2.5 text-xs font-medium text-neutral-800 focus:outline-none focus:border-neutral-900 cursor-pointer"
+                                    >
+                                      <option value="Semua">Semua {selectedCategorySpec.label}</option>
+                                      {selectedCategorySpec.subCategories.map((sub) => (
+                                        <option key={sub} value={sub}>
+                                          {sub}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Right Column: Kondisi, Gender, Rentang Harga, Ukuran */}
+                            <div className="space-y-3.5 pt-3 border-t border-neutral-100 md:pt-0 md:border-t-0 md:border-l md:pl-6">
+                              {/* 4. Condition & Gender */}
+                              <div className="space-y-2.5">
+                                <div className="space-y-1">
+                                  <span className="block text-[11px] font-semibold text-neutral-500">
+                                    Kondisi
+                                  </span>
+                                  <div className="grid grid-cols-3 gap-1 p-1 bg-neutral-100 rounded-lg border border-neutral-200/60">
+                                    {(['Semua', 'Baru', 'Pre-loved'] as const).map((cond) => (
+                                      <button
+                                        key={cond}
+                                        type="button"
+                                        onClick={() => onChangeCondition(cond)}
+                                        className={`h-7 px-2 rounded-md text-[11px] font-medium transition-all cursor-pointer whitespace-nowrap ${
+                                          selectedCondition === cond
+                                            ? 'bg-white text-neutral-900 font-semibold shadow-2xs'
+                                            : 'text-neutral-600 hover:text-neutral-900'
+                                        }`}
+                                      >
+                                        {cond}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+
+                                {supportsGenderFilter && (
+                                  <div className="space-y-1">
+                                    <span className="block text-[11px] font-semibold text-neutral-500">
+                                      Gender
+                                    </span>
+                                    <div className="grid grid-cols-4 gap-1 p-1 bg-neutral-100 rounded-lg border border-neutral-200/60">
+                                      {(['Semua', ...GENDER_OPTIONS] as const).map((g) => (
+                                        <button
+                                          key={g}
+                                          type="button"
+                                          onClick={() => onChangeGender(g)}
+                                          className={`h-7 px-1.5 rounded-md text-[11px] font-medium transition-all cursor-pointer whitespace-nowrap ${
+                                            selectedGender === g
+                                              ? 'bg-white text-neutral-900 font-semibold shadow-2xs'
+                                              : 'text-neutral-600 hover:text-neutral-900'
+                                          }`}
+                                        >
+                                          {g}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+
+                              {/* 5. Price Range */}
+                              <div className="pt-3 border-t border-neutral-100 space-y-2">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-[11px] font-semibold text-neutral-500">
+                                    Rentang Harga (Rp)
+                                  </span>
+                                  {hasPriceFilter && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onChangePriceRange('', '')}
+                                      className="text-[11px] font-medium text-neutral-500 hover:text-neutral-900 underline cursor-pointer"
+                                    >
+                                      Hapus
+                                    </button>
+                                  )}
+                                </div>
+                                <div className="grid grid-cols-2 gap-2">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    inputMode="numeric"
+                                    placeholder="Min Rp"
+                                    value={minPrice}
+                                    onChange={(e) => onChangePriceRange(e.target.value, maxPrice)}
+                                    className="w-full h-9 px-2.5 bg-white border border-neutral-200 rounded-lg text-xs text-neutral-900 tabular-nums placeholder:text-neutral-400 focus:outline-none focus:border-neutral-900"
+                                  />
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    inputMode="numeric"
+                                    placeholder="Max Rp"
+                                    value={maxPrice}
+                                    onChange={(e) => onChangePriceRange(minPrice, e.target.value)}
+                                    className="w-full h-9 px-2.5 bg-white border border-neutral-200 rounded-lg text-xs text-neutral-900 tabular-nums placeholder:text-neutral-400 focus:outline-none focus:border-neutral-900"
+                                  />
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {PRICE_PRESETS.map((preset) => {
+                                    const presetMin = preset.min ? String(preset.min) : '';
+                                    const presetMax = preset.max ? String(preset.max) : '';
+                                    const isPresetActive = minPrice === presetMin && maxPrice === presetMax;
+                                    return (
+                                      <button
+                                        key={preset.id}
+                                        type="button"
+                                        onClick={() =>
+                                          isPresetActive
+                                            ? onChangePriceRange('', '')
+                                            : onChangePriceRange(presetMin, presetMax)
+                                        }
+                                        className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer tabular-nums ${
+                                          isPresetActive
+                                            ? 'bg-neutral-900 text-white border-neutral-900'
+                                            : 'bg-neutral-50 text-neutral-600 border-neutral-200/80 hover:border-neutral-400'
+                                        }`}
+                                      >
+                                        {preset.label}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+
+                              {/* 6. Dynamic Sizes */}
+                              {supportsSizeFilter && availableSizes.length > 0 && (
+                                <div className="pt-3 border-t border-neutral-100 space-y-1.5">
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-[11px] font-semibold text-neutral-500">
+                                      {activeSizeLabel} {selectedSizes.length > 0 ? `(${selectedSizes.length})` : ''}
+                                    </span>
+                                    {selectedSizes.length > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={onClearSizes}
+                                        className="text-[11px] font-medium text-neutral-500 hover:text-neutral-900 underline cursor-pointer"
+                                      >
+                                        Hapus ukuran
+                                      </button>
+                                    )}
+                                  </div>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {availableSizes.map((size) => {
+                                      const isSelected = selectedSizes.includes(size);
+                                      return (
+                                        <button
+                                          key={size}
+                                          type="button"
+                                          onClick={() => onToggleSize(size)}
+                                          className={`min-w-[34px] h-8 px-2.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer tabular-nums ${
+                                            isSelected
+                                              ? 'bg-neutral-900 text-white border-neutral-900'
+                                              : 'bg-white text-neutral-700 border-neutral-200 hover:border-neutral-400'
+                                          }`}
+                                        >
+                                          {size}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Anchored Footer Action */}
+                        <div className="shrink-0 px-4 sm:px-6 pt-2.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] md:pb-4 border-t border-neutral-100 bg-white flex items-center gap-2.5">
+                          {activeFilterCount > 0 && (
                             <button
                               type="button"
-                              onClick={onClearSizes}
-                              className="text-[11px] font-medium text-neutral-500 hover:text-neutral-900 underline cursor-pointer"
+                              onClick={onResetFilters}
+                              className="hidden md:inline-flex h-10 px-4 rounded-xl border border-neutral-200 hover:border-neutral-400 text-xs sm:text-sm font-medium text-neutral-700 hover:text-neutral-900 items-center justify-center transition-colors cursor-pointer"
                             >
-                              Hapus ukuran
+                              Reset
                             </button>
                           )}
+                          <button
+                            type="button"
+                            onClick={() => setIsOpen(false)}
+                            className="flex-1 h-10 px-4 bg-neutral-900 hover:bg-black text-white text-xs sm:text-sm font-semibold rounded-xl transition-colors cursor-pointer tabular-nums"
+                          >
+                            Tampilkan {resultCount} produk
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setIsOpen(false)}
+                            className="md:hidden w-10 h-10 shrink-0 rounded-xl bg-neutral-100 hover:bg-neutral-200 active:scale-95 text-neutral-700 flex items-center justify-center transition-all cursor-pointer"
+                            aria-label="Tutup panel filter"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
                         </div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {availableSizes.map((size) => {
-                            const isSelected = selectedSizes.includes(size);
-                            return (
-                              <button
-                                key={size}
-                                type="button"
-                                onClick={() => onToggleSize(size)}
-                                className={`min-w-[34px] h-8 px-2.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer tabular-nums ${
-                                  isSelected
-                                    ? 'bg-neutral-900 text-white border-neutral-900'
-                                    : 'bg-white text-neutral-700 border-neutral-200 hover:border-neutral-400'
-                                }`}
-                              >
-                                {size}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Anchored Footer Action */}
-                  <div className="shrink-0 px-4 pt-2.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] md:pb-3.5 border-t border-neutral-100 bg-white flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setIsOpen(false)}
-                      className="flex-1 h-10 px-4 bg-neutral-900 hover:bg-black text-white text-xs sm:text-sm font-semibold rounded-xl transition-colors cursor-pointer tabular-nums"
-                    >
-                      Tampilkan {resultCount} produk
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setIsOpen(false)}
-                      className="md:hidden w-10 h-10 shrink-0 rounded-xl bg-neutral-100 hover:bg-neutral-200 active:scale-95 text-neutral-700 flex items-center justify-center transition-all cursor-pointer"
-                      aria-label="Tutup panel filter"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-                </motion.div>
-              </>
+                      </motion.div>
+                    </div>
+                  </>
+                )}
+              </AnimatePresence>,
+              document.body
             )}
-          </AnimatePresence>
         </div>
         </div>
       </div>

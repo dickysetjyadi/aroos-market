@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   X, Star, Check,
-  ThumbsUp, Plus, ChevronDown, ChevronLeft, ChevronRight,
+  Plus, ChevronDown, ChevronLeft, ChevronRight,
   MessageSquare, Camera, Maximize2, Sparkles, Search,
   Share2, UserPlus, UserCheck, Heart, Flag, ExternalLink, Tag
 } from 'lucide-react';
@@ -23,6 +23,7 @@ import {
 } from '../utils/motionPresets';
 import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 import { ProductPhotoZoomModal } from './ProductPhotoZoomModal';
+import { HelpfulReviewButton } from './HelpfulReviewButton';
 
 interface ProductDetailModalProps {
   product: Product | null;
@@ -38,6 +39,7 @@ interface ProductDetailModalProps {
   hasPendingPurchase?: boolean;
   helpfulVotedIds?: string[];
   onToggleHelpfulReview?: (reviewId: string) => void;
+  currentUserId?: string;
   currentUserName?: string;
   currentUserCity?: string;
   onRequireAuthForReview?: () => void;
@@ -66,6 +68,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   hasPendingPurchase = false,
   helpfulVotedIds = [],
   onToggleHelpfulReview,
+  currentUserId,
   currentUserName = '',
   currentUserCity = 'Jakarta',
   onRequireAuthForReview,
@@ -1353,23 +1356,13 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                     )}
 
                     <div className="flex items-center gap-1 pt-1">
-                      {(() => {
-                        const isHelpfulVoted = helpfulVotedIds.includes(review.id);
-                        return (
-                          <button
-                            type="button"
-                            onClick={() => onToggleHelpfulReview?.(review.id)}
-                            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
-                              isHelpfulVoted
-                                ? 'bg-neutral-900 text-white'
-                                : 'text-neutral-500 hover:text-neutral-900 hover:bg-neutral-100'
-                            }`}
-                          >
-                            <ThumbsUp className={`w-3 h-3 ${isHelpfulVoted ? 'fill-white' : ''}`} />
-                            <span>Membantu ({review.helpfulCount})</span>
-                          </button>
-                        );
-                      })()}
+                      <HelpfulReviewButton
+                        review={review}
+                        isRegistered={isRegistered}
+                        currentUserId={currentUserId}
+                        helpfulVotedIds={helpfulVotedIds}
+                        onToggleHelpful={onToggleHelpfulReview}
+                      />
                     </div>
                   </div>
                 ))

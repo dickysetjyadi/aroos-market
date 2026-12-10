@@ -49,6 +49,34 @@ function formatReviewFirestoreError(err: unknown): Error {
   return new Error(raw || 'Gagal menyimpan ulasan ke server. Silakan coba lagi.');
 }
 
+const LEGACY_MOCK_REVIEW_IDS = new Set([
+  'rev-01',
+  'rev-02',
+  'rev-03',
+  'rev-04',
+  'rev-05',
+  'rev-06',
+  'rev-07',
+]);
+
+const LEGACY_MOCK_PRODUCT_IDS = new Set([
+  'prod-001',
+  'prod-002',
+  'prod-003',
+  'prod-004',
+  'prod-005',
+  'prod-006',
+  'prod-007',
+]);
+
+function isLegacyMockReview(review: Review): boolean {
+  if (!review || !review.id) return true;
+  return (
+    LEGACY_MOCK_REVIEW_IDS.has(review.id) ||
+    LEGACY_MOCK_PRODUCT_IDS.has(review.productId)
+  );
+}
+
 function normalizeReviewImages(review: Review): Review {
   if (!Array.isArray(review.images) || review.images.length === 0) return review;
   return {
@@ -62,7 +90,12 @@ export function getLocalReviews(): Review[] {
     const raw = localStorage.getItem(LOCAL_REVIEWS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.map(normalizeReviewImages) : [];
+    if (!Array.isArray(parsed)) return [];
+    const filtered = parsed.filter((r) => !isLegacyMockReview(r)).map(normalizeReviewImages);
+    if (filtered.length !== parsed.length) {
+      saveLocalReviews(filtered);
+    }
+    return filtered;
   } catch {
     return [];
   }
@@ -98,7 +131,19 @@ export async function createReviewInFirestore(review: Review): Promise<Review> {
     fitFeedback: review.fitFeedback || 'Pas',
     verifiedPurchase: Boolean(review.verifiedPurchase),
     date: String(review.date || 'Hari ini').slice(0, 64),
-    helpfulCount: Math.max(0, Number(review.helpfulCount) || 1),
+    helpfulCount: Math.max(0, Number(review.helpfulCount ?? 0) || 0),
+    helpfulVoterIds: Array.isArray(review.helpfulVoterIds)
+      ? review.helpfulVoterIds
+          .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+          .map((v) => v.trim().slice(0, 128))
+          .slice(0, 200)
+      : undefined,
+    helpfulVoterNames: Array.isArray(review.helpfulVoterNames)
+      ? review.helpfulVoterNames
+          .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+          .map((v) => v.trim().slice(0, 100))
+          .slice(0, 200)
+      : undefined,
     images: safeImages,
     userStats: review.userStats ? String(review.userStats).slice(0, 100) : undefined,
     createdAtIso: review.createdAtIso || new Date().toISOString(),
@@ -127,14 +172,84 @@ export async function deleteReviewFromFirestore(reviewId: string): Promise<void>
 
 export async function incrementReviewHelpfulTransaction(
   reviewId: string,
-  delta: 1 | -1 = 1
-): Promise<number> {
+  delta: 1 | -1 = 1,
+  voter?: { userId: string; userName: string }
+): Promise<{
+  helpfulCount: number;
+  helpfulVoterIds: string[];
+  helpfulVoterNames: string[];
+}> {
   const localItem = getLocalReviews().find((r) => r.id === reviewId);
-  const optimistic = Math.max(0, (localItem?.helpfulCount ?? 1) + delta);
+  const existingLocalIds = Array.isArray(localItem?.helpfulVoterIds)
+    ? localItem.helpfulVoterIds.filter((v): v is string => typeof v === 'string')
+    : [];
+  const existingLocalNames = Array.isArray(localItem?.helpfulVoterNames)
+    ? localItem.helpfulVoterNames.filter((v): v is string => typeof v === 'string')
+    : [];
+  const voterId = voter?.userId?.trim().slice(0, 128) || '';
+  const voterName = (voter?.userName || 'Pengguna AROOS').trim().slice(0, 100) || 'Pengguna AROOS';
+
+  const computeNext = (
+    currentCount: number,
+    currentIds: string[],
+    currentNames: string[]
+  ) => {
+    const cleanIds = currentIds.filter((v): v is string => typeof v === 'string' && v.length > 0);
+    const cleanNames = currentNames.filter((v): v is string => typeof v === 'string' && v.length > 0);
+
+    if (!voterId) {
+      return {
+        helpfulCount: Math.max(0, currentCount + delta),
+        helpfulVoterIds: cleanIds.slice(0, 200),
+        helpfulVoterNames: cleanNames.slice(0, 200),
+      };
+    }
+
+    const idx = cleanIds.indexOf(voterId);
+    if (delta === -1) {
+      if (idx > -1) {
+        const nextIds = cleanIds.filter((_, i) => i !== idx);
+        const nextNames = cleanNames.filter((_, i) => i !== idx);
+        return {
+          helpfulCount: Math.max(nextIds.length, Math.max(0, currentCount - 1)),
+          helpfulVoterIds: nextIds,
+          helpfulVoterNames: nextNames,
+        };
+      }
+      return {
+        helpfulCount: Math.max(cleanIds.length, Math.max(0, currentCount - 1)),
+        helpfulVoterIds: cleanIds,
+        helpfulVoterNames: cleanNames,
+      };
+    }
+
+    if (idx > -1) {
+      const nextNames = cleanNames.map((n, i) => (i === idx ? voterName : n));
+      return {
+        helpfulCount: Math.max(cleanIds.length, currentCount),
+        helpfulVoterIds: cleanIds,
+        helpfulVoterNames: nextNames,
+      };
+    }
+
+    const nextIds = [...cleanIds, voterId].slice(-200);
+    const nextNames = [...cleanNames, voterName].slice(-200);
+    return {
+      helpfulCount: Math.max(nextIds.length, Math.max(0, currentCount) + 1),
+      helpfulVoterIds: nextIds,
+      helpfulVoterNames: nextNames,
+    };
+  };
+
+  const optimistic = computeNext(
+    Math.max(0, Number(localItem?.helpfulCount ?? 0) || 0),
+    existingLocalIds,
+    existingLocalNames
+  );
 
   try {
     const docRef = doc(db, 'reviews', reviewId);
-    const nextCount = await runTransaction(
+    const result = await runTransaction(
       db,
       async (tx) => {
         const snap = await tx.get(docRef);
@@ -143,18 +258,31 @@ export async function incrementReviewHelpfulTransaction(
         }
         const data = snap.data() as Review;
         const current = Math.max(0, Number(data.helpfulCount) || 0);
-        const computed = Math.max(0, current + delta);
-        tx.update(docRef, { helpfulCount: computed });
-        return computed;
+        const currentIds = Array.isArray(data.helpfulVoterIds) ? data.helpfulVoterIds : [];
+        const currentNames = Array.isArray(data.helpfulVoterNames) ? data.helpfulVoterNames : [];
+        const nextState = computeNext(current, currentIds, currentNames);
+        tx.update(docRef, {
+          helpfulCount: nextState.helpfulCount,
+          helpfulVoterIds: nextState.helpfulVoterIds,
+          helpfulVoterNames: nextState.helpfulVoterNames,
+        });
+        return nextState;
       },
       FIRESTORE_TX_TWO_ATTEMPTS
     );
 
     const updatedLocal = getLocalReviews().map((r) =>
-      r.id === reviewId ? { ...r, helpfulCount: nextCount } : r
+      r.id === reviewId
+        ? {
+            ...r,
+            helpfulCount: result.helpfulCount,
+            helpfulVoterIds: result.helpfulVoterIds,
+            helpfulVoterNames: result.helpfulVoterNames,
+          }
+        : r
     );
     saveLocalReviews(updatedLocal);
-    return nextCount;
+    return result;
   } catch (err) {
     handleFirestoreWriteError(err);
     throw formatReviewFirestoreError(err);
@@ -176,7 +304,10 @@ export function subscribeToLiveReviews(
         const list: Review[] = [];
         snapshot.forEach((docSnap) => {
           const data = docSnap.data() as Review;
-          list.push(normalizeReviewImages({ ...data, id: docSnap.id }));
+          const item = { ...data, id: docSnap.id };
+          if (!isLegacyMockReview(item)) {
+            list.push(normalizeReviewImages(item));
+          }
         });
         const sorted = sortReviews(list);
         saveLocalReviews(sorted);

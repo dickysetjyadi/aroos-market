@@ -223,6 +223,8 @@
         "verifiedPurchase": { "type": "boolean" },
         "date": { "type": "string", "maxLength": 64 },
         "helpfulCount": { "type": "number" },
+        "helpfulVoterIds": { "type": "array" },
+        "helpfulVoterNames": { "type": "array" },
         "images": { "type": "array" },
         "userStats": { "type": "string", "maxLength": 100 },
         "createdAtIso": { "type": "string", "maxLength": 64 }

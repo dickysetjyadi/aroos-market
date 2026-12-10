@@ -1101,6 +1101,8 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         averageRating={combinedAverageRating}
         onToggleHelpful={onToggleHelpful}
         helpfulVotedIds={helpfulVotedIds}
+        isRegistered={userProfile.isRegistered}
+        currentUserId={userProfile.id}
       />
     </div>
   );

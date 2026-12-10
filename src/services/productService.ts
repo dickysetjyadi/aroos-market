@@ -101,8 +101,21 @@ export const FASHION_IMAGE_PRESETS = [
   },
 ];
 
+const LEGACY_MOCK_PRODUCT_IDS = new Set([
+  'prod-001',
+  'prod-002',
+  'prod-003',
+  'prod-004',
+  'prod-005',
+  'prod-006',
+  'prod-007',
+]);
+
 function isTestOrDiagnosticProduct(product: Product): boolean {
   if (!product || !product.id) return true;
+  if (LEGACY_MOCK_PRODUCT_IDS.has(product.id) || product.sku === DELETED_BASE_SKU) {
+    return true;
+  }
   const idLower = product.id.toLowerCase();
   const nameLower = (product.name || '').toLowerCase();
   const brandLower = (product.brand || '').toLowerCase();
@@ -122,17 +135,17 @@ function isTestOrDiagnosticProduct(product: Product): boolean {
 export function getLocalProducts(): Product[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return INITIAL_PRODUCTS;
+    if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed) && parsed.length > 0) {
       const merged = mergeWithBaseCatalog(parsed);
       saveLocalProducts(merged);
-      return merged.length > 0 ? merged : INITIAL_PRODUCTS;
+      return merged;
     }
   } catch {
     // fallback
   }
-  return INITIAL_PRODUCTS;
+  return [];
 }
 
 /**
@@ -195,29 +208,14 @@ function formatProductFirestoreError(err: unknown): Error {
 }
 
 /**
- * Merge authoritative Firestore products with base catalog defaults.
- * Custom seller listings NOT present in Firestore are NOT resurrected from localStorage,
- * ensuring deletions and new listings align identically across iOS, Safari, and Chrome.
+ * Merge authoritative Firestore products and exclude legacy mock/testing items
+ * so all devices see only real live seller listings.
  */
 function mergeWithBaseCatalog(firestoreProducts: Product[]): Product[] {
-  const baseIds = new Set(INITIAL_PRODUCTS.map((bp) => bp.id));
   const mergedMap = new Map<string, Product>();
 
-  // 1. Seed base catalog defaults (unless marked deleted in Firestore)
-  INITIAL_PRODUCTS.forEach((bp) => {
-    mergedMap.set(bp.id, {
-      ...bp,
-      isActive: bp.isActive !== false,
-    });
-  });
-
-  // 2. Apply authoritative Firestore products
   firestoreProducts.forEach((fp) => {
     if (!fp || !fp.id || isTestOrDiagnosticProduct(fp)) return;
-    if (fp.sku === DELETED_BASE_SKU && baseIds.has(fp.id)) {
-      mergedMap.delete(fp.id);
-      return;
-    }
     clearProductDeleted(fp.id);
     const resolvedImage = resolveBundledAssetUrl(fp.image) || fp.image;
     const resolvedImages = fp.images ? resolveBundledAssetList(fp.images) : fp.images;
@@ -229,13 +227,9 @@ function mergeWithBaseCatalog(firestoreProducts: Product[]): Product[] {
     });
   });
 
-  // Keep newest custom items before base items
   const allItems = Array.from(mergedMap.values());
-  const customItems = allItems.filter((p) => !baseIds.has(p.id));
-  const baseItems = allItems.filter((p) => baseIds.has(p.id));
-  customItems.sort((a, b) => (b.createdAt || b.id).localeCompare(a.createdAt || a.id));
-
-  return [...customItems, ...baseItems];
+  allItems.sort((a, b) => (b.createdAt || b.id).localeCompare(a.createdAt || a.id));
+  return allItems;
 }
 
 /**

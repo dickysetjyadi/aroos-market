@@ -16,7 +16,7 @@ import {
   LoginLogEntry, UserPresence, UserReport,
 } from './types';
 import { 
-  INITIAL_PRODUCTS, INITIAL_ORDERS, 
+  INITIAL_ORDERS, 
   INITIAL_NOTIFICATIONS, INITIAL_CHAT_CONVERSATIONS
 } from './data/mockData';
 import { 
@@ -287,7 +287,11 @@ import {
   saveConversationInFirestore,
   updateConversationInFirestore,
   sendChatMessageInFirestore,
+  clearChatSession,
+  checkChatSessionStatus,
+  establishFirebaseChatSession,
 } from './services/chatService';
+import { auth, logOut } from './lib/firebase';
 import {
   createReviewInFirestore,
   getLocalReviews,
@@ -1185,6 +1189,15 @@ export default function App() {
       return;
     }
 
+    void checkChatSessionStatus().then((ok) => {
+      if (!ok && auth.currentUser) {
+        void establishFirebaseChatSession({
+          name: activeProfile.name,
+          brandName: activeProfile.brandName,
+        });
+      }
+    });
+
     const computeTotalUnread = (convs: typeof INITIAL_CHAT_CONVERSATIONS, profileSnap: UserProfile) => {
       const localMsgs = getLocalMessagesMap();
       return convs.reduce((sum, conv) => {
@@ -1584,6 +1597,8 @@ export default function App() {
     if (currentUserAccount?.id) {
       void updateUserPresence(currentUserAccount.id, false);
     }
+    void clearChatSession();
+    void logOut().catch(() => {});
     currentUserAccountRef.current = null;
     setCurrentUserAccountState(null);
     setCurrentUserAccount(null);
@@ -2695,7 +2710,9 @@ export default function App() {
       ...newReviewData,
       id: `rev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       date: 'Hari ini',
-      helpfulCount: 1,
+      helpfulCount: 0,
+      helpfulVoterIds: [],
+      helpfulVoterNames: [],
       verifiedPurchase: true,
       buyerId: userProfile.id,
       authorAvatar: userProfile.avatarUrl,
@@ -2716,27 +2733,63 @@ export default function App() {
   };
 
   const handleToggleHelpfulReview = async (reviewId: string) => {
-    const alreadyVoted = helpfulVotedIds.includes(reviewId);
+    if (!userProfile.isRegistered || !userProfile.id) return;
+    const voterId = userProfile.id;
+    const voterName = (userProfile.name || 'Pengguna AROOS').trim().slice(0, 100) || 'Pengguna AROOS';
+    const targetReview = reviews.find((r) => r.id === reviewId);
+    const alreadyVoted =
+      helpfulVotedIds.includes(reviewId) ||
+      Boolean(targetReview?.helpfulVoterIds?.includes(voterId));
     const delta: 1 | -1 = alreadyVoted ? -1 : 1;
     const prevVotes = helpfulVotedIds;
     const prevReviews = reviews;
 
     const nextVotes = alreadyVoted
       ? prevVotes.filter((id) => id !== reviewId)
-      : [...prevVotes, reviewId];
+      : Array.from(new Set([...prevVotes, reviewId]));
     setHelpfulVotedIds(nextVotes);
     setReviews((prev) =>
-      prev.map((r) =>
-        r.id === reviewId
-          ? { ...r, helpfulCount: Math.max(0, (Number(r.helpfulCount) || 0) + delta) }
-          : r
-      )
+      prev.map((r) => {
+        if (r.id !== reviewId) return r;
+        const currIds = Array.isArray(r.helpfulVoterIds) ? r.helpfulVoterIds : [];
+        const currNames = Array.isArray(r.helpfulVoterNames) ? r.helpfulVoterNames : [];
+        const existingIdx = currIds.indexOf(voterId);
+        let nextIds = currIds;
+        let nextNames = currNames;
+        if (alreadyVoted) {
+          if (existingIdx > -1) {
+            nextIds = currIds.filter((_, i) => i !== existingIdx);
+            nextNames = currNames.filter((_, i) => i !== existingIdx);
+          }
+        } else if (existingIdx === -1) {
+          nextIds = [...currIds, voterId].slice(-200);
+          nextNames = [...currNames, voterName].slice(-200);
+        }
+        return {
+          ...r,
+          helpfulCount: Math.max(nextIds.length, Math.max(0, (Number(r.helpfulCount) || 0) + delta)),
+          helpfulVoterIds: nextIds,
+          helpfulVoterNames: nextNames,
+        };
+      })
     );
 
     try {
-      const serverCount = await incrementReviewHelpfulTransaction(reviewId, delta);
+      const serverResult = await incrementReviewHelpfulTransaction(reviewId, delta, {
+        userId: voterId,
+        userName: voterName,
+      });
       setReviews((prev) =>
-        prev.map((r) => (r.id === reviewId ? { ...r, helpfulCount: serverCount } : r))
+        prev.map((r) =>
+          r.id === reviewId
+            ? {
+                ...r,
+                helpfulCount: serverResult.helpfulCount,
+                helpfulVoterIds: serverResult.helpfulVoterIds,
+                helpfulVoterNames: serverResult.helpfulVoterNames,
+              }
+            : r
+        )
       );
     } catch {
       setHelpfulVotedIds(prevVotes);
@@ -4181,6 +4234,7 @@ export default function App() {
               )}
               helpfulVotedIds={helpfulVotedIds}
               onToggleHelpfulReview={handleToggleHelpfulReview}
+              currentUserId={userProfile.id}
               currentUserName={userProfile.name}
               currentUserCity={userProfile.buyerProfile?.city || userProfile.brandCity || 'Jakarta'}
               onRequireAuthForReview={() => {

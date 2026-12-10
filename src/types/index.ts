@@ -84,6 +84,8 @@ export interface Review {
   verifiedPurchase: boolean;
   date: string;
   helpfulCount: number;
+  helpfulVoterIds?: string[];
+  helpfulVoterNames?: string[];
   images?: string[];
   userStats?: string;
   createdAtIso?: string;

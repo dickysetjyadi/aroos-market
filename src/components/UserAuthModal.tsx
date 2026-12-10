@@ -11,12 +11,18 @@ import {
   isValidEmailFormat,
 } from '../utils/userDb';
 import {
+  fetchUserByIdFromFirestore,
   findUserInDatabase,
   isEmailRegistered,
   registerUserWithEmail,
   resetUserPasswordByIdentity,
   saveUserToFirestore,
 } from '../services/phoneAuthService';
+import { signInWithGoogle } from '../lib/firebase';
+import {
+  establishFirebaseChatSession,
+  establishPasswordChatSession,
+} from '../services/chatService';
 import {
   hashPassword,
   isHashedPassword,
@@ -91,6 +97,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [registerError, setRegisterError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
 
   // Sync mode when modal opens
   useEffect(() => {
@@ -132,6 +139,150 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
         onClose();
       }, 900);
     }, 700);
+  };
+
+  const handleGoogleAuth = async () => {
+    setLoginError('');
+    setRegisterError('');
+    setIsGoogleLoading(true);
+    try {
+      const cred = await signInWithGoogle();
+      const fbUser = cred.user;
+      const normalizedGoogleEmail = normalizeEmail(fbUser.email || '');
+      let existing = await fetchUserByIdFromFirestore(fbUser.uid);
+      if (!existing && normalizedGoogleEmail) {
+        existing = await findUserInDatabase(normalizedGoogleEmail);
+      }
+
+      if (existing) {
+        if (existing.accountStatus === 'blocked') {
+          setLoginError(
+            `Akun Anda diblokir oleh admin${
+              existing.statusReason ? `: ${existing.statusReason}` : '.'
+            }`
+          );
+          setRegisterError(
+            `Akun Anda diblokir oleh admin${
+              existing.statusReason ? `: ${existing.statusReason}` : '.'
+            }`
+          );
+          return;
+        }
+        if (existing.accountStatus === 'banned') {
+          setLoginError(
+            `Akun Anda dibanned permanen${
+              existing.statusReason ? `: ${existing.statusReason}` : '.'
+            }`
+          );
+          setRegisterError(
+            `Akun Anda dibanned permanen${
+              existing.statusReason ? `: ${existing.statusReason}` : '.'
+            }`
+          );
+          return;
+        }
+
+        let finalExisting = existing;
+        if (!finalExisting.avatarUrl && fbUser.photoURL) {
+          finalExisting = { ...finalExisting, avatarUrl: fbUser.photoURL };
+          void saveUserToFirestore(finalExisting).catch(() => {});
+        }
+        await establishFirebaseChatSession({
+          name: finalExisting.name,
+          brandName: finalExisting.sellerProfile?.brandName,
+        });
+        setCurrentUserAccount(finalExisting);
+        void recordAuthTelemetryLog({
+          userId: finalExisting.id,
+          userName: finalExisting.name,
+          userEmail: finalExisting.email,
+          action: 'login',
+          fallbackCity:
+            finalExisting.buyerProfile?.city ||
+            finalExisting.sellerProfile?.brandCity ||
+            'Indonesia',
+        });
+        startSuccessTransition(finalExisting);
+        return;
+      }
+
+      const today = new Date().toISOString().split('T')[0];
+      const fallbackName = (
+        fbUser.displayName ||
+        (normalizedGoogleEmail ? normalizedGoogleEmail.split('@')[0] : '') ||
+        'Pengguna AROOS'
+      )
+        .trim()
+        .slice(0, 80);
+
+      const googleDraft: UserAccount = {
+        id: fbUser.uid,
+        name: fallbackName,
+        email: normalizedGoogleEmail.slice(0, 120),
+        phone: (fbUser.phoneNumber || '').slice(0, 30),
+        avatarUrl: fbUser.photoURL || '',
+        roles: ['buyer', 'seller'],
+        activeRole: 'buyer',
+        buyerProfile: {
+          city: 'Jakarta Selatan',
+          address: '',
+          postalCode: '',
+          totalOrdersCount: 0,
+        },
+        sellerProfile: {
+          brandName: fallbackName,
+          brandCity: 'Jakarta Selatan',
+          planId: 'starter',
+          registeredAt: today,
+          verifiedBrand: true,
+        },
+        createdAt: today,
+      };
+
+      let savedAccount = googleDraft;
+      try {
+        savedAccount = await registerUserWithEmail(googleDraft, { skipEmailCheck: true });
+      } catch {
+        try {
+          savedAccount = await saveUserToFirestore(googleDraft);
+        } catch {}
+      }
+
+      await establishFirebaseChatSession({
+        name: savedAccount.name,
+        brandName: savedAccount.sellerProfile?.brandName,
+      });
+      setCurrentUserAccount(savedAccount);
+      void recordAuthTelemetryLog({
+        userId: savedAccount.id,
+        userName: savedAccount.name,
+        userEmail: savedAccount.email,
+        action: 'register',
+        fallbackCity: 'Jakarta Selatan',
+      });
+      startSuccessTransition(savedAccount);
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || '';
+      const rawMsg = err instanceof Error ? err.message : String(err || '');
+      if (
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request' ||
+        code === 'auth/user-cancelled' ||
+        rawMsg.includes('auth/user-cancelled') ||
+        rawMsg.includes('auth/popup-closed-by-user') ||
+        rawMsg.includes('IdP denied access')
+      ) {
+        return;
+      }
+      const friendlyMsg =
+        code === 'auth/popup-blocked'
+          ? 'Popup login diblokir oleh browser. Izinkan popup lalu coba lagi.'
+          : 'Gagal masuk dengan Google. Silakan coba lagi.';
+      if (mode === 'register') setRegisterError(friendlyMsg);
+      else setLoginError(friendlyMsg);
+    } finally {
+      setIsGoogleLoading(false);
+    }
   };
 
   // Handle Login with Email or Full Name
@@ -233,6 +384,10 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
           void saveUserToFirestore(loggedInAccount).catch(() => {});
         }
         setCurrentUserAccount(loggedInAccount);
+        await establishPasswordChatSession(
+          loggedInAccount.email || trimmedInput,
+          loginPassword
+        );
         void recordAuthTelemetryLog({
           userId: loggedInAccount.id,
           userName: loggedInAccount.name,
@@ -452,6 +607,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
         skipEmailCheck: true,
       });
       setCurrentUserAccount(registeredAccount);
+      await establishPasswordChatSession(normalizedEmail, registerPassword);
       void recordAuthTelemetryLog({
         userId: registeredAccount.id,
         userName: registeredAccount.name,
@@ -700,7 +856,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                       <div className="pt-1">
                         <button
                           type="submit"
-                          disabled={isCheckingLogin}
+                          disabled={isCheckingLogin || isGoogleLoading}
                           className="w-full py-3 bg-neutral-900 hover:bg-black text-white font-semibold text-xs rounded-2xl shadow-xs transition-all active:scale-[0.98] flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
                         >
                           {isCheckingLogin ? (
@@ -712,6 +868,43 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                         </button>
                       </div>
                     </form>
+
+                    <div className="relative flex items-center py-0.5">
+                      <div className="flex-grow border-t border-neutral-200" />
+                      <span className="shrink mx-3 text-[11px] font-medium text-neutral-400">atau</span>
+                      <div className="flex-grow border-t border-neutral-200" />
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={isGoogleLoading || isCheckingLogin}
+                      onClick={handleGoogleAuth}
+                      className="w-full py-2.5 px-4 bg-white hover:bg-neutral-50 border border-neutral-200 text-neutral-800 font-semibold text-xs rounded-2xl shadow-2xs transition-all active:scale-[0.98] flex items-center justify-center gap-2.5 disabled:opacity-50 cursor-pointer"
+                    >
+                      {isGoogleLoading ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-neutral-500" />
+                      ) : (
+                        <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                          <path
+                            fill="#4285F4"
+                            d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                          />
+                          <path
+                            fill="#34A853"
+                            d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                          />
+                          <path
+                            fill="#FBBC05"
+                            d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                          />
+                          <path
+                            fill="#EA4335"
+                            d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                          />
+                        </svg>
+                      )}
+                      <span>{isGoogleLoading ? 'Menghubungkan Google...' : 'Lanjutkan dengan Google'}</span>
+                    </button>
 
                     {/* Switch to Register */}
                     <div className="text-center pt-1 text-xs text-neutral-600">
@@ -1047,7 +1240,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                       <div className="pt-2">
                         <button
                           type="submit"
-                          disabled={isSubmitting}
+                          disabled={isSubmitting || isGoogleLoading}
                           className="w-full py-3 bg-neutral-900 hover:bg-black text-white font-semibold text-xs rounded-2xl shadow-xs transition-all active:scale-[0.98] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                         >
                           {isSubmitting ? (
@@ -1064,6 +1257,43 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                         </button>
                       </div>
                     </form>
+
+                    <div className="relative flex items-center py-0.5">
+                      <div className="flex-grow border-t border-neutral-200" />
+                      <span className="shrink mx-3 text-[11px] font-medium text-neutral-400">atau</span>
+                      <div className="flex-grow border-t border-neutral-200" />
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={isGoogleLoading || isSubmitting}
+                      onClick={handleGoogleAuth}
+                      className="w-full py-2.5 px-4 bg-white hover:bg-neutral-50 border border-neutral-200 text-neutral-800 font-semibold text-xs rounded-2xl shadow-2xs transition-all active:scale-[0.98] flex items-center justify-center gap-2.5 disabled:opacity-50 cursor-pointer"
+                    >
+                      {isGoogleLoading ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-neutral-500" />
+                      ) : (
+                        <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                          <path
+                            fill="#4285F4"
+                            d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                          />
+                          <path
+                            fill="#34A853"
+                            d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                          />
+                          <path
+                            fill="#FBBC05"
+                            d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                          />
+                          <path
+                            fill="#EA4335"
+                            d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                          />
+                        </svg>
+                      )}
+                      <span>{isGoogleLoading ? 'Menghubungkan Google...' : 'Daftar dengan Google'}</span>
+                    </button>
 
                     {/* Switch to Login */}
                     <div className="text-center pt-1 text-xs text-neutral-600">

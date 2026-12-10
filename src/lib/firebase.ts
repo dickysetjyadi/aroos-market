@@ -1,5 +1,5 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
+import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
 import {
   getFirestore,
   initializeFirestore,
@@ -36,6 +36,16 @@ try {
 
 export const db = dbInstance; /* CRITICAL: The app will break without this line */
 export const auth = getAuth(app);
+export const googleAuthProvider = new GoogleAuthProvider();
+googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
+
+export async function signInWithGoogle() {
+  return signInWithPopup(auth, googleAuthProvider);
+}
+
+export async function logOut() {
+  return signOut(auth);
+}
 
 // Language config for SMS OTP (Indonesian)
 auth.useDeviceLanguage();

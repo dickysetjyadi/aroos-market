@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, Star, Check, Camera, Maximize2, ThumbsUp } from 'lucide-react';
+import { X, Star, Check, Camera, Maximize2 } from 'lucide-react';
 import { BuyerReview, Review } from '../types';
 import {
   AROOS_BACKDROP_TRANSITION,
@@ -8,6 +8,7 @@ import {
   AROOS_MODAL_VARIANTS,
 } from '../utils/motionPresets';
 import { useBodyScrollLock } from '../utils/useBodyScrollLock';
+import { HelpfulReviewButton } from './HelpfulReviewButton';
 
 interface StoreTestimonialsModalProps {
   isOpen: boolean;
@@ -19,6 +20,8 @@ interface StoreTestimonialsModalProps {
   averageRating: string;
   onToggleHelpful?: (reviewId: string) => void;
   helpfulVotedIds?: string[];
+  isRegistered?: boolean;
+  currentUserId?: string;
 }
 
 export const StoreTestimonialsModal: React.FC<StoreTestimonialsModalProps> = ({
@@ -31,6 +34,8 @@ export const StoreTestimonialsModal: React.FC<StoreTestimonialsModalProps> = ({
   averageRating,
   onToggleHelpful,
   helpfulVotedIds = [],
+  isRegistered = false,
+  currentUserId,
 }) => {
   const [filter, setFilter] = useState<'all' | 'seller' | 'buyer' | 'hit_run' | 'with_photo'>('all');
   useBodyScrollLock(isOpen);
@@ -387,23 +392,13 @@ export const StoreTestimonialsModal: React.FC<StoreTestimonialsModalProps> = ({
                         )}
 
                         <div className="pt-1">
-                          {(() => {
-                            const isVoted = helpfulVotedIds.includes(rev.id);
-                            return (
-                              <button
-                                type="button"
-                                onClick={() => onToggleHelpful?.(rev.id)}
-                                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
-                                  isVoted
-                                    ? 'bg-neutral-900 text-white'
-                                    : 'text-neutral-500 hover:text-neutral-900 hover:bg-neutral-100'
-                                }`}
-                              >
-                                <ThumbsUp className={`w-3 h-3 ${isVoted ? 'fill-white' : ''}`} />
-                                <span>Membantu ({rev.helpfulCount})</span>
-                              </button>
-                            );
-                          })()}
+                          <HelpfulReviewButton
+                            review={rev}
+                            isRegistered={isRegistered}
+                            currentUserId={currentUserId}
+                            helpfulVotedIds={helpfulVotedIds}
+                            onToggleHelpful={onToggleHelpful}
+                          />
                         </div>
                       </div>
                     );

@@ -464,7 +464,7 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
                   e.stopPropagation();
                   setIsPrelovedModalOpen(false);
                 }}
-                className="fixed inset-0 z-[110] bg-neutral-950/50 backdrop-blur-xs flex items-center justify-center p-4 select-none"
+                className="fixed inset-0 z-[110] bg-neutral-950/45 backdrop-blur-[3px] flex items-center justify-center p-4 select-none"
                 role="dialog"
                 aria-modal="true"
                 aria-label="Informasi barang pre-loved"
@@ -477,23 +477,39 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
                   exit="exit"
                   transition={AROOS_MODAL_TRANSITION}
                   onClick={(e) => e.stopPropagation()}
-                  className="relative w-fit min-w-[176px] max-w-[230px] bg-white rounded-2xl border border-neutral-200/90 shadow-xl px-4 py-3.5 text-center"
+                  className="relative overflow-hidden w-fit min-w-[200px] max-w-[250px] rounded-3xl bg-neutral-900/30 bg-gradient-to-br from-emerald-400/20 via-white/12 to-emerald-950/25 backdrop-blur-2xl backdrop-saturate-150 border border-white/30 ring-1 ring-emerald-300/25 shadow-[0_24px_56px_-12px_rgba(4,47,36,0.55),inset_0_1px_1px_rgba(255,255,255,0.45)] px-6 py-4.5 text-center"
                 >
-                  <div className="inline-flex items-center justify-center gap-1.5">
-                    <Recycle className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
-                    <span className="text-xs font-bold tracking-wide text-neutral-900 whitespace-nowrap">
-                      PRE-LOVED ITEM
-                    </span>
-                  </div>
+                  {/* Soft ambient green light fade & top specular rim */}
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -top-10 -left-10 w-36 h-36 rounded-full bg-emerald-400/25 blur-2xl"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -bottom-10 -right-10 w-32 h-32 rounded-full bg-teal-300/15 blur-2xl"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-4 top-0 h-px bg-gradient-to-r from-transparent via-white/75 to-transparent"
+                  />
 
-                  <button
-                    type="button"
-                    onClick={() => setIsPrelovedModalOpen(false)}
-                    aria-label="Tutup"
-                    className="mt-2.5 w-8 h-8 mx-auto rounded-full bg-neutral-100 hover:bg-neutral-200 active:scale-95 text-neutral-600 hover:text-neutral-900 flex items-center justify-center transition-all cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="relative z-10 flex flex-col items-center">
+                    <div className="inline-flex items-center justify-center gap-2">
+                      <Recycle className="w-4 h-4 text-emerald-300 shrink-0 drop-shadow-2xs" aria-hidden="true" />
+                      <span className="text-xs font-bold tracking-wider text-white whitespace-nowrap drop-shadow-2xs">
+                        PRE-LOVED ITEM
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setIsPrelovedModalOpen(false)}
+                      aria-label="Tutup"
+                      className="mt-3.5 w-10 h-10 mx-auto rounded-full bg-white/15 hover:bg-white/25 active:scale-95 border border-white/25 text-white/90 hover:text-white backdrop-blur-md shadow-[inset_0_1px_0_rgba(255,255,255,0.3)] flex items-center justify-center transition-all duration-150 cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
                 </motion.div>
               </motion.div>
             )}

@@ -22,18 +22,21 @@ import {
 import { INITIAL_CHAT_CONVERSATIONS, INITIAL_CHAT_MESSAGES } from '../data/mockData';
 import {
   buildConversationId,
+  establishFirebaseChatSession,
+  establishPasswordChatSession,
   getRoleInConversation,
   getUnreadCountForUser,
   markChatMessagesAsReadInFirestore,
+  onChatAuthRequired,
   sanitizeFirestoreId,
-  saveConversationInFirestore,
-  sendChatMessageInFirestore,
+  sendConversationMessageBatchInFirestore,
   subscribeToConversationMessages,
   subscribeToLiveConversations,
   updateChatMessageOfferStatusInFirestore,
   updateConversationInFirestore,
   updateTypingStatusInFirestore,
 } from '../services/chatService';
+import { signInWithGoogle } from '../lib/firebase';
 import {
   buildBuyerReviewId,
   getBuyerReviewForConversation,
@@ -568,6 +571,79 @@ export const ChatModal: React.FC<ChatModalProps> = ({
   const [chatLightboxImage, setChatLightboxImage] = useState<string | null>(null);
   const [isLightboxZoomed, setIsLightboxZoomed] = useState<boolean>(false);
 
+  const [chatAuthRequired, setChatAuthRequired] = useState<boolean>(false);
+  const [quickPwd, setQuickPwd] = useState<string>('');
+  const [quickAuthErr, setQuickAuthErr] = useState<string>('');
+  const [isVerifyingChat, setIsVerifyingChat] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!userProfile.isRegistered) {
+      setChatAuthRequired(false);
+      return;
+    }
+    return onChatAuthRequired((required) => {
+      setChatAuthRequired(required);
+    });
+  }, [userProfile.isRegistered]);
+
+  const handleVerifyChatPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setQuickAuthErr('');
+    if (!quickPwd.trim()) {
+      setQuickAuthErr('Masukkan kata sandi akun Anda.');
+      return;
+    }
+    setIsVerifyingChat(true);
+    try {
+      const ok = await establishPasswordChatSession(
+        userProfile.email || userProfile.name,
+        quickPwd
+      );
+      if (ok) {
+        setQuickPwd('');
+        setQuickAuthErr('');
+        setChatAuthRequired(false);
+      } else {
+        setQuickAuthErr('Kata sandi tidak cocok. Coba lagi atau gunakan Google.');
+      }
+    } finally {
+      setIsVerifyingChat(false);
+    }
+  };
+
+  const handleVerifyChatGoogle = async () => {
+    setQuickAuthErr('');
+    setIsVerifyingChat(true);
+    try {
+      await signInWithGoogle();
+      const ok = await establishFirebaseChatSession({
+        name: userProfile.name,
+        brandName: userProfile.brandName,
+      });
+      if (ok) {
+        setChatAuthRequired(false);
+      } else {
+        setQuickAuthErr('Gagal menghubungkan sesi Google. Silakan coba lagi.');
+      }
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || '';
+      const rawMsg = err instanceof Error ? err.message : String(err || '');
+      if (
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request' ||
+        code === 'auth/user-cancelled' ||
+        rawMsg.includes('auth/user-cancelled') ||
+        rawMsg.includes('auth/popup-closed-by-user') ||
+        rawMsg.includes('IdP denied access')
+      ) {
+        return;
+      }
+      setQuickAuthErr('Gagal masuk dengan Google. Silakan coba lagi.');
+    } finally {
+      setIsVerifyingChat(false);
+    }
+  };
+
   useEffect(() => {
     setIsLightboxZoomed(false);
     if (!chatLightboxImage) return;
@@ -1031,7 +1107,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
       activeRole === 'seller'
         ? activeConversation.buyerTypingAt
         : activeConversation.sellerTypingAt;
-    return Boolean(typingAt && nowMs - typingAt <= 4500);
+    return Boolean(typingAt && nowMs - typingAt <= 9500);
   }, [activeConversation, activeRole, nowMs]);
 
   useEffect(() => {
@@ -1441,6 +1517,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
       lastMessage: text.replace(/\n+/g, ' ').slice(0, 200),
       lastTimestamp: 'Baru saja',
       updatedAtIso: nowIso,
+      [role === 'seller' ? 'sellerTypingAt' : 'buyerTypingAt']: 0,
       ...unreadPatch,
       ...(options?.convPatch || {}),
     };
@@ -1472,12 +1549,10 @@ export const ChatModal: React.FC<ChatModalProps> = ({
     }
 
     try {
-      if (isDraft) {
-        await saveConversationInFirestore(persistedConv);
-      } else {
-        await updateConversationInFirestore(currentConvId, convPatch, prevConversation);
-      }
-      await sendChatMessageInFirestore(currentConvId, newMsg);
+      await sendConversationMessageBatchInFirestore(currentConvId, convPatch, newMsg, {
+        isNewConversation: isDraft,
+        fullConversation: persistedConv,
+      });
     } catch (err) {
       // Roll back optimistic message and conversation update so failed writes never look sent
       setMessagesByConv((prev) => ({
@@ -1558,7 +1633,6 @@ export const ChatModal: React.FC<ChatModalProps> = ({
     }
     lastTypingSentAtRef.current = 0;
     lastTypingConvRef.current = null;
-    void updateTypingStatusInFirestore(activeConversation.id, activeRole, 0);
 
     if (textToSend === undefined) {
       setInputText('');
@@ -1581,6 +1655,10 @@ export const ChatModal: React.FC<ChatModalProps> = ({
     setInputText(nextText);
     if (!activeConversation || !userProfile.isRegistered) return;
     const convId = activeConversation.id;
+    const isDraftConv =
+      draftConversation?.id === convId &&
+      !liveConversations.some((c) => c.id === convId);
+    if (isDraftConv) return;
     const role = activeRole;
 
     if (!nextText.trim()) {
@@ -1588,14 +1666,17 @@ export const ChatModal: React.FC<ChatModalProps> = ({
         window.clearTimeout(typingClearTimerRef.current);
         typingClearTimerRef.current = null;
       }
-      lastTypingSentAtRef.current = 0;
-      void updateTypingStatusInFirestore(convId, role, 0);
+      if (lastTypingConvRef.current?.convId === convId) {
+        lastTypingConvRef.current = null;
+        lastTypingSentAtRef.current = 0;
+        void updateTypingStatusInFirestore(convId, role, 0);
+      }
       return;
     }
 
     lastTypingConvRef.current = { convId, role };
     const now = Date.now();
-    if (now - lastTypingSentAtRef.current >= 1800) {
+    if (now - lastTypingSentAtRef.current >= 6500) {
       lastTypingSentAtRef.current = now;
       void updateTypingStatusInFirestore(convId, role, now);
     }
@@ -1605,8 +1686,9 @@ export const ChatModal: React.FC<ChatModalProps> = ({
     }
     typingClearTimerRef.current = window.setTimeout(() => {
       lastTypingSentAtRef.current = 0;
+      lastTypingConvRef.current = null;
       void updateTypingStatusInFirestore(convId, role, 0);
-    }, 3500);
+    }, 8000);
   };
 
   // One-click "Alamat Saya" handler
@@ -3371,6 +3453,42 @@ export const ChatModal: React.FC<ChatModalProps> = ({
   return (
     <div className="w-full flex-1 min-h-0 flex flex-col items-center px-0 md:px-6 lg:px-8 xl:px-10 pt-0 md:pt-2 pb-0 md:pb-5 select-none">
       <div className="relative bg-white text-neutral-900 w-full max-w-[1440px] flex-1 min-h-0 md:rounded-2xl md:shadow-sm overflow-hidden border-t md:border border-neutral-200/80 flex flex-col font-sans">
+        {chatAuthRequired && userProfile.isRegistered && (
+          <div className="px-3.5 py-2.5 bg-amber-50/95 border-b border-amber-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shrink-0 text-xs">
+            <div className="min-w-0">
+              <p className="font-semibold text-amber-950">
+                Verifikasi sesi chat diperlukan untuk akun {userProfile.email || userProfile.name}
+              </p>
+              {quickAuthErr && (
+                <p className="text-[11px] text-red-600 font-medium mt-0.5">{quickAuthErr}</p>
+              )}
+            </div>
+            <form onSubmit={handleVerifyChatPassword} className="flex items-center gap-1.5 flex-wrap shrink-0">
+              <input
+                type="password"
+                value={quickPwd}
+                onChange={(e) => setQuickPwd(e.target.value)}
+                placeholder="Kata sandi akun"
+                className="px-2.5 py-1.5 bg-white border border-amber-300 rounded-xl text-xs text-neutral-900 placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-amber-400/50 w-36 sm:w-40"
+              />
+              <button
+                type="submit"
+                disabled={isVerifyingChat}
+                className="px-3 py-1.5 bg-neutral-900 hover:bg-black text-white rounded-xl font-semibold text-[11px] disabled:opacity-50 cursor-pointer"
+              >
+                {isVerifyingChat ? 'Cek...' : 'Verifikasi'}
+              </button>
+              <button
+                type="button"
+                disabled={isVerifyingChat}
+                onClick={handleVerifyChatGoogle}
+                className="px-3 py-1.5 bg-white hover:bg-neutral-50 border border-neutral-300 text-neutral-800 rounded-xl font-semibold text-[11px] disabled:opacity-50 cursor-pointer"
+              >
+                Google
+              </button>
+            </form>
+          </div>
+        )}
         <div className="flex-1 min-h-0 flex overflow-hidden">
           {isMobileLayout ? (
             <AnimatePresence mode="wait" initial={false}>
