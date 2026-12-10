@@ -145,7 +145,7 @@ export async function ensureChatSchema(): Promise<boolean> {
       lastChatSchemaReady = true;
       return true;
     } catch (err) {
-      console.warn('[ChatRepo] ensureChatSchema warning:', err);
+      console.warn('[ChatRepo] ensureChatSchema warning (falling back to Firestore mode):', err);
       lastChatSchemaReady = false;
       return false;
     } finally {
