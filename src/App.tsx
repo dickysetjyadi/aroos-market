@@ -42,7 +42,11 @@ import {
   saveRecentlyViewedIds,
 } from './utils/marketplaceSocial';
 import { resolveBundledAssetList, resolveBundledAssetUrl } from './assets/productAssets';
-import { generateProductSlug } from './utils/slug';
+import {
+  buildProductPath,
+  extractProductSlugFromPath,
+  findProductByPathSlug,
+} from './utils/slug';
 import {
   AROOS_COLLAPSE_TRANSITION,
   AROOS_COLLAPSE_VARIANTS,
@@ -2494,6 +2498,7 @@ export default function App() {
   };
 
   const syncUrlParams = useCallback((updates: {
+    pathname?: string | null;
     item?: string | null;
     slug?: string | null;
     toko?: string | null;
@@ -2501,6 +2506,9 @@ export default function App() {
   }) => {
     try {
       const url = new URL(window.location.href);
+      if ('pathname' in updates) {
+        url.pathname = updates.pathname || '/';
+      }
       if ('item' in updates) {
         if (updates.item) url.searchParams.set('item', updates.item);
         else url.searchParams.delete('item');
@@ -2521,6 +2529,8 @@ export default function App() {
     } catch {}
   }, []);
 
+  const productsRef = useRef(products);
+  productsRef.current = products;
   const catalogSearchRef = useRef(catalogSearch);
   catalogSearchRef.current = catalogSearch;
   const recentlyViewedIdsRef = useRef(recentlyViewedIds);
@@ -2535,13 +2545,13 @@ export default function App() {
     setSelectedProduct(product);
     const nextRecent = pushRecentlyViewedId(recentlyViewedIdsRef.current, product.id);
     setRecentlyViewedIds(nextRecent);
-    const productSlug = product.slug || generateProductSlug(product.name);
-    syncUrlParams({ item: product.id, slug: productSlug, toko: null, sid: null });
+    const productPath = buildProductPath(product, productsRef.current);
+    syncUrlParams({ pathname: productPath, item: null, slug: null, toko: null, sid: null });
   }, [syncUrlParams]);
 
   const handleCloseProductDetail = useCallback(() => {
     setSelectedProduct(null);
-    syncUrlParams({ item: null, slug: null });
+    syncUrlParams({ pathname: '/', item: null, slug: null });
   }, [syncUrlParams]);
 
   const handleOpenStorefront = useCallback((brandName: string, sellerId?: string) => {
@@ -2565,7 +2575,7 @@ export default function App() {
     setIsChatOpen(false);
     setSelectedStoreTarget({ brandName, sellerId: resolvedSellerId });
     setActiveMode('profile');
-    syncUrlParams({ toko: brandName, sid: resolvedSellerId || null, item: null });
+    syncUrlParams({ pathname: '/', toko: brandName, sid: resolvedSellerId || null, item: null, slug: null });
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [syncUrlParams]);
 
@@ -2610,20 +2620,39 @@ export default function App() {
   useEffect(() => {
     if (handledDeepLinkRef.current || products.length === 0) return;
     try {
+      const pathSlug = extractProductSlugFromPath(window.location.pathname);
       const params = new URLSearchParams(window.location.search);
       const itemId = params.get('item');
       const tokoParam = params.get('toko');
       const sidParam = params.get('sid') || undefined;
 
+      const availableProducts = products.filter(
+        (p) => p.isActive !== false || isProductOwnedByUser(p, userProfile)
+      );
+
+      if (pathSlug) {
+        const foundByPath = findProductByPathSlug(pathSlug, availableProducts);
+        if (foundByPath) {
+          handledDeepLinkRef.current = true;
+          setActiveMode('shopper');
+          setSelectedProduct(foundByPath);
+          setRecentlyViewedIds((prev) => pushRecentlyViewedId(prev, foundByPath.id));
+          return;
+        }
+      }
+
       if (itemId) {
-        const found = products.find(
-          (p) => p.id === itemId && (p.isActive !== false || isProductOwnedByUser(p, userProfile))
-        );
+        const found = availableProducts.find((p) => p.id === itemId);
         if (found) {
           handledDeepLinkRef.current = true;
           setActiveMode('shopper');
           setSelectedProduct(found);
           setRecentlyViewedIds((prev) => pushRecentlyViewedId(prev, found.id));
+          syncUrlParams({
+            pathname: buildProductPath(found, products),
+            item: null,
+            slug: null,
+          });
         }
       } else if (tokoParam) {
         handledDeepLinkRef.current = true;
@@ -2631,7 +2660,7 @@ export default function App() {
         setActiveMode('profile');
       }
     } catch {}
-  }, [products]);
+  }, [products, syncUrlParams]);
 
   const handleAddProduct = async (newProduct: Product) => {
     await saveProductToFirestore(newProduct);
@@ -3055,6 +3084,111 @@ export default function App() {
     return productsWithLiveSeller.find((p) => p.id === selectedProduct.id) || selectedProduct;
   }, [selectedProduct, productsWithLiveSeller]);
 
+  useEffect(() => {
+    const defaultTitle = 'AROOS';
+    const defaultDesc =
+      'Temukan koleksi fashion dan item pre-loved pilihan di AROOS (aroos.web.my). Jelajahi katalog kurasi dan terhubung langsung dengan penjual.';
+    const origin =
+      typeof window !== 'undefined' ? window.location.origin : 'https://aroos.web.my';
+
+    const setMetaTag = (attr: 'name' | 'property', key: string, value: string | null) => {
+      const selector = `meta[${attr}="${key}"]`;
+      let el = document.head.querySelector(selector) as HTMLMetaElement | null;
+      if (value === null) {
+        el?.remove();
+        return;
+      }
+      if (!el) {
+        el = document.createElement('meta');
+        el.setAttribute(attr, key);
+        document.head.appendChild(el);
+      }
+      el.setAttribute('content', value);
+    };
+
+    const setCanonicalLink = (href: string) => {
+      let el = document.head.querySelector('link[rel="canonical"]') as HTMLLinkElement | null;
+      if (!el) {
+        el = document.createElement('link');
+        el.setAttribute('rel', 'canonical');
+        document.head.appendChild(el);
+      }
+      el.setAttribute('href', href);
+    };
+
+    const existingProductLd = document.getElementById('aroos-product-jsonld');
+
+    if (activeSelectedProduct) {
+      const productPath = buildProductPath(activeSelectedProduct, products);
+      const canonicalUrl = `${origin}${productPath}`;
+      const priceText = `Rp ${activeSelectedProduct.price.toLocaleString('id-ID')}`;
+      const titleText = `${activeSelectedProduct.name} | AROOS`;
+      const brandLabel = activeSelectedProduct.sellerBrandName || activeSelectedProduct.brand;
+      const descBase = `${activeSelectedProduct.name} oleh ${brandLabel} · ${priceText}. ${activeSelectedProduct.description || ''}`;
+      const descText = descBase.trim().slice(0, 158);
+      const primaryImage = resolveBundledAssetUrl(activeSelectedProduct.image);
+
+      document.title = titleText;
+      setMetaTag('name', 'description', descText);
+      setMetaTag('property', 'og:type', 'product');
+      setMetaTag('property', 'og:title', titleText);
+      setMetaTag('property', 'og:description', descText);
+      setMetaTag('property', 'og:url', canonicalUrl);
+      setMetaTag('property', 'og:image', primaryImage || null);
+      setMetaTag('name', 'twitter:title', titleText);
+      setMetaTag('name', 'twitter:description', descText);
+      setCanonicalLink(canonicalUrl);
+
+      const isOutOfStock =
+        activeSelectedProduct.listingStatus === 'reserved' ||
+        activeSelectedProduct.listingStatus === 'sold' ||
+        activeSelectedProduct.isActive === false ||
+        activeSelectedProduct.stock <= 0;
+
+      const ldScript =
+        existingProductLd instanceof HTMLScriptElement
+          ? existingProductLd
+          : document.createElement('script');
+      ldScript.id = 'aroos-product-jsonld';
+      ldScript.type = 'application/ld+json';
+      ldScript.textContent = JSON.stringify({
+        '@context': 'https://schema.org',
+        '@type': 'Product',
+        name: activeSelectedProduct.name,
+        image: primaryImage ? [primaryImage] : undefined,
+        description: descText,
+        brand: {
+          '@type': 'Brand',
+          name: brandLabel,
+        },
+        offers: {
+          '@type': 'Offer',
+          url: canonicalUrl,
+          priceCurrency: 'IDR',
+          price: activeSelectedProduct.price,
+          availability: isOutOfStock
+            ? 'https://schema.org/OutOfStock'
+            : 'https://schema.org/InStock',
+        },
+      });
+      if (!existingProductLd) {
+        document.head.appendChild(ldScript);
+      }
+    } else {
+      document.title = defaultTitle;
+      setMetaTag('name', 'description', defaultDesc);
+      setMetaTag('property', 'og:type', 'website');
+      setMetaTag('property', 'og:title', defaultTitle);
+      setMetaTag('property', 'og:description', 'Temukan koleksi fashion dan item pre-loved pilihan di AROOS (aroos.web.my).');
+      setMetaTag('property', 'og:url', origin);
+      setMetaTag('property', 'og:image', null);
+      setMetaTag('name', 'twitter:title', defaultTitle);
+      setMetaTag('name', 'twitter:description', 'Temukan koleksi fashion dan item pre-loved pilihan di AROOS (aroos.web.my).');
+      setCanonicalLink(origin);
+      existingProductLd?.remove();
+    }
+  }, [activeSelectedProduct, products]);
+
   const activeProfileIsOwn = useMemo(() => {
     if (!selectedStoreTarget) return true;
     return (
@@ -3227,11 +3361,11 @@ export default function App() {
         setChatOpenOffer(false);
       } else if (selectedProduct) {
         setSelectedProduct(null);
-        syncUrlParams({ item: null });
+        syncUrlParams({ pathname: '/', item: null, slug: null });
       } else if (activeMode !== 'shopper') {
         setActiveMode('shopper');
         setSelectedStoreTarget(null);
-        syncUrlParams({ toko: null, sid: null });
+        syncUrlParams({ pathname: '/', toko: null, sid: null });
       }
     };
     window.addEventListener('popstate', handlePopState);

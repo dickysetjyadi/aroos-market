@@ -401,13 +401,22 @@ export function buildSellerDirectory(
   });
 }
 
-export function buildProductShareUrl(productId: string): string {
-  if (typeof window === 'undefined') return `?item=${encodeURIComponent(productId)}`;
-  const url = new URL(window.location.href);
-  url.searchParams.delete('toko');
-  url.searchParams.delete('sid');
-  url.searchParams.set('item', productId);
-  return url.toString();
+export function buildProductShareUrl(
+  productOrId: string | { id: string; name?: string | null; slug?: string | null }
+): string {
+  const slugSegment =
+    typeof productOrId === 'string'
+      ? productOrId
+      : (productOrId.slug || productOrId.name || productOrId.id)
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 100) || 'produk';
+  const cleanPath = `/p/${encodeURIComponent(slugSegment)}`;
+  if (typeof window === 'undefined') return cleanPath;
+  return `${window.location.origin}${cleanPath}`;
 }
 
 export function buildStoreShareUrl(brandName: string, sellerId?: string): string {
@@ -416,13 +425,10 @@ export function buildStoreShareUrl(brandName: string, sellerId?: string): string
       ? `?toko=${encodeURIComponent(brandName)}&sid=${encodeURIComponent(sellerId)}`
       : `?toko=${encodeURIComponent(brandName)}`;
   }
-  const url = new URL(window.location.href);
-  url.searchParams.delete('item');
+  const url = new URL(window.location.origin);
   url.searchParams.set('toko', brandName);
   if (sellerId) {
     url.searchParams.set('sid', sellerId);
-  } else {
-    url.searchParams.delete('sid');
   }
   return url.toString();
 }

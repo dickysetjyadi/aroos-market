@@ -191,7 +191,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   };
 
   const handleCopyProductLink = async () => {
-    const shareUrl = buildProductShareUrl(product.id);
+    const shareUrl = buildProductShareUrl(product);
     const copied = await copyTextToClipboard(shareUrl);
     if (copied) {
       setCopiedShareLink(true);
