@@ -145,7 +145,10 @@ export async function ensureChatSchema(): Promise<boolean> {
       lastChatSchemaReady = true;
       return true;
     } catch (err) {
-      console.warn('[ChatRepo] ensureChatSchema warning (falling back to Firestore mode):', err);
+      const msg = String((err as { message?: string })?.message || err).toLowerCase();
+      if (!msg.includes('permission denied')) {
+        console.warn('[ChatRepo] ensureChatSchema warning (falling back to Firestore mode):', err);
+      }
       lastChatSchemaReady = false;
       return false;
     } finally {
