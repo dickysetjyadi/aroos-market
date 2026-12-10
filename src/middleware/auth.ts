@@ -14,7 +14,12 @@ export interface AuthenticatedChatRequest extends Request {
 
 function getChatSigningSecret(): string {
   const envSecret = process.env.CHAT_SESSION_SECRET?.trim();
-  return envSecret && envSecret.length >= 16 ? envSecret : EPHEMERAL_CHAT_SECRET;
+  if (envSecret && envSecret.length >= 16) return envSecret;
+  const sqlSecret = process.env.SQL_PASSWORD?.trim();
+  if (sqlSecret && sqlSecret.length >= 8) {
+    return crypto.createHash('sha256').update(`aroos-chat:${sqlSecret}`).digest('hex');
+  }
+  return EPHEMERAL_CHAT_SECRET;
 }
 
 function timingSafeEqualsText(a: string, b: string): boolean {
@@ -352,7 +357,11 @@ export async function verifyPasswordAgainstFirestoreUser(
           : '',
     };
 
-    await upsertSqlUser(user);
+    try {
+      await upsertSqlUser(user);
+    } catch (sqlErr) {
+      console.warn('[ChatAuth] upsertSqlUser warning (password auth):', sqlErr);
+    }
     return { ok: true, user };
   } catch (err) {
     console.error('[ChatAuth] verifyPasswordAgainstFirestoreUser error:', err);
@@ -396,7 +405,11 @@ export async function verifyFirebaseIdTokenToChatUser(
       '',
   };
 
-  await upsertSqlUser(user);
+  try {
+    await upsertSqlUser(user);
+  } catch (sqlErr) {
+    console.warn('[ChatAuth] upsertSqlUser warning (firebase auth):', sqlErr);
+  }
   return user;
 }
 

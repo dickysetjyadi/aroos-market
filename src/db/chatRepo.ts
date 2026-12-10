@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, ilike, inArray, or } from 'drizzle-orm';
-import { db } from './index.ts';
+import { db, pool } from './index.ts';
 import { chatConversations, chatMessages, users } from './schema.ts';
 import type {
   ChatConversation,
@@ -13,6 +13,147 @@ export interface ChatUserIdentity {
   email: string;
   name: string;
   brandName?: string;
+}
+
+let chatSchemaReadyPromise: Promise<boolean> | null = null;
+let lastChatSchemaReady = false;
+
+export function isSqlConfigured(): boolean {
+  return Boolean(
+    process.env.SQL_HOST?.trim() &&
+      process.env.SQL_DB_NAME?.trim() &&
+      process.env.SQL_USER?.trim()
+  );
+}
+
+export function isChatSqlAvailable(): boolean {
+  return isSqlConfigured() && lastChatSchemaReady;
+}
+
+export function isSqlUnavailableError(err: unknown): boolean {
+  const errObj = err as { code?: string; message?: string; cause?: unknown } | null;
+  const causeObj = (errObj?.cause as { code?: string; message?: string } | null) || null;
+  const code = String(errObj?.code || causeObj?.code || '').toUpperCase();
+  const msg = String(errObj?.message || causeObj?.message || err || '').toLowerCase();
+  if (!isSqlConfigured()) return true;
+  if (
+    code === 'ECONNREFUSED' ||
+    code === 'ENOTFOUND' ||
+    code === 'ETIMEDOUT' ||
+    code === 'EHOSTUNREACH' ||
+    code === 'ENOENT' ||
+    code === '57P01' ||
+    code === '57P02' ||
+    code === '57P03' ||
+    code === '08001' ||
+    code === '08006' ||
+    code === '3D000' ||
+    code === '42P01'
+  ) {
+    return true;
+  }
+  return (
+    msg.includes('econnrefused') ||
+    msg.includes('connection terminated') ||
+    msg.includes('timeout expired') ||
+    msg.includes('does not exist') ||
+    msg.includes('no pg_hba.conf')
+  );
+}
+
+export async function ensureChatSchema(): Promise<boolean> {
+  if (!isSqlConfigured()) {
+    lastChatSchemaReady = false;
+    return false;
+  }
+  if (lastChatSchemaReady) return true;
+  if (chatSchemaReadyPromise) return chatSchemaReadyPromise;
+
+  chatSchemaReadyPromise = (async () => {
+    try {
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS users (
+          id SERIAL PRIMARY KEY,
+          uid TEXT NOT NULL UNIQUE,
+          email TEXT NOT NULL,
+          name TEXT NOT NULL DEFAULT '',
+          brand_name TEXT NOT NULL DEFAULT '',
+          created_at TIMESTAMP DEFAULT NOW()
+        );
+
+        CREATE TABLE IF NOT EXISTS chat_conversations (
+          id TEXT PRIMARY KEY,
+          store_id TEXT NOT NULL,
+          store_name TEXT NOT NULL,
+          store_avatar TEXT,
+          buyer_id TEXT,
+          buyer_name TEXT,
+          buyer_phone TEXT,
+          buyer_city TEXT,
+          buyer_address TEXT,
+          seller_id TEXT,
+          is_verified BOOLEAN DEFAULT FALSE,
+          online_status TEXT,
+          buyer_typing_at BIGINT DEFAULT 0,
+          seller_typing_at BIGINT DEFAULT 0,
+          product JSONB NOT NULL,
+          offer_status TEXT,
+          offered_price INTEGER,
+          counter_price INTEGER,
+          offer_updated_by TEXT,
+          item_status TEXT,
+          deal_order_id TEXT,
+          last_message TEXT NOT NULL DEFAULT '',
+          last_timestamp TEXT NOT NULL DEFAULT 'Baru saja',
+          unread_count INTEGER NOT NULL DEFAULT 0,
+          buyer_unread_count INTEGER NOT NULL DEFAULT 0,
+          seller_unread_count INTEGER NOT NULL DEFAULT 0,
+          is_pinned BOOLEAN DEFAULT FALSE,
+          pinned_at BIGINT,
+          hidden_by JSONB DEFAULT '[]'::jsonb,
+          created_at_iso TEXT NOT NULL,
+          updated_at_iso TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS chat_conversations_buyer_id_idx ON chat_conversations (buyer_id);
+        CREATE INDEX IF NOT EXISTS chat_conversations_seller_id_idx ON chat_conversations (seller_id);
+        CREATE INDEX IF NOT EXISTS chat_conversations_store_name_idx ON chat_conversations (store_name);
+        CREATE INDEX IF NOT EXISTS chat_conversations_updated_at_idx ON chat_conversations (updated_at_iso);
+
+        CREATE TABLE IF NOT EXISTS chat_messages (
+          id TEXT PRIMARY KEY,
+          conversation_id TEXT NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
+          sender TEXT NOT NULL,
+          sender_id TEXT,
+          sender_name TEXT,
+          store_id TEXT NOT NULL,
+          store_name TEXT NOT NULL,
+          text TEXT NOT NULL DEFAULT '',
+          timestamp TEXT NOT NULL,
+          image TEXT,
+          is_read BOOLEAN NOT NULL DEFAULT FALSE,
+          message_type TEXT,
+          offer_amount INTEGER,
+          counter_amount INTEGER,
+          offer_status TEXT,
+          product_context JSONB,
+          created_at_iso TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS chat_messages_conv_created_idx ON chat_messages (conversation_id, created_at_iso);
+      `);
+      lastChatSchemaReady = true;
+      return true;
+    } catch (err) {
+      console.warn('[ChatRepo] ensureChatSchema warning:', err);
+      lastChatSchemaReady = false;
+      return false;
+    } finally {
+      chatSchemaReadyPromise = null;
+    }
+  })();
+
+  return chatSchemaReadyPromise;
 }
 
 function wrapDbError(context: string, error: unknown): Error {

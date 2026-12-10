@@ -7,7 +7,10 @@ import path from 'path';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
   canUserAccessConversation,
+  ensureChatSchema,
   getConversationById,
+  isChatSqlAvailable,
+  isSqlUnavailableError,
   listConversationsForUser,
   listMessagesForConversation,
   markMessagesAsRead,
@@ -155,12 +158,41 @@ interface ChatSocketClient {
   isAlive: boolean;
 }
 
+function sendChatRouteError(res: Response, err: unknown, fallbackError: string) {
+  if (isSqlUnavailableError(err)) {
+    res.status(503).json({
+      code: 'CHAT_BACKEND_UNAVAILABLE',
+      error: 'Server chat SQL sedang tidak tersedia.',
+    });
+    return;
+  }
+  res.status(500).json({ error: fallbackError });
+}
+
+async function ensureChatSqlReady(res: Response): Promise<boolean> {
+  if (isChatSqlAvailable()) return true;
+  const ready = await ensureChatSchema();
+  if (!ready) {
+    res.status(503).json({
+      code: 'CHAT_BACKEND_UNAVAILABLE',
+      error: 'Server chat SQL sedang tidak tersedia.',
+    });
+    return false;
+  }
+  return true;
+}
+
 async function startServer() {
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
 
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '5mb' }));
+
+  const initialSqlReady = await ensureChatSchema();
+  if (!initialSqlReady) {
+    console.warn('[Server] Cloud SQL chat schema not initialized at startup; chat clients will auto-fallback to Firestore if SQL remains unavailable.');
+  }
 
   const wsClients = new Set<ChatSocketClient>();
 
@@ -274,14 +306,22 @@ async function startServer() {
 
   // ── Cloud SQL Chat Auth Session Routes ──────────────────────────────────
   app.get('/api/chat/session', async (req: Request, res: Response) => {
+    const sqlReady = isChatSqlAvailable() || (await ensureChatSchema());
     const authHeader = req.headers.authorization || '';
     const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     const user = await resolveChatUserFromTokenOrCookie(bearer, req.headers.cookie);
     if (!user) {
-      res.status(401).json({ authenticated: false });
+      res.status(401).json({
+        authenticated: false,
+        backend: sqlReady ? 'cloudsql' : 'firestore',
+      });
       return;
     }
-    res.json({ authenticated: true, user });
+    res.json({
+      authenticated: true,
+      user,
+      backend: sqlReady ? 'cloudsql' : 'firestore',
+    });
   });
 
   app.post('/api/chat/session/firebase', chatAuthLimiter, async (req: Request, res: Response) => {
@@ -337,12 +377,13 @@ async function startServer() {
 
   // ── Cloud SQL Chat REST API (PostgreSQL + Real-Time WebSocket Broadcast) ─
   app.get('/api/chat/conversations', requireChatAuth, async (req: AuthenticatedChatRequest, res: Response) => {
+    if (!(await ensureChatSqlReady(res))) return;
     try {
       const conversations = await listConversationsForUser(req.chatUser!);
       res.json({ conversations });
     } catch (err) {
       console.error('GET /api/chat/conversations failed:', err);
-      res.status(500).json({ error: 'Gagal memuat daftar percakapan dari server.' });
+      sendChatRouteError(res, err, 'Gagal memuat daftar percakapan dari server.');
     }
   });
 
@@ -359,6 +400,7 @@ async function startServer() {
       return;
     }
 
+    if (!(await ensureChatSqlReady(res))) return;
     try {
       const saved = await upsertConversation(conv);
       broadcastToConversationParticipants(saved, {
@@ -368,7 +410,7 @@ async function startServer() {
       res.json({ conversation: saved });
     } catch (err) {
       console.error('POST /api/chat/conversations failed:', err);
-      res.status(500).json({ error: 'Gagal menyimpan percakapan ke server.' });
+      sendChatRouteError(res, err, 'Gagal menyimpan percakapan ke server.');
     }
   });
 
@@ -385,6 +427,7 @@ async function startServer() {
     };
     const updates = body.updates || {};
 
+    if (!(await ensureChatSqlReady(res))) return;
     try {
       const existing = await getConversationById(convId);
       const targetForAuth = existing || body.fallbackConv;
@@ -409,7 +452,7 @@ async function startServer() {
       res.json({ conversation: saved });
     } catch (err) {
       console.error('PATCH /api/chat/conversations/:convId failed:', err);
-      res.status(500).json({ error: 'Gagal memperbarui percakapan di server.' });
+      sendChatRouteError(res, err, 'Gagal memperbarui percakapan di server.');
     }
   });
 
@@ -422,6 +465,7 @@ async function startServer() {
       return;
     }
 
+    if (!(await ensureChatSqlReady(res))) return;
     try {
       const existing = await getConversationById(convId);
       if (!existing) {
@@ -445,7 +489,7 @@ async function startServer() {
       res.json({ ok: true });
     } catch (err) {
       console.error('POST /api/chat/conversations/:convId/typing failed:', err);
-      res.status(500).json({ error: 'Gagal memperbarui status mengetik.' });
+      sendChatRouteError(res, err, 'Gagal memperbarui status mengetik.');
     }
   });
 
@@ -456,6 +500,7 @@ async function startServer() {
       return;
     }
 
+    if (!(await ensureChatSqlReady(res))) return;
     try {
       const existing = await getConversationById(convId);
       if (!existing) {
@@ -470,7 +515,7 @@ async function startServer() {
       res.json({ messages });
     } catch (err) {
       console.error('GET /api/chat/conversations/:convId/messages failed:', err);
-      res.status(500).json({ error: 'Gagal memuat pesan dari server.' });
+      sendChatRouteError(res, err, 'Gagal memuat pesan dari server.');
     }
   });
 
@@ -488,6 +533,7 @@ async function startServer() {
       return;
     }
 
+    if (!(await ensureChatSqlReady(res))) return;
     try {
       const existing = await getConversationById(convId);
       const targetConv = existing || body.fullConversation;
@@ -535,7 +581,7 @@ async function startServer() {
         return;
       }
       console.error('POST /api/chat/conversations/:convId/messages failed:', err);
-      res.status(500).json({ error: 'Gagal mengirim pesan ke server.' });
+      sendChatRouteError(res, err, 'Gagal mengirim pesan ke server.');
     }
   });
 
@@ -553,6 +599,7 @@ async function startServer() {
       return;
     }
 
+    if (!(await ensureChatSqlReady(res))) return;
     try {
       const existing = await getConversationById(convId);
       if (!existing) {
@@ -575,7 +622,7 @@ async function startServer() {
       res.json({ message: updatedMsg });
     } catch (err) {
       console.error('PATCH /api/chat/conversations/:convId/messages/:messageId failed:', err);
-      res.status(500).json({ error: 'Gagal memperbarui status tawaran.' });
+      sendChatRouteError(res, err, 'Gagal memperbarui status tawaran.');
     }
   });
 
@@ -591,6 +638,7 @@ async function startServer() {
       return;
     }
 
+    if (!(await ensureChatSqlReady(res))) return;
     try {
       const existing = await getConversationById(convId);
       if (!existing) {
@@ -613,7 +661,7 @@ async function startServer() {
       res.json({ updatedIds });
     } catch (err) {
       console.error('POST /api/chat/conversations/:convId/read failed:', err);
-      res.status(500).json({ error: 'Gagal menandai pesan sudah dibaca.' });
+      sendChatRouteError(res, err, 'Gagal menandai pesan sudah dibaca.');
     }
   });
 
@@ -622,6 +670,7 @@ async function startServer() {
     const brandName = typeof body.brandName === 'string' ? body.brandName.trim() : '';
     const avatarUrl = typeof body.avatarUrl === 'string' ? body.avatarUrl : undefined;
 
+    if (!(await ensureChatSqlReady(res))) return;
     try {
       const updatedConvs = await syncSellerProfileToConversations(req.chatUser!.uid, {
         brandName,
@@ -636,7 +685,7 @@ async function startServer() {
       res.json({ updatedCount: updatedConvs.length });
     } catch (err) {
       console.error('POST /api/chat/seller-sync failed:', err);
-      res.status(500).json({ error: 'Gagal menyinkronkan profil toko ke chat.' });
+      sendChatRouteError(res, err, 'Gagal menyinkronkan profil toko ke chat.');
     }
   });
 
