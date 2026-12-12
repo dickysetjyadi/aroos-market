@@ -494,9 +494,9 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
                   />
 
                   <div className="relative z-10 flex flex-col items-center">
-                    <div className="inline-flex items-center justify-center gap-2">
-                      <Recycle className="w-4 h-4 text-emerald-300 shrink-0 drop-shadow-2xs" aria-hidden="true" />
-                      <span className="text-xs font-bold tracking-wider text-white whitespace-nowrap drop-shadow-2xs">
+                    <div className="inline-flex items-center justify-center gap-1.5">
+                      <Recycle className="w-3.5 h-3.5 text-emerald-300 shrink-0" aria-hidden="true" />
+                      <span className="text-[11px] font-bold tracking-wide text-white whitespace-nowrap drop-shadow-2xs">
                         PRE-LOVED ITEM
                       </span>
                     </div>
@@ -505,9 +505,9 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
                       type="button"
                       onClick={() => setIsPrelovedModalOpen(false)}
                       aria-label="Tutup"
-                      className="mt-3.5 w-10 h-10 mx-auto rounded-full bg-white/15 hover:bg-white/25 active:scale-95 border border-white/25 text-white/90 hover:text-white backdrop-blur-md shadow-[inset_0_1px_0_rgba(255,255,255,0.3)] flex items-center justify-center transition-all duration-150 cursor-pointer"
+                      className="mt-2.5 w-7 h-7 mx-auto rounded-full bg-white/15 hover:bg-white/25 active:scale-95 border border-white/25 text-white/90 hover:text-white backdrop-blur-md flex items-center justify-center transition-all duration-150 cursor-pointer"
                     >
-                      <X className="w-4 h-4" />
+                      <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 </motion.div>

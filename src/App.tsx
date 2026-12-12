@@ -25,7 +25,7 @@ import {
   doesProductMatchSizeFilter 
 } from './data/categorySpecs';
 import { getAllUsersFromDb, getCurrentUserAccount, setCurrentUserAccount, userAccountToProfile } from './utils/userDb';
-import { saveUserToFirestore, subscribeToCurrentUserAccount } from './services/phoneAuthService';
+import { completeGoogleUserSignIn, saveUserToFirestore, subscribeToCurrentUserAccount } from './services/phoneAuthService';
 import { isProductOwnedByUser, isStoreOwnedByUser } from './utils/ownership';
 import {
   buildSellerDirectory,
@@ -295,7 +295,13 @@ import {
   checkChatSessionStatus,
   establishFirebaseChatSession,
 } from './services/chatService';
-import { auth, logOut } from './lib/firebase';
+import {
+  auth,
+  formatGoogleAuthError,
+  getGoogleRedirectResult,
+  GOOGLE_REDIRECT_PENDING_KEY,
+  logOut,
+} from './lib/firebase';
 import {
   createReviewInFirestore,
   getLocalReviews,
@@ -323,15 +329,13 @@ import { useConfirm } from './components/ConfirmDialogContext';
 import type { SellerTabId } from './components/SellerStudio/SellerHeader';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 import { isFirestoreQuotaExhausted } from './utils/firestoreGuard';
+import { UserAuthModal } from './components/UserAuthModal';
 
 const ProductDetailModal = lazyWithRetry(() =>
   import('./components/ProductDetailModal').then((m) => ({ default: m.ProductDetailModal }))
 );
 const OrdersModal = lazyWithRetry(() =>
   import('./components/OrdersModal').then((m) => ({ default: m.OrdersModal }))
-);
-const UserAuthModal = lazyWithRetry(() =>
-  import('./components/UserAuthModal').then((m) => ({ default: m.UserAuthModal }))
 );
 const ChatModal = lazyWithRetry(() =>
   import('./components/ChatModal').then((m) => ({ default: m.ChatModal }))
@@ -531,7 +535,7 @@ export default function App() {
   const [selectedGender, setSelectedGender] = useState<'Semua' | ProductGender>('Semua');
   const [minPrice, setMinPrice] = useState<string>('');
   const [maxPrice, setMaxPrice] = useState<string>('');
-  const [selectedCondition, setSelectedCondition] = useState<'Semua' | 'Baru' | 'Pre-loved'>('Semua');
+  const [selectedCondition, setSelectedCondition] = useState<CatalogCondition>('Semua');
   const [selectedCity, setSelectedCity] = useState<string>('Semua Kota');
   const [catalogSearch, setCatalogSearch] = useState<string>('');
   const [onlyAvailable, setOnlyAvailable] = useState<boolean>(false);
@@ -897,7 +901,6 @@ export default function App() {
   const [isOrdersOpen, setIsOrdersOpen] = useState<boolean>(false);
   const [hasMountedOrders, setHasMountedOrders] = useState<boolean>(false);
   const [isUserAuthOpen, setIsUserAuthOpen] = useState<boolean>(false);
-  const [hasMountedUserAuth, setHasMountedUserAuth] = useState<boolean>(false);
   const [isProfileSettingsOpen, setIsProfileSettingsOpen] = useState<boolean>(false);
   const [hasMountedProfileSettings, setHasMountedProfileSettings] = useState<boolean>(false);
   const [isSellerDirectoryOpen, setIsSellerDirectoryOpen] = useState<boolean>(false);
@@ -919,9 +922,6 @@ export default function App() {
   useEffect(() => {
     if (isOrdersOpen) setHasMountedOrders(true);
   }, [isOrdersOpen]);
-  useEffect(() => {
-    if (isUserAuthOpen) setHasMountedUserAuth(true);
-  }, [isUserAuthOpen]);
   useEffect(() => {
     if (isProfileSettingsOpen) setHasMountedProfileSettings(true);
   }, [isProfileSettingsOpen]);
@@ -1067,6 +1067,8 @@ export default function App() {
     );
     return () => unsubUsers();
   }, [isAdminActive]);
+
+  const handleAuthSuccessRef = useRef<(account: UserAccount) => void>(() => {});
 
   // Enforce blocked/banned/deleted user restriction in real time
   useEffect(() => {
@@ -1569,6 +1571,8 @@ export default function App() {
     }
   };
 
+  handleAuthSuccessRef.current = handleAuthSuccess;
+
   const handleLogout = () => {
     if (currentUserAccount?.id) {
       void updateUserPresence(currentUserAccount.id, false);
@@ -1736,6 +1740,85 @@ export default function App() {
   triggerToastRef.current = triggerToast;
   const persistBuyerSocialFieldsRef = useRef(persistBuyerSocialFields);
   persistBuyerSocialFieldsRef.current = persistBuyerSocialFields;
+
+  // Complete standalone mobile Google signInWithRedirect return on app load
+  useEffect(() => {
+    let active = true;
+    const hadRedirectFlag = (() => {
+      try {
+        return sessionStorage.getItem(GOOGLE_REDIRECT_PENDING_KEY) === '1';
+      } catch {
+        return false;
+      }
+    })();
+
+    void getGoogleRedirectResult()
+      .then(async (cred) => {
+        try {
+          sessionStorage.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
+        } catch {}
+        if (!active) return;
+
+        let fbUser = cred?.user || null;
+        if (!fbUser && hadRedirectFlag) {
+          try {
+            await auth.authStateReady();
+            if (auth.currentUser && !auth.currentUser.isAnonymous && auth.currentUser.email) {
+              fbUser = auth.currentUser;
+            }
+          } catch {}
+        }
+
+        if (!active) return;
+        if (!fbUser) {
+          if (hadRedirectFlag) {
+            triggerToastRef.current(
+              'Sesi Google Terblokir Browser',
+              'Browser memblokir penyimpanan sesi redirect Google. Aktifkan cookie untuk login atau masuk dengan Email & Kata Sandi.',
+              'system',
+              false
+            );
+          }
+          return;
+        }
+
+        const result = await completeGoogleUserSignIn(fbUser);
+        if (!active) return;
+        if (result.status === 'blocked') {
+          triggerToastRef.current(
+            'Akun Diblokir',
+            `Akun Anda diblokir oleh admin${result.reason ? `: ${result.reason}` : '.'}`,
+            'system',
+            false
+          );
+          return;
+        }
+        if (result.status === 'banned') {
+          triggerToastRef.current(
+            'Akun Dibanned',
+            `Akun Anda dibanned permanen${result.reason ? `: ${result.reason}` : '.'}`,
+            'system',
+            false
+          );
+          return;
+        }
+        handleAuthSuccessRef.current(result.account);
+      })
+      .catch((err) => {
+        try {
+          sessionStorage.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
+        } catch {}
+        if (!active) return;
+        const formatted = formatGoogleAuthError(err);
+        if (!formatted.isCancelled && hadRedirectFlag) {
+          triggerToastRef.current('Gagal Masuk dengan Google', formatted.message, 'system', false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleToggleWishlist = useCallback(async (product: Product, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -3059,9 +3142,9 @@ export default function App() {
   useEffect(() => {
     const defaultTitle = 'AROOS';
     const defaultDesc =
-      'Temukan koleksi fashion dan item pre-loved pilihan di AROOS (aroos.web.my). Jelajahi katalog kurasi dan terhubung langsung dengan penjual.';
+      'Temukan koleksi fashion dan item pre-loved pilihan di AROOS (aroos.web.id). Jelajahi katalog kurasi dan terhubung langsung dengan penjual.';
     const origin =
-      typeof window !== 'undefined' ? window.location.origin : 'https://aroos.web.my';
+      typeof window !== 'undefined' ? window.location.origin : 'https://aroos.web.id';
 
     const setMetaTag = (attr: 'name' | 'property', key: string, value: string | null) => {
       const selector = `meta[${attr}="${key}"]`;
@@ -3151,11 +3234,11 @@ export default function App() {
       setMetaTag('name', 'description', defaultDesc);
       setMetaTag('property', 'og:type', 'website');
       setMetaTag('property', 'og:title', defaultTitle);
-      setMetaTag('property', 'og:description', 'Temukan koleksi fashion dan item pre-loved pilihan di AROOS (aroos.web.my).');
+      setMetaTag('property', 'og:description', 'Temukan koleksi fashion dan item pre-loved pilihan di AROOS (aroos.web.id).');
       setMetaTag('property', 'og:url', origin);
       setMetaTag('property', 'og:image', null);
       setMetaTag('name', 'twitter:title', defaultTitle);
-      setMetaTag('name', 'twitter:description', 'Temukan koleksi fashion dan item pre-loved pilihan di AROOS (aroos.web.my).');
+      setMetaTag('name', 'twitter:description', 'Temukan koleksi fashion dan item pre-loved pilihan di AROOS (aroos.web.id).');
       setCanonicalLink(origin);
       existingProductLd?.remove();
     }
@@ -3471,6 +3554,22 @@ export default function App() {
             presences={presenceMap}
             onToggleProductActive={handleToggleProductActive}
             onDeleteProduct={handleDeleteProduct}
+            onUserDeleted={(deletedUserId, deletedProductIds) => {
+              const delIdSet = new Set(deletedProductIds);
+              setAllUsersList((prev) => prev.filter((u) => u.id !== deletedUserId));
+              setProducts((prev) => {
+                const next = prev.filter(
+                  (p) => p.sellerId !== deletedUserId && !delIdSet.has(p.id)
+                );
+                try {
+                  localStorage.setItem('nura_products', JSON.stringify(next));
+                } catch {}
+                return next;
+              });
+              if (currentUserAccountRef.current?.id === deletedUserId) {
+                handleLogout();
+              }
+            }}
             onTriggerToast={(title, message, type = 'system') =>
               triggerToast(title, message, type, false)
             }
@@ -4382,30 +4481,26 @@ export default function App() {
       </Suspense>
 
       {/* Unified User Auth Modal (Single Login & Register) */}
-      {hasMountedUserAuth && (
-        <Suspense fallback={null}>
-          <UserAuthModal
-            isOpen={isUserAuthOpen}
-            onClose={() => {
-              setIsUserAuthOpen(false);
-              setPendingAuthIntent(null);
-            }}
-            initialMode={authMode}
-            onSuccess={handleAuthSuccess}
-            onAdminSuccess={(sess) => {
-              setIsUserAuthOpen(false);
-              setPendingAuthIntent(null);
-              handleSetAdminSession({
-                token: sess.token,
-                expiresAt: sess.expiresAt,
-                name: 'Superadmin',
-              });
-              triggerToast('Superadmin Aktif', 'Selamat datang di panel Superadmin AROOS.', 'system', false);
-            }}
-            onGoHome={handleGoHome}
-          />
-        </Suspense>
-      )}
+      <UserAuthModal
+        isOpen={isUserAuthOpen}
+        onClose={() => {
+          setIsUserAuthOpen(false);
+          setPendingAuthIntent(null);
+        }}
+        initialMode={authMode}
+        onSuccess={handleAuthSuccess}
+        onAdminSuccess={(sess) => {
+          setIsUserAuthOpen(false);
+          setPendingAuthIntent(null);
+          handleSetAdminSession({
+            token: sess.token,
+            expiresAt: sess.expiresAt,
+            name: 'Superadmin',
+          });
+          triggerToast('Superadmin Aktif', 'Selamat datang di panel Superadmin AROOS.', 'system', false);
+        }}
+        onGoHome={handleGoHome}
+      />
 
       {/* Search & Browse Other Users / Stores Directory Modal */}
       {hasMountedSellerDirectory && (

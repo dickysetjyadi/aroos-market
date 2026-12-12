@@ -47,7 +47,7 @@ export interface Product {
   material?: string;
   image: string;
   images?: string[];
-  condition?: 'Baru' | 'Pre-loved';
+  condition?: 'Brand New' | 'Like New' | 'Lighty Used' | 'Well Used' | 'Heavly Used' | 'Baru' | 'Pre-loved' | string;
   listingStatus?: 'available' | 'reserved' | 'sold';
   reservedByUserId?: string;
   reservedByUserName?: string;
@@ -292,7 +292,7 @@ export interface SubscriptionPlan {
 export type UserRole = 'buyer' | 'seller';
 export type AccountStatus = 'active' | 'blocked' | 'banned';
 
-export type CatalogConditionFilter = 'Semua' | 'Baru' | 'Pre-loved';
+export type CatalogConditionFilter = 'Semua' | 'Brand New' | 'Like New' | 'Lighty Used' | 'Well Used' | 'Heavly Used' | 'Baru' | 'Pre-loved' | string;
 export type CatalogSortByOption = 'baru' | 'murah' | 'mahal' | 'lama';
 
 export interface SavedSearchPreset {

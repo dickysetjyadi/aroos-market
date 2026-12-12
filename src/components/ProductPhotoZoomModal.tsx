@@ -401,53 +401,6 @@ export const ProductPhotoZoomModal: React.FC<ProductPhotoZoomModalProps> = ({
                 </>
               )}
             </div>
-
-            <div className="flex items-center gap-0.5 sm:gap-1 shrink-0 text-neutral-800">
-              <button
-                type="button"
-                onClick={() => applyScale(scale - 0.5)}
-                disabled={scale <= MIN_SCALE}
-                aria-label="Perkecil"
-                title="Perkecil"
-                className="w-10 h-10 sm:w-9 sm:h-9 rounded-lg hover:bg-black/5 active:bg-black/10 disabled:opacity-30 text-neutral-800 flex items-center justify-center transition-colors duration-150 cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-900"
-              >
-                <ZoomOut className="w-4 h-4" />
-              </button>
-              <span className="w-10 text-center text-xs font-medium tabular-nums text-neutral-700 whitespace-nowrap shrink-0">
-                {Math.round(scale * 100)}%
-              </span>
-              <button
-                type="button"
-                onClick={() => applyScale(scale + 0.5)}
-                disabled={scale >= MAX_SCALE}
-                aria-label="Perbesar"
-                title="Perbesar"
-                className="w-10 h-10 sm:w-9 sm:h-9 rounded-lg hover:bg-black/5 active:bg-black/10 disabled:opacity-30 text-neutral-800 flex items-center justify-center transition-colors duration-150 cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-900"
-              >
-                <ZoomIn className="w-4 h-4" />
-              </button>
-              {scale > 1.02 && (
-                <button
-                  type="button"
-                  onClick={resetZoom}
-                  aria-label="Reset zoom"
-                  title="Reset zoom"
-                  className="w-10 h-10 sm:w-9 sm:h-9 rounded-lg hover:bg-black/5 active:bg-black/10 text-neutral-700 hover:text-neutral-950 flex items-center justify-center transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-900"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                </button>
-              )}
-              <span aria-hidden="true" className="w-px h-4 bg-black/12 mx-1 shrink-0" />
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Tutup pratinjau foto"
-                title="Tutup"
-                className="w-11 h-11 sm:w-9 sm:h-9 rounded-lg hover:bg-black/5 active:bg-black/10 text-neutral-900 flex items-center justify-center transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-900"
-              >
-                <X className="w-[18px] h-[18px]" />
-              </button>
-            </div>
           </motion.header>
 
           {/* Interactive Card-Stack Stage */}
@@ -650,17 +603,18 @@ export const ProductPhotoZoomModal: React.FC<ProductPhotoZoomModalProps> = ({
             )}
           </div>
 
-          {/* Unboxed Bottom Thumbnail Strip */}
-          {total > 1 ? (
-            <motion.div
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: 8 }}
-              transition={{ duration: 0.42, ease: ZOOM_EASE }}
-              className="px-4 py-3 pb-[max(1rem,env(safe-area-inset-bottom))] flex items-center justify-center shrink-0 z-40"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar max-w-full py-1 px-2">
+          {/* Bottom Dock: Close (X) + Zoom Controls + Thumbnails for Easy Thumb Reach */}
+          <motion.div
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 8 }}
+            transition={{ duration: 0.42, ease: ZOOM_EASE }}
+            className="px-4 py-3 pb-[max(1rem,env(safe-area-inset-bottom))] flex flex-col sm:flex-row items-center justify-between gap-3 shrink-0 z-40 bg-gradient-to-t from-[#f7f7f5]/95 via-[#f7f7f5]/80 to-transparent"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Thumbnails Strip */}
+            {total > 1 ? (
+              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar max-w-full py-0.5 px-1">
                 {images.map((url, idx) => {
                   const isActive = safeIndex === idx;
                   return (
@@ -670,12 +624,12 @@ export const ProductPhotoZoomModal: React.FC<ProductPhotoZoomModalProps> = ({
                       onClick={() => onChangeIndex(idx)}
                       aria-label={`Pilih foto ${idx + 1}`}
                       aria-current={isActive ? 'true' : undefined}
-                      className="group flex flex-col items-center gap-1.5 shrink-0 cursor-pointer focus-visible:outline-none"
+                      className="group flex flex-col items-center gap-1 shrink-0 cursor-pointer focus-visible:outline-none"
                     >
                       <div
-                        className={`w-10 h-10 sm:w-11 sm:h-11 rounded-lg overflow-hidden transition-all duration-200 ${
+                        className={`w-9 h-9 sm:w-10 sm:h-10 rounded-lg overflow-hidden transition-all duration-200 ${
                           isActive
-                            ? 'opacity-100 scale-100 shadow-sm'
+                            ? 'opacity-100 scale-100 shadow-sm ring-2 ring-neutral-900'
                             : 'opacity-45 scale-95 group-hover:opacity-80'
                         }`}
                       >
@@ -686,19 +640,62 @@ export const ProductPhotoZoomModal: React.FC<ProductPhotoZoomModalProps> = ({
                           referrerPolicy="no-referrer"
                         />
                       </div>
-                      <span
-                        className={`h-[2px] rounded-full transition-all duration-200 ${
-                          isActive ? 'w-5 bg-neutral-900' : 'w-0 bg-transparent'
-                        }`}
-                      />
                     </button>
                   );
                 })}
               </div>
-            </motion.div>
-          ) : (
-            <div className="h-[max(1rem,env(safe-area-inset-bottom))] shrink-0" />
-          )}
+            ) : (
+              <div />
+            )}
+
+            {/* Bottom Reachable Action Dock: Close & Zoom In/Out */}
+            <div className="flex items-center gap-1.5 bg-white/90 backdrop-blur-xl border border-black/8 shadow-[0_8px_24px_rgba(0,0,0,0.08)] rounded-full px-3 py-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => applyScale(scale - 0.5)}
+                disabled={scale <= MIN_SCALE}
+                aria-label="Perkecil"
+                title="Perkecil"
+                className="w-9 h-9 rounded-full hover:bg-neutral-100 active:scale-95 disabled:opacity-30 text-neutral-800 flex items-center justify-center transition-all cursor-pointer disabled:cursor-not-allowed"
+              >
+                <ZoomOut className="w-4 h-4" />
+              </button>
+              <span className="w-10 text-center text-xs font-semibold tabular-nums text-neutral-800 whitespace-nowrap">
+                {Math.round(scale * 100)}%
+              </span>
+              <button
+                type="button"
+                onClick={() => applyScale(scale + 0.5)}
+                disabled={scale >= MAX_SCALE}
+                aria-label="Perbesar"
+                title="Perbesar"
+                className="w-9 h-9 rounded-full hover:bg-neutral-100 active:scale-95 disabled:opacity-30 text-neutral-800 flex items-center justify-center transition-all cursor-pointer disabled:cursor-not-allowed"
+              >
+                <ZoomIn className="w-4 h-4" />
+              </button>
+              {scale > 1.02 && (
+                <button
+                  type="button"
+                  onClick={resetZoom}
+                  aria-label="Reset zoom"
+                  title="Reset zoom"
+                  className="w-9 h-9 rounded-full hover:bg-neutral-100 active:scale-95 text-neutral-700 flex items-center justify-center transition-all cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <span aria-hidden="true" className="w-px h-4 bg-neutral-200 mx-0.5" />
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Tutup pratinjau foto"
+                title="Tutup"
+                className="w-9 h-9 rounded-full bg-neutral-900 hover:bg-black active:scale-95 text-white flex items-center justify-center transition-all cursor-pointer shadow-xs"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </motion.div>
         </motion.div>
       )}
     </AnimatePresence>

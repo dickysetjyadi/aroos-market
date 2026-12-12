@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  getDoc,
   onSnapshot,
   query,
   where,
@@ -10,8 +11,10 @@ import { db } from '../lib/firebase';
 import { AccountStatus, UserAccount, UserRole } from '../types';
 import {
   getAllUsersFromDb,
+  getCurrentUserAccount,
   normalizeEmail,
   saveUserToDb,
+  setCurrentUserAccount,
 } from '../utils/userDb';
 import {
   hashEmailKey,
@@ -20,6 +23,7 @@ import {
   saveUserToFirestore,
   syncPublicProfileToFirestore,
 } from './phoneAuthService';
+import { deleteProductFromFirestore, getLocalProducts } from './productService';
 import { hashPassword } from '../utils/passwordHash';
 import {
   firestoreDeleteDoc,
@@ -537,17 +541,80 @@ export async function adminSetUserStatus(
 
 export async function adminDeleteUser(
   userId: string,
-  email?: string
-): Promise<void> {
+  email?: string,
+  options?: { brandName?: string; productIds?: string[] }
+): Promise<{ deletedCatalogCount: number }> {
   markUserDeleted(userId);
+
+  let resolvedEmail = normalizeEmail(email || '');
+  let resolvedBrandName = (options?.brandName || '').trim();
+
+  if (!resolvedEmail || !resolvedBrandName) {
+    try {
+      const userSnap = await getDoc(doc(db, 'users', userId));
+      if (userSnap.exists()) {
+        const uData = userSnap.data() as Partial<UserAccount>;
+        if (!resolvedEmail && uData.email) {
+          resolvedEmail = normalizeEmail(uData.email);
+        }
+        if (!resolvedBrandName) {
+          resolvedBrandName = (uData.sellerProfile?.brandName || uData.name || '').trim();
+        }
+      }
+    } catch {}
+  }
+
+  // Collect all catalog products owned by this user (Firestore + local + caller list)
+  const productIdsToDelete = new Set<string>(options?.productIds || []);
+  const lowerBrand = resolvedBrandName.toLowerCase();
+
+  getLocalProducts().forEach((p) => {
+    if (
+      p.sellerId === userId ||
+      (!p.sellerId &&
+        Boolean(lowerBrand) &&
+        (p.sellerBrandName || p.brand || '').trim().toLowerCase() === lowerBrand)
+    ) {
+      productIdsToDelete.add(p.id);
+    }
+  });
+
+  if (!isFirestoreQuotaExhausted()) {
+    try {
+      const qBySeller = query(collection(db, 'products'), where('sellerId', '==', userId));
+      const snap = await getDocs(qBySeller);
+      snap.forEach((d) => {
+        productIdsToDelete.add(d.id);
+      });
+    } catch (err) {
+      console.warn('Firestore seller catalog query warning during user delete:', err);
+    }
+  }
+
+  let deletedCatalogCount = 0;
+  for (const pid of productIdsToDelete) {
+    try {
+      await deleteProductFromFirestore(pid);
+      deletedCatalogCount += 1;
+    } catch (err) {
+      console.warn(`Failed deleting user catalog item ${pid}:`, err);
+    }
+  }
+
+  // Clear local user caches (and active local user session if matching)
   try {
     const localList = getAllUsersFromDb().filter((u) => u.id !== userId);
     localStorage.setItem('nura_users_database', JSON.stringify(localList));
   } catch {}
+  try {
+    if (getCurrentUserAccount()?.id === userId) {
+      setCurrentUserAccount(null);
+    }
+  } catch {}
 
-  if (email) {
+  if (resolvedEmail) {
     try {
-      const emailKey = await hashEmailKey(email);
+      const emailKey = await hashEmailKey(resolvedEmail);
       await firestoreDeleteDoc(doc(db, 'email_registry', emailKey));
     } catch {}
   }
@@ -561,4 +628,6 @@ export async function adminDeleteUser(
   try {
     await firestoreDeleteDoc(doc(db, 'public_profiles', userId));
   } catch {}
+
+  return { deletedCatalogCount };
 }

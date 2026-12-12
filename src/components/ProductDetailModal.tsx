@@ -209,17 +209,6 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
     return true;
   });
 
-  // Collect all photos from all reviews for this product
-  const allBuyerPhotos = productReviews.flatMap(r => 
-    (r.images || []).map(img => ({
-      imageUrl: img,
-      author: r.author,
-      comment: r.comment,
-      rating: r.rating,
-      userStats: r.userStats,
-    }))
-  );
-
 
   // Handle Photo Attachment by User
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -324,14 +313,20 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
 
   return (
     <motion.div
-      key="product-detail-backdrop"
-      initial={{ opacity: 0 }}
+      key="product-detail-root"
+      initial={{ opacity: 1 }}
       animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      transition={AROOS_BACKDROP_TRANSITION}
-      className="fixed inset-0 z-50 overflow-y-auto bg-black/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-6"
+      exit={{ opacity: 1, transition: { duration: 0.24 } }}
+      className="fixed inset-0 z-50 overflow-y-auto flex items-center justify-center p-2 sm:p-6"
       onClick={onClose}
     >
+      <motion.div
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        transition={AROOS_BACKDROP_TRANSITION}
+        className="fixed inset-0 bg-black/60 backdrop-blur-[5px] -z-10 will-change-[opacity] transform-gpu pointer-events-none"
+      />
       <motion.div
         key="product-detail-modal"
         variants={AROOS_MODAL_VARIANTS}
@@ -668,6 +663,50 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 </div>
               </div>
 
+              {/* Collapsible Product Description Section */}
+              {product.description && (() => {
+                const isLongDescription =
+                  product.description.length > 100 || product.description.split('\n').length > 4;
+                return (
+                  <div className="space-y-1.5">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400 font-mono block">
+                      Deskripsi Produk
+                    </span>
+                    <div className="relative">
+                      <p
+                        className={`text-xs sm:text-sm text-neutral-600 leading-relaxed whitespace-pre-wrap break-words transition-all duration-300 ${
+                          !isDescriptionExpanded && isLongDescription ? 'line-clamp-3 sm:line-clamp-4' : ''
+                        }`}
+                      >
+                        {product.description}
+                      </p>
+
+                      {/* Subtle fade-out gradient when collapsed */}
+                      {!isDescriptionExpanded && isLongDescription && (
+                        <div className="absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-white to-transparent pointer-events-none" />
+                      )}
+                    </div>
+
+                    {/* 'Read More' / 'Read Less' Toggle */}
+                    {isLongDescription && (
+                      <button
+                        type="button"
+                        onClick={() => setIsDescriptionExpanded(!isDescriptionExpanded)}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-neutral-900 hover:text-black underline underline-offset-4 decoration-neutral-300 hover:decoration-neutral-900 transition-colors cursor-pointer pt-0.5"
+                        aria-expanded={isDescriptionExpanded}
+                      >
+                        <span>{isDescriptionExpanded ? 'Read Less' : 'Read More'}</span>
+                        <ChevronDown
+                          className={`w-3.5 h-3.5 transition-transform duration-200 ${
+                            isDescriptionExpanded ? 'rotate-180' : ''
+                          }`}
+                        />
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
+
               {/* Inline Structured Specifications (Moved directly into Product Detail Modal) */}
               <div className="p-3.5 bg-neutral-50/90 rounded-2xl border border-neutral-200/80 space-y-2 text-xs">
                 <div className="flex items-start justify-between gap-3">
@@ -717,84 +756,6 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 )}
 
               </div>
-
-              {(safeShopeeUrl || safeTokopediaUrl) && (
-                <div className="space-y-1.5">
-                  <span className="text-[11px] font-semibold text-neutral-500 block">
-                    Tersedia juga di Marketplace
-                  </span>
-                  <div className="flex flex-wrap gap-2">
-                    {safeShopeeUrl && (
-                      <a
-                        href={safeShopeeUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="flex-1 min-w-[140px] inline-flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-orange-200 bg-orange-50/75 hover:bg-orange-100/80 text-[#EE4D2D] text-xs font-semibold transition-all active:scale-[0.98] cursor-pointer"
-                      >
-                        <span className="inline-flex items-center gap-2 truncate">
-                          <span className="w-2 h-2 rounded-full bg-[#EE4D2D] shrink-0" />
-                          <span className="truncate">Lihat di Shopee</span>
-                        </span>
-                        <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                      </a>
-                    )}
-                    {safeTokopediaUrl && (
-                      <a
-                        href={safeTokopediaUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="flex-1 min-w-[140px] inline-flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-emerald-200 bg-emerald-50/75 hover:bg-emerald-100/80 text-[#03AC0E] text-xs font-semibold transition-all active:scale-[0.98] cursor-pointer"
-                      >
-                        <span className="inline-flex items-center gap-2 truncate">
-                          <span className="w-2 h-2 rounded-full bg-[#03AC0E] shrink-0" />
-                          <span className="truncate">Lihat di Tokopedia</span>
-                        </span>
-                        <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                      </a>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* Collapsible Product Description Section */}
-              {product.description && (
-                <div className="space-y-1.5">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400 font-mono block">
-                    Deskripsi Produk
-                  </span>
-                  <div className="relative">
-                    <p 
-                      className={`text-xs sm:text-sm text-neutral-600 leading-relaxed transition-all duration-300 ${
-                        !isDescriptionExpanded ? 'line-clamp-3 sm:line-clamp-4' : ''
-                      }`}
-                    >
-                      {product.description}
-                    </p>
-                    
-                    {/* Subtle fade-out gradient when collapsed */}
-                    {!isDescriptionExpanded && (product.description?.length > 120) && (
-                      <div className="absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-white to-transparent pointer-events-none" />
-                    )}
-                  </div>
-
-                  {/* 'Read More' / 'Read Less' Toggle */}
-                  {(product.description?.length > 100) && (
-                    <button
-                      type="button"
-                      onClick={() => setIsDescriptionExpanded(!isDescriptionExpanded)}
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-neutral-900 hover:text-black underline underline-offset-4 decoration-neutral-300 hover:decoration-neutral-900 transition-colors cursor-pointer pt-0.5"
-                      aria-expanded={isDescriptionExpanded}
-                    >
-                      <span>{isDescriptionExpanded ? 'Read Less' : 'Read More'}</span>
-                      <ChevronDown 
-                        className={`w-3.5 h-3.5 transition-transform duration-200 ${
-                          isDescriptionExpanded ? 'rotate-180' : ''
-                        }`} 
-                      />
-                    </button>
-                  )}
-                </div>
-              )}
 
               {/* Color Selector */}
               {product.colors && product.colors.length > 0 && (
@@ -883,65 +844,77 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 )
               )}
 
-              {/* Optional Garment Measurements Display */}
-              {product.measurements &&
-                Object.values(product.measurements).some((v) => typeof v === 'number' && v > 0) && (
-                  <div className="p-3 rounded-2xl bg-neutral-50 border border-neutral-200/80 space-y-2">
-                    <span className="text-[11px] font-semibold text-neutral-600 block">
-                      Detail Ukuran Aktual (cm)
+              {/* Minimalist Garment Measurements */}
+              {(() => {
+                const m = product.measurements;
+                if (!m) return null;
+                const measurementItems = [
+                  { label: 'Panjang Baju', value: m.panjangBaju },
+                  { label: 'Lebar Dada', value: m.lebarDada },
+                  { label: 'Lebar Bahu', value: m.lebarBahu },
+                  { label: 'Panjang Celana', value: m.panjangCelana },
+                  { label: 'Lebar Pinggang', value: m.lebarPinggang },
+                  { label: 'Open Leg', value: m.openLeg },
+                ].filter(
+                  (item): item is { label: string; value: number } =>
+                    typeof item.value === 'number' && item.value > 0
+                );
+                if (measurementItems.length === 0) return null;
+                return (
+                  <div className="pt-2.5 border-t border-neutral-100 space-y-2">
+                    <span className="text-xs font-medium text-neutral-500 block">
+                      Detail Ukuran
                     </span>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                      {product.measurements.panjangBaju !== undefined && (
-                        <div className="bg-white rounded-xl px-2.5 py-1.5 border border-neutral-200/70">
-                          <span className="text-[10px] text-neutral-400 block">Panjang Baju</span>
-                          <span className="text-xs font-bold text-neutral-900 tabular-nums">
-                            {product.measurements.panjangBaju} cm
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-5 gap-y-2 text-xs">
+                      {measurementItems.map((item) => (
+                        <div
+                          key={item.label}
+                          className="flex items-baseline justify-between gap-2 border-b border-neutral-100 pb-1.5"
+                        >
+                          <span className="text-neutral-500 truncate">{item.label}</span>
+                          <span className="font-semibold text-neutral-900 tabular-nums shrink-0">
+                            {item.value} cm
                           </span>
                         </div>
-                      )}
-                      {product.measurements.lebarDada !== undefined && (
-                        <div className="bg-white rounded-xl px-2.5 py-1.5 border border-neutral-200/70">
-                          <span className="text-[10px] text-neutral-400 block">Lebar Dada</span>
-                          <span className="text-xs font-bold text-neutral-900 tabular-nums">
-                            {product.measurements.lebarDada} cm
-                          </span>
-                        </div>
-                      )}
-                      {product.measurements.lebarBahu !== undefined && (
-                        <div className="bg-white rounded-xl px-2.5 py-1.5 border border-neutral-200/70">
-                          <span className="text-[10px] text-neutral-400 block">Lebar Bahu</span>
-                          <span className="text-xs font-bold text-neutral-900 tabular-nums">
-                            {product.measurements.lebarBahu} cm
-                          </span>
-                        </div>
-                      )}
-                      {product.measurements.panjangCelana !== undefined && (
-                        <div className="bg-white rounded-xl px-2.5 py-1.5 border border-neutral-200/70">
-                          <span className="text-[10px] text-neutral-400 block">Panjang Celana</span>
-                          <span className="text-xs font-bold text-neutral-900 tabular-nums">
-                            {product.measurements.panjangCelana} cm
-                          </span>
-                        </div>
-                      )}
-                      {product.measurements.lebarPinggang !== undefined && (
-                        <div className="bg-white rounded-xl px-2.5 py-1.5 border border-neutral-200/70">
-                          <span className="text-[10px] text-neutral-400 block">Lebar Pinggang</span>
-                          <span className="text-xs font-bold text-neutral-900 tabular-nums">
-                            {product.measurements.lebarPinggang} cm
-                          </span>
-                        </div>
-                      )}
-                      {product.measurements.openLeg !== undefined && (
-                        <div className="bg-white rounded-xl px-2.5 py-1.5 border border-neutral-200/70">
-                          <span className="text-[10px] text-neutral-400 block">Open Leg</span>
-                          <span className="text-xs font-bold text-neutral-900 tabular-nums">
-                            {product.measurements.openLeg} cm
-                          </span>
-                        </div>
-                      )}
+                      ))}
                     </div>
                   </div>
-                )}
+                );
+              })()}
+
+              {(safeShopeeUrl || safeTokopediaUrl) && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <span className="text-xs font-medium text-neutral-500">
+                    Marketplace :
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {safeShopeeUrl && (
+                      <a
+                        href={safeShopeeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-neutral-200 bg-white hover:border-[#EE4D2D]/50 hover:bg-orange-50/40 text-neutral-800 hover:text-[#EE4D2D] text-xs font-medium transition-colors active:scale-[0.98] cursor-pointer"
+                      >
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#EE4D2D] shrink-0" />
+                        <span>Shopee</span>
+                        <ExternalLink className="w-3 h-3 text-neutral-400 shrink-0" />
+                      </a>
+                    )}
+                    {safeTokopediaUrl && (
+                      <a
+                        href={safeTokopediaUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-neutral-200 bg-white hover:border-[#03AC0E]/50 hover:bg-emerald-50/40 text-neutral-800 hover:text-[#03AC0E] text-xs font-medium transition-colors active:scale-[0.98] cursor-pointer"
+                      >
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#03AC0E] shrink-0" />
+                        <span>Tokopedia</span>
+                        <ExternalLink className="w-3 h-3 text-neutral-400 shrink-0" />
+                      </a>
+                    )}
+                  </div>
+                </div>
+              )}
 
             </div>
           </div>
@@ -989,44 +962,6 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 </span>
               ) : null}
             </div>
-
-            {/* Galeri Foto Pembeli (Photo Showcase Strip) */}
-            {allBuyerPhotos.length > 0 && (
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <h4 className="text-xs font-bold uppercase tracking-wider text-neutral-800 flex items-center gap-1.5 font-mono">
-                    <Camera className="w-3.5 h-3.5 text-neutral-700" />
-                    <span>Galeri Foto Pembeli ({allBuyerPhotos.length} Foto)</span>
-                  </h4>
-                  <span className="text-[11px] text-neutral-400">Ketuk foto untuk memperbesar</span>
-                </div>
-
-                <div className="flex gap-2.5 overflow-x-auto pb-2 no-scrollbar">
-                  {allBuyerPhotos.map((item, idx) => (
-                    <button
-                      key={idx}
-                      onClick={() => setActiveLightbox(item)}
-                      className="group relative w-20 h-20 sm:w-24 sm:h-24 rounded-2xl overflow-hidden shrink-0 border border-neutral-200/90 shadow-2xs hover:ring-2 hover:ring-neutral-900 transition-all cursor-pointer"
-                    >
-                      <img 
-                        src={item.imageUrl} 
-                        alt={`Foto Pembeli ${item.author}`} 
-                        loading="lazy"
-                        decoding="async"
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover group-hover:scale-108 transition-transform duration-300" 
-                      />
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-1.5">
-                        <span className="text-[9px] text-white font-medium truncate">{item.author}</span>
-                      </div>
-                      <div className="absolute top-1 right-1 bg-black/50 text-white rounded-full p-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                        <Maximize2 className="w-2.5 h-2.5" />
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
 
             {/* Review Filter Pills */}
             <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pt-1">
@@ -1487,9 +1422,6 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 <div className="p-3 sm:p-4 bg-black/60 flex items-center justify-between border-b border-white/10">
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-bold">{activeLightbox.author}</span>
-                    <span className="text-[10px] text-emerald-400 font-semibold bg-emerald-950/80 px-2 py-0.5 rounded-full border border-emerald-500/30">
-                      Verified OOTD
-                    </span>
                   </div>
                   <button
                     onClick={() => setActiveLightbox(null)}

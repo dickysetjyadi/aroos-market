@@ -102,17 +102,17 @@ export const Navbar: React.FC<NavbarProps> = ({
             {/* Right Action Zone */}
             <div className="flex items-center gap-2 sm:gap-3 shrink-0">
               
-              {/* Direct Carousell-style Sell Button */}
+              {/* Apple-style Vibrant #f42b03 Frosted Glass Sell Button */}
               <button
                 type="button"
                 onClick={onOpenSell}
-                className={`inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-1.5 rounded-full text-xs font-bold transition-all duration-200 active:scale-95 cursor-pointer whitespace-nowrap shrink-0 shadow-sm ${
+                className={`inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-1.5 rounded-full text-xs font-bold text-white backdrop-blur-xl backdrop-saturate-200 border border-white/45 transition-all duration-200 active:scale-95 cursor-pointer whitespace-nowrap shrink-0 ${
                   activeMode === 'seller'
-                    ? 'bg-red-700 text-white ring-2 ring-red-200'
-                    : 'bg-red-600 hover:bg-red-700 text-white'
+                    ? 'bg-[#e02400] ring-2 ring-[#f42b03]/40 shadow-[inset_0_1px_1px_rgba(255,255,255,0.5),inset_0_-1px_2px_rgba(140,20,0,0.32),0_6px_20px_rgba(244,43,3,0.48)]'
+                    : 'bg-[#f42b03]/90 hover:bg-[#f42b03] shadow-[inset_0_1px_1px_rgba(255,255,255,0.55),inset_0_-1px_2px_rgba(140,20,0,0.28),0_4px_16px_rgba(244,43,3,0.42)]'
                 }`}
               >
-                <Plus className="w-3.5 h-3.5 shrink-0 stroke-[2.5]" />
+                <Plus className="w-3.5 h-3.5 shrink-0 stroke-[2.75]" />
                 <span>Jual</span>
               </button>
 

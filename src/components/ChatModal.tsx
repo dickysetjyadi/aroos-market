@@ -36,7 +36,7 @@ import {
   updateConversationInFirestore,
   updateTypingStatusInFirestore,
 } from '../services/chatService';
-import { signInWithGoogle } from '../lib/firebase';
+import { formatGoogleAuthError, signInWithGoogle } from '../lib/firebase';
 import {
   buildBuyerReviewId,
   getBuyerReviewForConversation,
@@ -626,19 +626,11 @@ export const ChatModal: React.FC<ChatModalProps> = ({
         setQuickAuthErr('Gagal menghubungkan sesi Google. Silakan coba lagi.');
       }
     } catch (err: unknown) {
-      const code = (err as { code?: string })?.code || '';
-      const rawMsg = err instanceof Error ? err.message : String(err || '');
-      if (
-        code === 'auth/popup-closed-by-user' ||
-        code === 'auth/cancelled-popup-request' ||
-        code === 'auth/user-cancelled' ||
-        rawMsg.includes('auth/user-cancelled') ||
-        rawMsg.includes('auth/popup-closed-by-user') ||
-        rawMsg.includes('IdP denied access')
-      ) {
+      const formatted = formatGoogleAuthError(err);
+      if (formatted.isCancelled) {
         return;
       }
-      setQuickAuthErr('Gagal masuk dengan Google. Silakan coba lagi.');
+      setQuickAuthErr(formatted.message);
     } finally {
       setIsVerifyingChat(false);
     }

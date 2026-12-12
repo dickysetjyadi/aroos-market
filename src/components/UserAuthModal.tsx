@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   X, ArrowRight, LogIn, ArrowLeft,
@@ -11,14 +11,14 @@ import {
   isValidEmailFormat,
 } from '../utils/userDb';
 import {
-  fetchUserByIdFromFirestore,
+  completeGoogleUserSignIn,
   findUserInDatabase,
   isEmailRegistered,
   registerUserWithEmail,
   resetUserPasswordByIdentity,
   saveUserToFirestore,
 } from '../services/phoneAuthService';
-import { signInWithGoogle } from '../lib/firebase';
+import { formatGoogleAuthError, signInWithGoogle } from '../lib/firebase';
 import {
   establishFirebaseChatSession,
   establishPasswordChatSession,
@@ -36,7 +36,7 @@ import {
 import { recordAuthTelemetryLog } from '../services/telemetryService';
 import { useConfirm } from './ConfirmDialogContext';
 import {
-  AROOS_BACKDROP_TRANSITION,
+  AROOS_EASE,
   AROOS_MODAL_TRANSITION,
   AROOS_MODAL_VARIANTS,
 } from '../utils/motionPresets';
@@ -63,7 +63,6 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
   useBodyScrollLock(isOpen);
   const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'adminClaim'>(initialMode);
   const [successState, setSuccessState] = useState<'idle' | 'processing' | 'success'>('idle');
-  const [pendingAccount, setPendingAccount] = useState<UserAccount | null>(null);
 
   // Login form state
   const [loginIdentifier, setLoginIdentifier] = useState('');
@@ -99,12 +98,23 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
 
+  const transitionTimersRef = useRef<number[]>([]);
+
+  const clearTransitionTimers = () => {
+    transitionTimersRef.current.forEach((id) => window.clearTimeout(id));
+    transitionTimersRef.current = [];
+  };
+
+  useEffect(() => {
+    return () => clearTransitionTimers();
+  }, []);
+
   // Sync mode when modal opens
   useEffect(() => {
     if (isOpen) {
+      clearTransitionTimers();
       setMode(initialMode);
       setSuccessState('idle');
-      setPendingAccount(null);
       setLoginError('');
       setRegisterError('');
       setForgotError('');
@@ -121,24 +131,26 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
       setRegisterPassword('');
       setConfirmPassword('');
     } else {
+      clearTransitionTimers();
       setSuccessState('idle');
-      setPendingAccount(null);
     }
   }, [isOpen, initialMode]);
 
   const startSuccessTransition = (account: UserAccount) => {
-    setPendingAccount(account);
+    clearTransitionTimers();
     setSuccessState('processing');
 
-    setTimeout(() => {
+    const t1 = window.setTimeout(() => {
       setSuccessState('success');
 
-      setTimeout(() => {
+      const t2 = window.setTimeout(() => {
         onSuccess(account);
         setSuccessState('idle');
         onClose();
-      }, 900);
-    }, 700);
+      }, 800);
+      transitionTimersRef.current.push(t2);
+    }, 2200);
+    transitionTimersRef.current.push(t1);
   };
 
   const handleGoogleAuth = async () => {
@@ -147,139 +159,32 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
     setIsGoogleLoading(true);
     try {
       const cred = await signInWithGoogle();
-      const fbUser = cred.user;
-      const normalizedGoogleEmail = normalizeEmail(fbUser.email || '');
-      let existing = await fetchUserByIdFromFirestore(fbUser.uid);
-      if (!existing && normalizedGoogleEmail) {
-        existing = await findUserInDatabase(normalizedGoogleEmail);
+      const result = await completeGoogleUserSignIn(cred.user);
+      if (result.status === 'blocked') {
+        const msg = `Akun Anda diblokir oleh admin${
+          result.reason ? `: ${result.reason}` : '.'
+        }`;
+        setLoginError(msg);
+        setRegisterError(msg);
+        return;
       }
-
-      if (existing) {
-        if (existing.accountStatus === 'blocked') {
-          setLoginError(
-            `Akun Anda diblokir oleh admin${
-              existing.statusReason ? `: ${existing.statusReason}` : '.'
-            }`
-          );
-          setRegisterError(
-            `Akun Anda diblokir oleh admin${
-              existing.statusReason ? `: ${existing.statusReason}` : '.'
-            }`
-          );
-          return;
-        }
-        if (existing.accountStatus === 'banned') {
-          setLoginError(
-            `Akun Anda dibanned permanen${
-              existing.statusReason ? `: ${existing.statusReason}` : '.'
-            }`
-          );
-          setRegisterError(
-            `Akun Anda dibanned permanen${
-              existing.statusReason ? `: ${existing.statusReason}` : '.'
-            }`
-          );
-          return;
-        }
-
-        let finalExisting = existing;
-        if (!finalExisting.avatarUrl && fbUser.photoURL) {
-          finalExisting = { ...finalExisting, avatarUrl: fbUser.photoURL };
-          void saveUserToFirestore(finalExisting).catch(() => {});
-        }
-        await establishFirebaseChatSession({
-          name: finalExisting.name,
-          brandName: finalExisting.sellerProfile?.brandName,
-        });
-        setCurrentUserAccount(finalExisting);
-        void recordAuthTelemetryLog({
-          userId: finalExisting.id,
-          userName: finalExisting.name,
-          userEmail: finalExisting.email,
-          action: 'login',
-          fallbackCity:
-            finalExisting.buyerProfile?.city ||
-            finalExisting.sellerProfile?.brandCity ||
-            'Indonesia',
-        });
-        startSuccessTransition(finalExisting);
+      if (result.status === 'banned') {
+        const msg = `Akun Anda dibanned permanen${
+          result.reason ? `: ${result.reason}` : '.'
+        }`;
+        setLoginError(msg);
+        setRegisterError(msg);
         return;
       }
 
-      const today = new Date().toISOString().split('T')[0];
-      const fallbackName = (
-        fbUser.displayName ||
-        (normalizedGoogleEmail ? normalizedGoogleEmail.split('@')[0] : '') ||
-        'Pengguna AROOS'
-      )
-        .trim()
-        .slice(0, 80);
-
-      const googleDraft: UserAccount = {
-        id: fbUser.uid,
-        name: fallbackName,
-        email: normalizedGoogleEmail.slice(0, 120),
-        phone: (fbUser.phoneNumber || '').slice(0, 30),
-        avatarUrl: fbUser.photoURL || '',
-        roles: ['buyer', 'seller'],
-        activeRole: 'buyer',
-        buyerProfile: {
-          city: 'Jakarta Selatan',
-          address: '',
-          postalCode: '',
-          totalOrdersCount: 0,
-        },
-        sellerProfile: {
-          brandName: fallbackName,
-          brandCity: 'Jakarta Selatan',
-          planId: 'starter',
-          registeredAt: today,
-          verifiedBrand: true,
-        },
-        createdAt: today,
-      };
-
-      let savedAccount = googleDraft;
-      try {
-        savedAccount = await registerUserWithEmail(googleDraft, { skipEmailCheck: true });
-      } catch {
-        try {
-          savedAccount = await saveUserToFirestore(googleDraft);
-        } catch {}
-      }
-
-      await establishFirebaseChatSession({
-        name: savedAccount.name,
-        brandName: savedAccount.sellerProfile?.brandName,
-      });
-      setCurrentUserAccount(savedAccount);
-      void recordAuthTelemetryLog({
-        userId: savedAccount.id,
-        userName: savedAccount.name,
-        userEmail: savedAccount.email,
-        action: 'register',
-        fallbackCity: 'Jakarta Selatan',
-      });
-      startSuccessTransition(savedAccount);
+      startSuccessTransition(result.account);
     } catch (err: unknown) {
-      const code = (err as { code?: string })?.code || '';
-      const rawMsg = err instanceof Error ? err.message : String(err || '');
-      if (
-        code === 'auth/popup-closed-by-user' ||
-        code === 'auth/cancelled-popup-request' ||
-        code === 'auth/user-cancelled' ||
-        rawMsg.includes('auth/user-cancelled') ||
-        rawMsg.includes('auth/popup-closed-by-user') ||
-        rawMsg.includes('IdP denied access')
-      ) {
+      const formatted = formatGoogleAuthError(err);
+      if (formatted.isCancelled) {
         return;
       }
-      const friendlyMsg =
-        code === 'auth/popup-blocked'
-          ? 'Popup login diblokir oleh browser. Izinkan popup lalu coba lagi.'
-          : 'Gagal masuk dengan Google. Silakan coba lagi.';
-      if (mode === 'register') setRegisterError(friendlyMsg);
-      else setLoginError(friendlyMsg);
+      if (mode === 'register') setRegisterError(formatted.message);
+      else setLoginError(formatted.message);
     } finally {
       setIsGoogleLoading(false);
     }
@@ -639,105 +544,76 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
     <AnimatePresence>
       {isOpen && (
         <motion.div
+          key="auth-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.28, ease: AROOS_EASE }}
+          className="fixed inset-0 z-50 bg-neutral-900/28 backdrop-blur-[5px] will-change-[opacity] transform-gpu pointer-events-none"
+        >
+          <AnimatePresence>
+            {successState !== 'idle' && (
+              <motion.div
+                key="auth-verify-veil"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.28, ease: AROOS_EASE }}
+                className="absolute inset-0 bg-neutral-50/88 backdrop-blur-md will-change-[opacity]"
+              />
+            )}
+          </AnimatePresence>
+        </motion.div>
+      )}
+      {isOpen && (
+        <motion.div
           key="auth-modal-root"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          transition={AROOS_BACKDROP_TRANSITION}
+          transition={{ duration: 0.24, ease: AROOS_EASE }}
           className="fixed inset-0 z-50 overflow-y-auto flex items-center justify-center p-2.5 sm:p-6"
           onClick={successState === 'idle' ? onClose : undefined}
         >
-          {/* Smooth Dark Backdrop */}
-          <div className="fixed inset-0 bg-black/50 backdrop-blur-xs -z-10" />
 
           <AnimatePresence mode="wait">
             {successState !== 'idle' ? (
               <motion.div
                 key="success-screen"
-                initial={{ opacity: 0, scale: 0.98 }}
+                role="status"
+                aria-label="Memverifikasi masuk"
+                initial={{ opacity: 0, scale: 0.94 }}
                 animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.98 }}
-                transition={{ duration: 0.3, ease: 'easeOut' }}
-                className="fixed inset-0 z-50 flex items-center justify-center p-6 bg-black/92 backdrop-blur-2xl overflow-hidden select-none"
+                exit={{ opacity: 0, scale: 0.96 }}
+                transition={{ duration: 0.25, ease: AROOS_EASE }}
+                className="relative w-24 h-24 bg-white rounded-3xl border border-neutral-200/80 shadow-[0_18px_45px_-12px_rgba(0,0,0,0.08)] flex items-center justify-center select-none"
                 onClick={(e) => e.stopPropagation()}
               >
-                {/* Luminous atmospheric aurora */}
-                <motion.div
-                  initial={{ opacity: 0, y: 70, scale: 0.95 }}
-                  animate={
-                    successState === 'processing'
-                      ? {
-                          opacity: [0, 0.9, 0.85, 0.75],
-                          y: [80, 25, -30],
-                          scale: [0.95, 1.05, 1.15],
-                        }
-                      : {
-                          opacity: [0.75, 0],
-                          y: -40,
-                          transition: { duration: 0.5, ease: 'easeOut' },
-                        }
-                  }
-                  transition={{ duration: 1.4, ease: [0.16, 1, 0.3, 1] }}
-                  className="absolute -bottom-24 left-1/2 -translate-x-1/2 w-[34rem] sm:w-[44rem] h-80 sm:h-96 pointer-events-none rounded-full blur-3xl"
-                  style={{
-                    background:
-                      'radial-gradient(ellipse at center bottom, rgba(251, 146, 60, 0.45) 0%, rgba(236, 72, 153, 0.4) 35%, rgba(147, 51, 234, 0.35) 60%, rgba(79, 70, 229, 0.2) 80%, transparent 95%)',
-                  }}
-                />
-
-                {/* Content Box */}
-                <div className="relative z-10 max-w-sm w-full text-center space-y-6">
+                <AnimatePresence mode="wait">
                   {successState === 'processing' ? (
                     <motion.div
                       key="proc-box"
-                      initial={{ opacity: 0, scale: 0.9 }}
+                      initial={{ opacity: 0, scale: 0.88 }}
                       animate={{ opacity: 1, scale: 1 }}
-                      exit={{ opacity: 0, scale: 0.95 }}
-                      transition={{ duration: 0.3 }}
-                      className="space-y-4"
+                      exit={{ opacity: 0, scale: 0.88 }}
+                      transition={{ duration: 0.22, ease: AROOS_EASE }}
+                      className="w-12 h-12 rounded-full bg-neutral-100 border border-neutral-200/80 flex items-center justify-center text-neutral-700"
                     >
-                      <div className="w-16 h-16 mx-auto rounded-full bg-white/10 backdrop-blur-md border border-white/20 flex items-center justify-center">
-                        <Loader2 className="w-8 h-8 text-white animate-spin" />
-                      </div>
-                      <div>
-                        <h3 className="text-xl font-bold text-white tracking-tight">
-                          Menyiapkan Akun Anda
-                        </h3>
-                        <p className="text-xs text-neutral-400 mt-1">
-                          Menghubungkan ke katalog karya busana lokal AROOS...
-                        </p>
-                      </div>
+                      <Loader2 className="w-5 h-5 animate-spin" />
                     </motion.div>
                   ) : (
                     <motion.div
                       key="succ-box"
-                      initial={{ opacity: 0, scale: 0.92, y: 10 }}
-                      animate={{ opacity: 1, scale: 1, y: 0 }}
-                      transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
-                      className="space-y-4"
+                      initial={{ opacity: 0, scale: 0.85 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      exit={{ opacity: 0, scale: 0.9 }}
+                      transition={{ duration: 0.25, ease: AROOS_EASE }}
+                      className="w-12 h-12 rounded-full bg-emerald-50 border border-emerald-200/80 flex items-center justify-center text-emerald-600"
                     >
-                      <motion.div
-                        initial={{ scale: 0.5, rotate: -30 }}
-                        animate={{ scale: 1, rotate: 0 }}
-                        transition={{ type: 'spring', damping: 14, stiffness: 200 }}
-                        className="w-16 h-16 mx-auto rounded-full bg-emerald-500/20 backdrop-blur-md border border-emerald-400/40 flex items-center justify-center text-emerald-400 shadow-lg shadow-emerald-500/20"
-                      >
-                        <Check className="w-8 h-8 stroke-[2.5]" />
-                      </motion.div>
-                      <div>
-                        <h3 className="text-xl font-bold text-white tracking-tight">
-                          Selamat Datang di AROOS
-                        </h3>
-                        <p className="text-sm font-medium text-neutral-300 mt-1">
-                          {pendingAccount?.name}
-                        </p>
-                        <p className="text-xs text-neutral-400 mt-0.5">
-                          Akun Anda aktif untuk belanja dan berjualan di AROOS.
-                        </p>
-                      </div>
+                      <Check className="w-5 h-5 stroke-[2.5]" />
                     </motion.div>
                   )}
-                </div>
+                </AnimatePresence>
               </motion.div>
             ) : (
               /* MAIN AUTH CARD */
@@ -864,7 +740,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                           ) : (
                             <LogIn className="w-4 h-4" />
                           )}
-                          <span>{isCheckingLogin ? 'Memeriksa...' : 'Masuk Langsung'}</span>
+                          <span>{isCheckingLogin ? 'Memverifikasi...' : 'Masuk Langsung'}</span>
                         </button>
                       </div>
                     </form>
@@ -903,7 +779,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                           />
                         </svg>
                       )}
-                      <span>{isGoogleLoading ? 'Menghubungkan Google...' : 'Lanjutkan dengan Google'}</span>
+                      <span>{isGoogleLoading ? 'Menghubungkan...' : 'Lanjutkan dengan Google'}</span>
                     </button>
 
                     {/* Switch to Register */}
@@ -1246,7 +1122,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                           {isSubmitting ? (
                             <>
                               <Loader2 className="w-4 h-4 animate-spin" />
-                              <span>Memeriksa &amp; Mendaftar...</span>
+                              <span>Mendaftar...</span>
                             </>
                           ) : (
                             <>
@@ -1292,7 +1168,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                           />
                         </svg>
                       )}
-                      <span>{isGoogleLoading ? 'Menghubungkan Google...' : 'Daftar dengan Google'}</span>
+                      <span>{isGoogleLoading ? 'Menghubungkan...' : 'Daftar dengan Google'}</span>
                     </button>
 
                     {/* Switch to Login */}

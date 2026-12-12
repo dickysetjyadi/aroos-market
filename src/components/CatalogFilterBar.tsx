@@ -15,6 +15,7 @@ import {
 } from '../types';
 import { CATEGORY_LIST, GENDER_OPTIONS, PRICE_PRESETS, getCategorySpec } from '../data/categorySpecs';
 import { useBodyScrollLock } from '../utils/useBodyScrollLock';
+import { useBottomSheetSwipe } from '../utils/useBottomSheetSwipe';
 import {
   AROOS_BACKDROP_TRANSITION,
   AROOS_COLLAPSE_TRANSITION,
@@ -131,6 +132,16 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
   }, []);
 
   useBodyScrollLock(isOpen);
+  const {
+    y: filterSheetY,
+    sheetRef: filterSheetRef,
+    scrollBodyRef: filterScrollRef,
+    handlePointerDown: handleFilterHeaderPointerDown,
+  } = useBottomSheetSwipe({
+    isOpen,
+    onClose: () => setIsOpen(false),
+    mobileMaxWidth: 768,
+  });
 
   const categoryScrollRef = useRef<HTMLDivElement>(null);
   const categoryItemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
@@ -611,11 +622,20 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                         animate="animate"
                         exit="exit"
                         transition={isMobileViewport ? { duration: 0.22, ease: AROOS_EASE } : AROOS_MODAL_TRANSITION}
-                        className="pointer-events-auto w-full md:w-[760px] max-w-full max-h-[92dvh] md:max-h-[88vh] flex flex-col overflow-hidden bg-white rounded-t-3xl md:rounded-2xl border-t md:border border-neutral-200 shadow-2xl"
+                        className="pointer-events-auto w-full md:w-[760px] max-w-full flex justify-center"
                       >
+                        <motion.div
+                          ref={filterSheetRef}
+                          style={{ y: filterSheetY }}
+                          className="w-full max-h-[92dvh] md:max-h-[88vh] flex flex-col overflow-hidden bg-white rounded-t-3xl md:rounded-2xl border-t md:border border-neutral-200 shadow-2xl"
+                        >
                         {/* Panel Header */}
-                        <div className="shrink-0 px-4 sm:px-6 pt-2.5 pb-3 md:pt-4 border-b border-neutral-100 bg-white">
-                          <div className="w-9 h-1 rounded-full bg-neutral-200 mx-auto mb-2.5 md:hidden" />
+                        <div
+                          data-sheet-handle
+                          onPointerDown={handleFilterHeaderPointerDown}
+                          className="shrink-0 px-4 sm:px-6 pt-2.5 pb-3 md:pt-4 border-b border-neutral-100 bg-white touch-none md:touch-auto"
+                        >
+                          <div className="w-9 h-1 rounded-full bg-neutral-300/80 mx-auto mb-2.5 md:hidden" />
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-2">
                               <span className="text-sm sm:text-base font-bold tracking-tight text-neutral-900">
@@ -640,7 +660,7 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setIsOpen(false)}
-                                className="p-1.5 -mr-1 text-neutral-400 hover:text-neutral-700 rounded-lg hover:bg-neutral-100 transition-colors cursor-pointer"
+                                className="hidden md:inline-flex p-1.5 -mr-1 text-neutral-400 hover:text-neutral-700 rounded-lg hover:bg-neutral-100 transition-colors cursor-pointer"
                                 aria-label="Tutup panel filter"
                               >
                                 <X className="w-4 h-4" />
@@ -650,7 +670,10 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                         </div>
 
                         {/* 1-Page Balanced Body (2 columns on desktop, single compact flow on mobile) */}
-                        <div className="flex-1 overflow-y-auto overscroll-contain px-4 sm:px-6 py-4">
+                        <div
+                          ref={filterScrollRef}
+                          className="flex-1 overflow-y-auto overscroll-contain px-4 sm:px-6 py-4"
+                        >
                           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-6 items-start">
                             {/* Left Column: Urutkan, Tampilkan, Kategori & Kota */}
                             <div className="space-y-3.5">
@@ -831,23 +854,19 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                                   <span className="block text-[11px] font-semibold text-neutral-500">
                                     Kondisi
                                   </span>
-                                  <div className="grid grid-cols-3 gap-1 p-1 bg-neutral-100 rounded-lg border border-neutral-200/60">
-                                    {(['Semua', 'Baru', 'Pre-loved'] as const).map((cond) => (
-                                      <button
-                                        key={cond}
-                                        type="button"
-                                        onClick={() => onChangeCondition(cond)}
-                                        className={`h-7 px-2 rounded-md text-[11px] font-medium transition-all cursor-pointer whitespace-nowrap ${
-                                          selectedCondition === cond
-                                            ? 'bg-white text-neutral-900 font-semibold shadow-2xs'
-                                            : 'text-neutral-600 hover:text-neutral-900'
-                                        }`}
-                                      >
-                                        {cond}
-                                      </button>
-                                    ))}
-                                  </div>
-                                </div>
+                                   <select
+                                     value={selectedCondition}
+                                     onChange={(e) => onChangeCondition(e.target.value)}
+                                     className="w-full h-9 px-3 bg-neutral-100 border border-neutral-200/80 rounded-xl text-xs font-semibold text-neutral-900 focus:bg-white focus:outline-none cursor-pointer"
+                                   >
+                                     <option value="Semua">Semua Kondisi</option>
+                                     <option value="Brand New">Brand New</option>
+                                     <option value="Like New">Like New</option>
+                                     <option value="Lighty Used">Lighty Used</option>
+                                     <option value="Well Used">Well Used</option>
+                                     <option value="Heavly Used">Heavly Used</option>
+                                   </select>
+                                 </div>
 
                                 {supportsGenderFilter && (
                                   <div className="space-y-1">
@@ -855,20 +874,35 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                                       Gender
                                     </span>
                                     <div className="grid grid-cols-4 gap-1 p-1 bg-neutral-100 rounded-lg border border-neutral-200/60">
-                                      {(['Semua', ...GENDER_OPTIONS] as const).map((g) => (
-                                        <button
-                                          key={g}
-                                          type="button"
-                                          onClick={() => onChangeGender(g)}
-                                          className={`h-7 px-1.5 rounded-md text-[11px] font-medium transition-all cursor-pointer whitespace-nowrap ${
-                                            selectedGender === g
-                                              ? 'bg-white text-neutral-900 font-semibold shadow-2xs'
-                                              : 'text-neutral-600 hover:text-neutral-900'
-                                          }`}
-                                        >
-                                          {g}
-                                        </button>
-                                      ))}
+                                      {(['Semua', ...GENDER_OPTIONS] as const).map((g) => {
+                                        const isSelected = selectedGender === g;
+                                        return (
+                                          <button
+                                            key={g}
+                                            type="button"
+                                            onClick={() => onChangeGender(g)}
+                                            className={`relative z-10 h-7 px-1.5 rounded-md text-[11px] transition-colors duration-200 cursor-pointer whitespace-nowrap select-none ${
+                                              isSelected
+                                                ? 'text-neutral-900 font-semibold'
+                                                : 'text-neutral-600 hover:text-neutral-900 font-medium'
+                                            }`}
+                                          >
+                                            {isSelected && (
+                                              <motion.div
+                                                layoutId="catalog-gender-liquid-pill"
+                                                transition={{
+                                                  type: 'spring',
+                                                  stiffness: 480,
+                                                  damping: 34,
+                                                  mass: 0.65,
+                                                }}
+                                                className="absolute inset-0 rounded-md bg-white shadow-2xs ring-1 ring-black/[0.04] -z-10"
+                                              />
+                                            )}
+                                            {g}
+                                          </button>
+                                        );
+                                      })}
                                     </div>
                                   </div>
                                 )}
@@ -1006,6 +1040,7 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                             <X className="w-4 h-4" />
                           </button>
                         </div>
+                        </motion.div>
                       </motion.div>
                     </div>
                   </>

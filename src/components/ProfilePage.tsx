@@ -499,7 +499,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
             </div>
 
             {(isOwnStore ? brandDescription : sellerEntry?.description) && (
-              <p className="text-xs text-neutral-600 max-w-2xl leading-relaxed">
+              <p className="text-xs text-neutral-600 max-w-2xl leading-relaxed whitespace-pre-wrap break-words">
                 {isOwnStore ? brandDescription : sellerEntry?.description}
               </p>
             )}

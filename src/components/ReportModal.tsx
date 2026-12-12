@@ -5,10 +5,12 @@ import { UserReport } from '../types';
 import { submitUserReport } from '../services/reportService';
 import {
   AROOS_BACKDROP_TRANSITION,
+  AROOS_EASE,
   AROOS_MODAL_TRANSITION,
   AROOS_MODAL_VARIANTS,
 } from '../utils/motionPresets';
 import { useBodyScrollLock } from '../utils/useBodyScrollLock';
+import { useBottomSheetSwipe } from '../utils/useBottomSheetSwipe';
 import { useConfirm } from './ConfirmDialogContext';
 
 export interface ReportTarget {
@@ -49,7 +51,19 @@ export const ReportModal: React.FC<ReportModalProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const confirm = useConfirm();
-  useBodyScrollLock(isOpen && Boolean(target));
+  const isModalOpen = isOpen && Boolean(target);
+  useBodyScrollLock(isModalOpen);
+  const {
+    y: sheetY,
+    isMobileSheet,
+    sheetRef,
+    scrollBodyRef,
+    handlePointerDown,
+  } = useBottomSheetSwipe({
+    isOpen: isModalOpen,
+    onClose,
+    mobileMaxWidth: 640,
+  });
 
   useEffect(() => {
     if (isOpen) {
@@ -104,25 +118,50 @@ export const ReportModal: React.FC<ReportModalProps> = ({
     <AnimatePresence>
       {isOpen && target && (
         <motion.div
-          key="report-modal-backdrop"
-          initial={{ opacity: 0 }}
+          key="report-modal-root"
+          initial={{ opacity: 1 }}
           animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={AROOS_BACKDROP_TRANSITION}
-          className="fixed inset-0 z-[75] bg-neutral-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 select-none"
+          exit={{ opacity: 1, transition: { duration: 0.24 } }}
+          className="fixed inset-0 z-[75] flex items-end sm:items-center justify-center p-0 sm:p-4 select-none"
           onClick={onClose}
         >
           <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={AROOS_BACKDROP_TRANSITION}
+            className="fixed inset-0 bg-neutral-950/60 backdrop-blur-[5px] -z-10 will-change-[opacity] transform-gpu pointer-events-none"
+          />
+          <motion.div
             key="report-modal-card"
-            variants={AROOS_MODAL_VARIANTS}
+            variants={
+              isMobileSheet
+                ? {
+                    initial: { opacity: 0, y: 28 },
+                    animate: { opacity: 1, y: 0 },
+                    exit: { opacity: 0, y: 28 },
+                  }
+                : AROOS_MODAL_VARIANTS
+            }
             initial="initial"
             animate="animate"
             exit="exit"
-            transition={AROOS_MODAL_TRANSITION}
-            className="w-full sm:max-w-md bg-white border border-neutral-200 text-neutral-900 rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden max-h-[92dvh] flex flex-col"
+            transition={isMobileSheet ? { duration: 0.22, ease: AROOS_EASE } : AROOS_MODAL_TRANSITION}
+            className="w-full sm:max-w-md flex justify-center"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-4 sm:px-6 py-4 border-b border-neutral-100 flex items-center justify-between gap-2 shrink-0">
+            <motion.div
+              ref={sheetRef}
+              style={{ y: sheetY }}
+              className="w-full bg-white border border-neutral-200 text-neutral-900 rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden max-h-[92dvh] flex flex-col"
+            >
+            <div
+              data-sheet-handle
+              onPointerDown={handlePointerDown}
+              className="px-4 sm:px-6 pt-2.5 pb-4 sm:py-4 border-b border-neutral-100 touch-none sm:touch-auto shrink-0"
+            >
+              <div className="w-9 h-1 rounded-full bg-neutral-300/80 mx-auto mb-2.5 sm:hidden" />
+              <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <Flag className="w-4 h-4 text-red-600 shrink-0" />
                 <h3 className="text-sm sm:text-base font-bold text-neutral-900 truncate">
@@ -137,11 +176,15 @@ export const ReportModal: React.FC<ReportModalProps> = ({
               >
                 <X className="w-4 h-4" />
               </button>
+              </div>
             </div>
 
             <form
+              ref={(node) => {
+                scrollBodyRef.current = node as unknown as HTMLDivElement | null;
+              }}
               onSubmit={handleSubmit}
-              className="p-4 sm:p-6 space-y-4 overflow-y-auto pb-[max(1rem,env(safe-area-inset-bottom))]"
+              className="p-4 sm:p-6 space-y-4 overflow-y-auto overscroll-contain pb-[max(1rem,env(safe-area-inset-bottom))]"
             >
               <div className="p-3 bg-neutral-50 rounded-2xl border border-neutral-200/80 text-xs space-y-0.5">
                 <p className="text-neutral-500">Akun yang dilaporkan</p>
@@ -224,6 +267,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({
                 </button>
               </div>
             </form>
+            </motion.div>
           </motion.div>
         </motion.div>
       )}

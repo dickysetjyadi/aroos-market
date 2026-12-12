@@ -5,10 +5,12 @@ import { X, Star, Camera, CheckCircle2, Loader2 } from 'lucide-react';
 import { Order, Review } from '../types';
 import {
   AROOS_BACKDROP_TRANSITION,
+  AROOS_EASE,
   AROOS_MODAL_TRANSITION,
   AROOS_MODAL_VARIANTS,
 } from '../utils/motionPresets';
 import { useBodyScrollLock } from '../utils/useBodyScrollLock';
+import { useBottomSheetSwipe } from '../utils/useBottomSheetSwipe';
 import { useConfirm } from './ConfirmDialogContext';
 
 interface PostOrderReviewModalProps {
@@ -76,7 +78,19 @@ export const PostOrderReviewModal: React.FC<PostOrderReviewModalProps> = ({
   const isTargetItemReviewed = Boolean(
     order && targetItem && reviewedOrderItemKeys.includes(`${order.id}__${targetItem.productId}`)
   );
-  useBodyScrollLock(Boolean(isOpen && order && targetItem));
+  const isModalOpen = Boolean(isOpen && order && targetItem);
+  useBodyScrollLock(isModalOpen);
+  const {
+    y: sheetY,
+    isMobileSheet,
+    sheetRef,
+    scrollBodyRef,
+    handlePointerDown,
+  } = useBottomSheetSwipe({
+    isOpen: isModalOpen,
+    onClose,
+    mobileMaxWidth: 640,
+  });
 
   const handlePhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
@@ -156,26 +170,51 @@ export const PostOrderReviewModal: React.FC<PostOrderReviewModalProps> = ({
     <AnimatePresence>
       {isOpen && order && targetItem && (
         <motion.div
-          key="post-order-review-backdrop"
-          initial={{ opacity: 0 }}
+          key="post-order-review-root"
+          initial={{ opacity: 1 }}
           animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={AROOS_BACKDROP_TRANSITION}
-          className="fixed inset-0 z-[70] bg-neutral-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 select-none"
+          exit={{ opacity: 1, transition: { duration: 0.24 } }}
+          className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center p-0 sm:p-4 select-none"
           onClick={onClose}
         >
           <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={AROOS_BACKDROP_TRANSITION}
+            className="fixed inset-0 bg-neutral-950/60 backdrop-blur-[5px] -z-10 will-change-[opacity] transform-gpu pointer-events-none"
+          />
+          <motion.div
             key="post-order-review-card"
-            variants={AROOS_MODAL_VARIANTS}
+            variants={
+              isMobileSheet
+                ? {
+                    initial: { opacity: 0, y: 28 },
+                    animate: { opacity: 1, y: 0 },
+                    exit: { opacity: 0, y: 28 },
+                  }
+                : AROOS_MODAL_VARIANTS
+            }
             initial="initial"
             animate="animate"
             exit="exit"
-            transition={AROOS_MODAL_TRANSITION}
-            className="w-full sm:max-w-md bg-white border border-neutral-200 text-neutral-900 rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden max-h-[92dvh] flex flex-col"
+            transition={isMobileSheet ? { duration: 0.22, ease: AROOS_EASE } : AROOS_MODAL_TRANSITION}
+            className="w-full sm:max-w-md flex justify-center"
             onClick={(e) => e.stopPropagation()}
           >
+            <motion.div
+              ref={sheetRef}
+              style={{ y: sheetY }}
+              className="w-full bg-white border border-neutral-200 text-neutral-900 rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden max-h-[92dvh] flex flex-col"
+            >
             {/* Header */}
-            <div className="px-4 sm:px-6 py-4 border-b border-neutral-100 flex items-center justify-between gap-2 shrink-0">
+            <div
+              data-sheet-handle
+              onPointerDown={handlePointerDown}
+              className="px-4 sm:px-6 pt-2.5 pb-4 sm:py-4 border-b border-neutral-100 touch-none sm:touch-auto shrink-0"
+            >
+              <div className="w-9 h-1 rounded-full bg-neutral-300/80 mx-auto mb-2.5 sm:hidden" />
+              <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
                 <h3 className="text-sm sm:text-base font-bold text-neutral-900 truncate">
@@ -190,10 +229,11 @@ export const PostOrderReviewModal: React.FC<PostOrderReviewModalProps> = ({
               >
                 <X className="w-4 h-4" />
               </button>
+              </div>
             </div>
 
             {stage === 'prompt' ? (
-              <div className="p-4 sm:p-6 space-y-5 overflow-y-auto">
+              <div ref={scrollBodyRef} className="p-4 sm:p-6 space-y-5 overflow-y-auto overscroll-contain">
                 <div className="flex items-center gap-3 p-3 bg-neutral-50 rounded-2xl border border-neutral-200/80">
                   <div className="w-14 h-16 rounded-xl overflow-hidden bg-neutral-200 border border-neutral-200 shrink-0">
                     <img
@@ -248,7 +288,13 @@ export const PostOrderReviewModal: React.FC<PostOrderReviewModalProps> = ({
                 </div>
               </div>
             ) : (
-              <form onSubmit={handleSubmit} className="p-4 sm:p-6 space-y-4 overflow-y-auto pb-[max(1rem,env(safe-area-inset-bottom))]">
+              <form
+                ref={(node) => {
+                  scrollBodyRef.current = node as unknown as HTMLDivElement | null;
+                }}
+                onSubmit={handleSubmit}
+                className="p-4 sm:p-6 space-y-4 overflow-y-auto overscroll-contain pb-[max(1rem,env(safe-area-inset-bottom))]"
+              >
                 {items.length > 1 && (
                   <div className="space-y-1.5">
                     <label className="text-[11px] font-semibold text-neutral-600 block">
@@ -440,6 +486,7 @@ export const PostOrderReviewModal: React.FC<PostOrderReviewModalProps> = ({
                 </div>
               </form>
             )}
+            </motion.div>
           </motion.div>
         </motion.div>
       )}

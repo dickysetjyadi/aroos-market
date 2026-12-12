@@ -27,8 +27,10 @@ import { updateUserReportStatus } from '../../services/reportService';
 import { formatPresenceLabel } from '../../services/presenceService';
 import { useConfirm } from '../ConfirmDialogContext';
 import { useBodyScrollLock } from '../../utils/useBodyScrollLock';
+import { useBottomSheetSwipe } from '../../utils/useBottomSheetSwipe';
 import {
   AROOS_BACKDROP_TRANSITION,
+  AROOS_EASE,
   AROOS_MODAL_TRANSITION,
   AROOS_MODAL_VARIANTS,
   AROOS_TAB_TRANSITION,
@@ -45,6 +47,7 @@ interface SuperadminPanelProps {
   presences: Record<string, UserPresence>;
   onToggleProductActive: (productId: string, active: boolean) => void;
   onDeleteProduct: (productId: string) => void;
+  onUserDeleted?: (userId: string, deletedProductIds: string[]) => void;
   onTriggerToast?: (title: string, message: string, type?: 'system' | 'order') => void;
 }
 
@@ -73,6 +76,7 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
   presences,
   onToggleProductActive,
   onDeleteProduct,
+  onUserDeleted,
   onTriggerToast,
 }) => {
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
@@ -124,9 +128,24 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
       Boolean(resetTargetUser) ||
       Boolean(statusModalTarget)
   );
+  const userModalSwipe = useBottomSheetSwipe({
+    isOpen: isAddUserOpen,
+    onClose: () => setIsAddUserOpen(false),
+    mobileMaxWidth: 640,
+  });
+  const resetModalSwipe = useBottomSheetSwipe({
+    isOpen: Boolean(resetTargetUser),
+    onClose: () => setResetTargetUser(null),
+    mobileMaxWidth: 640,
+  });
+  const statusModalSwipe = useBottomSheetSwipe({
+    isOpen: Boolean(statusModalTarget),
+    onClose: () => setStatusModalTarget(null),
+    mobileMaxWidth: 640,
+  });
 
-  // Inline Delete Confirm
-  const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
+  // Delete state
+  const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
   const [confirmDeleteProductId, setConfirmDeleteProductId] = useState<string | null>(null);
 
   // Logs filter
@@ -765,37 +784,66 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                           </button>
                         )}
 
-                        {confirmDeleteUserId === u.id ? (
-                          <div className="flex items-center gap-1 ml-auto">
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                await adminDeleteUser(u.id, u.email);
-                                setConfirmDeleteUserId(null);
-                                onTriggerToast?.('User Dihapus', `Akun ${u.name} telah dihapus.`, 'system');
-                              }}
-                              className="min-h-[36px] px-2.5 py-1.5 bg-red-600 text-white rounded-xl text-[11px] font-bold cursor-pointer"
-                            >
-                              Konfirmasi Hapus
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteUserId(null)}
-                              className="min-h-[36px] px-2 py-1.5 bg-neutral-100 text-neutral-600 rounded-xl text-[11px] cursor-pointer"
-                            >
-                              Batal
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteUserId(u.id)}
-                            className="min-h-[36px] px-2.5 py-1.5 bg-neutral-100 hover:bg-red-50 text-neutral-500 hover:text-red-600 rounded-xl text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer ml-auto"
-                          >
+                        <button
+                          type="button"
+                          disabled={deletingUserId === u.id}
+                          onClick={async () => {
+                            const brandCandidate = (u.sellerProfile?.brandName || u.name || '').trim();
+                            const lowerBrand = brandCandidate.toLowerCase();
+                            const matchingProductIds = products
+                              .filter(
+                                (p) =>
+                                  p.sellerId === u.id ||
+                                  (!p.sellerId &&
+                                    Boolean(lowerBrand) &&
+                                    (p.sellerBrandName || p.brand || '').trim().toLowerCase() === lowerBrand)
+                              )
+                              .map((p) => p.id);
+
+                            const ok = await confirm({
+                              title: 'Hapus Akun & Katalog',
+                              message:
+                                matchingProductIds.length > 0
+                                  ? `Hapus permanen akun ${u.name} beserta ${matchingProductIds.length} produk di katalog?`
+                                  : `Hapus permanen akun ${u.name}?`,
+                              confirmLabel: 'Hapus',
+                              tone: 'danger',
+                            });
+                            if (!ok) return;
+
+                            setDeletingUserId(u.id);
+                            try {
+                              const { deletedCatalogCount } = await adminDeleteUser(u.id, u.email, {
+                                brandName: brandCandidate,
+                                productIds: matchingProductIds,
+                              });
+                              onUserDeleted?.(u.id, matchingProductIds);
+                              onTriggerToast?.(
+                                'User Dihapus',
+                                deletedCatalogCount > 0
+                                  ? `Akun ${u.name} dan ${deletedCatalogCount} produk katalognya telah dihapus.`
+                                  : `Akun ${u.name} beserta katalognya telah dihapus.`,
+                                'system'
+                              );
+                            } catch {
+                              onTriggerToast?.(
+                                'Gagal Menghapus User',
+                                `Terjadi kendala saat menghapus akun ${u.name}.`,
+                                'system'
+                              );
+                            } finally {
+                              setDeletingUserId(null);
+                            }
+                          }}
+                          className="min-h-[36px] px-2.5 py-1.5 bg-neutral-100 hover:bg-red-50 disabled:opacity-50 text-neutral-500 hover:text-red-600 rounded-xl text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer ml-auto"
+                        >
+                          {deletingUserId === u.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
                             <Trash2 className="w-3.5 h-3.5" />
-                            <span>Hapus</span>
-                          </button>
-                        )}
+                          )}
+                          <span>{deletingUserId === u.id ? 'Menghapus...' : 'Hapus'}</span>
+                        </button>
                       </div>
                     </div>
                   );
@@ -1241,36 +1289,65 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
       <AnimatePresence>
         {isAddUserOpen && (
           <motion.div
-            key="admin-user-modal-backdrop"
-            initial={{ opacity: 0 }}
+            key="admin-user-modal-root"
+            initial={{ opacity: 1 }}
             animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={AROOS_BACKDROP_TRANSITION}
-            className="fixed inset-0 z-50 bg-neutral-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+            exit={{ opacity: 1, transition: { duration: 0.24 } }}
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
             onClick={() => setIsAddUserOpen(false)}
           >
             <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={AROOS_BACKDROP_TRANSITION}
+              className="fixed inset-0 bg-neutral-950/60 backdrop-blur-[5px] -z-10 will-change-[opacity] transform-gpu pointer-events-none"
+            />
+            <motion.div
               key="admin-user-modal-card"
-              variants={AROOS_MODAL_VARIANTS}
+              variants={
+                userModalSwipe.isMobileSheet
+                  ? {
+                      initial: { opacity: 0, y: 28 },
+                      animate: { opacity: 1, y: 0 },
+                      exit: { opacity: 0, y: 28 },
+                    }
+                  : AROOS_MODAL_VARIANTS
+              }
               initial="initial"
               animate="animate"
               exit="exit"
-              transition={AROOS_MODAL_TRANSITION}
-              className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl border border-neutral-200 p-4 sm:p-6 space-y-4 max-h-[92dvh] overflow-y-auto"
+              transition={userModalSwipe.isMobileSheet ? { duration: 0.22, ease: AROOS_EASE } : AROOS_MODAL_TRANSITION}
+              className="w-full sm:max-w-md flex justify-center"
               onClick={(e) => e.stopPropagation()}
             >
-            <div className="flex items-center justify-between border-b border-neutral-100 pb-3">
-              <h3 className="text-sm font-bold text-neutral-900">
-                {editingUser ? `Edit User: ${editingUser.name}` : 'Tambah User Baru'}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setIsAddUserOpen(false)}
-                aria-label="Tutup"
-                className="hidden sm:inline-flex p-1.5 rounded-full hover:bg-neutral-100 text-neutral-500 cursor-pointer"
+              <motion.div
+                ref={(node) => {
+                  userModalSwipe.sheetRef(node);
+                  userModalSwipe.scrollBodyRef.current = node;
+                }}
+                style={{ y: userModalSwipe.y }}
+                className="w-full bg-white rounded-t-3xl sm:rounded-3xl border border-neutral-200 p-4 sm:p-6 space-y-4 max-h-[92dvh] overflow-y-auto overscroll-contain"
               >
-                <X className="w-4 h-4" />
-              </button>
+            <div
+              data-sheet-handle
+              onPointerDown={userModalSwipe.handlePointerDown}
+              className="border-b border-neutral-100 pb-3 touch-none sm:touch-auto"
+            >
+              <div className="w-9 h-1 rounded-full bg-neutral-300/80 mx-auto mb-2.5 sm:hidden" />
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-neutral-900">
+                  {editingUser ? `Edit User: ${editingUser.name}` : 'Tambah User Baru'}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setIsAddUserOpen(false)}
+                  aria-label="Tutup"
+                  className="hidden sm:inline-flex p-1.5 rounded-full hover:bg-neutral-100 text-neutral-500 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             {userFormError && (
@@ -1391,6 +1468,7 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                 </button>
               </div>
             </form>
+              </motion.div>
             </motion.div>
           </motion.div>
         )}
@@ -1400,36 +1478,62 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
       <AnimatePresence>
         {resetTargetUser && (
           <motion.div
-            key="admin-reset-modal-backdrop"
-            initial={{ opacity: 0 }}
+            key="admin-reset-modal-root"
+            initial={{ opacity: 1 }}
             animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={AROOS_BACKDROP_TRANSITION}
-            className="fixed inset-0 z-50 bg-neutral-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+            exit={{ opacity: 1, transition: { duration: 0.24 } }}
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
             onClick={() => setResetTargetUser(null)}
           >
             <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={AROOS_BACKDROP_TRANSITION}
+              className="fixed inset-0 bg-neutral-950/60 backdrop-blur-[5px] -z-10 will-change-[opacity] transform-gpu pointer-events-none"
+            />
+            <motion.div
               key="admin-reset-modal-card"
-              variants={AROOS_MODAL_VARIANTS}
+              variants={
+                resetModalSwipe.isMobileSheet
+                  ? {
+                      initial: { opacity: 0, y: 28 },
+                      animate: { opacity: 1, y: 0 },
+                      exit: { opacity: 0, y: 28 },
+                    }
+                  : AROOS_MODAL_VARIANTS
+              }
               initial="initial"
               animate="animate"
               exit="exit"
-              transition={AROOS_MODAL_TRANSITION}
-              className="w-full sm:max-w-sm bg-white rounded-t-3xl sm:rounded-3xl border border-neutral-200 p-4 sm:p-6 space-y-4"
+              transition={resetModalSwipe.isMobileSheet ? { duration: 0.22, ease: AROOS_EASE } : AROOS_MODAL_TRANSITION}
+              className="w-full sm:max-w-sm flex justify-center"
               onClick={(e) => e.stopPropagation()}
             >
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-neutral-900">
-                Reset Sandi · {resetTargetUser.name}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setResetTargetUser(null)}
-                aria-label="Tutup"
-                className="hidden sm:inline-flex p-1.5 rounded-full hover:bg-neutral-100 text-neutral-500 cursor-pointer"
+              <motion.div
+                ref={resetModalSwipe.sheetRef}
+                style={{ y: resetModalSwipe.y }}
+                className="w-full bg-white rounded-t-3xl sm:rounded-3xl border border-neutral-200 p-4 sm:p-6 space-y-4"
               >
-                <X className="w-4 h-4" />
-              </button>
+            <div
+              data-sheet-handle
+              onPointerDown={resetModalSwipe.handlePointerDown}
+              className="touch-none sm:touch-auto"
+            >
+              <div className="w-9 h-1 rounded-full bg-neutral-300/80 mx-auto mb-2.5 sm:hidden" />
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-neutral-900">
+                  Reset Sandi · {resetTargetUser.name}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setResetTargetUser(null)}
+                  aria-label="Tutup"
+                  className="hidden sm:inline-flex p-1.5 rounded-full hover:bg-neutral-100 text-neutral-500 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
             <form onSubmit={handleSubmitResetPassword} className="space-y-3 text-xs">
               <div className="relative">
@@ -1475,6 +1579,7 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                 </button>
               </div>
             </form>
+              </motion.div>
             </motion.div>
           </motion.div>
         )}
@@ -1484,37 +1589,63 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
       <AnimatePresence>
         {statusModalTarget && (
           <motion.div
-            key="admin-status-modal-backdrop"
-            initial={{ opacity: 0 }}
+            key="admin-status-modal-root"
+            initial={{ opacity: 1 }}
             animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={AROOS_BACKDROP_TRANSITION}
-            className="fixed inset-0 z-50 bg-neutral-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+            exit={{ opacity: 1, transition: { duration: 0.24 } }}
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
             onClick={() => setStatusModalTarget(null)}
           >
             <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={AROOS_BACKDROP_TRANSITION}
+              className="fixed inset-0 bg-neutral-950/60 backdrop-blur-[5px] -z-10 will-change-[opacity] transform-gpu pointer-events-none"
+            />
+            <motion.div
               key="admin-status-modal-card"
-              variants={AROOS_MODAL_VARIANTS}
+              variants={
+                statusModalSwipe.isMobileSheet
+                  ? {
+                      initial: { opacity: 0, y: 28 },
+                      animate: { opacity: 1, y: 0 },
+                      exit: { opacity: 0, y: 28 },
+                    }
+                  : AROOS_MODAL_VARIANTS
+              }
               initial="initial"
               animate="animate"
               exit="exit"
-              transition={AROOS_MODAL_TRANSITION}
-              className="w-full sm:max-w-sm bg-white rounded-t-3xl sm:rounded-3xl border border-neutral-200 p-4 sm:p-6 space-y-4"
+              transition={statusModalSwipe.isMobileSheet ? { duration: 0.22, ease: AROOS_EASE } : AROOS_MODAL_TRANSITION}
+              className="w-full sm:max-w-sm flex justify-center"
               onClick={(e) => e.stopPropagation()}
             >
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-neutral-900">
-                {statusModalTarget.nextStatus === 'banned' ? 'Banned Akun' : 'Blokir Akun'} ·{' '}
-                {statusModalTarget.user.name}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setStatusModalTarget(null)}
-                aria-label="Tutup"
-                className="hidden sm:inline-flex p-1.5 rounded-full hover:bg-neutral-100 text-neutral-500 cursor-pointer"
+              <motion.div
+                ref={statusModalSwipe.sheetRef}
+                style={{ y: statusModalSwipe.y }}
+                className="w-full bg-white rounded-t-3xl sm:rounded-3xl border border-neutral-200 p-4 sm:p-6 space-y-4"
               >
-                <X className="w-4 h-4" />
-              </button>
+            <div
+              data-sheet-handle
+              onPointerDown={statusModalSwipe.handlePointerDown}
+              className="touch-none sm:touch-auto"
+            >
+              <div className="w-9 h-1 rounded-full bg-neutral-300/80 mx-auto mb-2.5 sm:hidden" />
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-neutral-900">
+                  {statusModalTarget.nextStatus === 'banned' ? 'Banned Akun' : 'Blokir Akun'} ·{' '}
+                  {statusModalTarget.user.name}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setStatusModalTarget(null)}
+                  aria-label="Tutup"
+                  className="hidden sm:inline-flex p-1.5 rounded-full hover:bg-neutral-100 text-neutral-500 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
             <form onSubmit={handleSubmitStatusChange} className="space-y-3 text-xs">
               <textarea
@@ -1551,6 +1682,7 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                 </button>
               </div>
             </form>
+              </motion.div>
             </motion.div>
           </motion.div>
         )}

@@ -15,6 +15,7 @@ import { isProductOwnedByUser } from '../../utils/ownership';
 import { validateMarketplaceUrl } from '../../utils/safeExternalUrl';
 import { useConfirm } from '../ConfirmDialogContext';
 import { ReservedBuyerModal } from '../ReservedBuyerModal';
+import { CitySearchSelect } from '../CitySearchSelect';
 import { compressImageForUpload } from '../../utils/imageCompression';
 import {
   AROOS_BACKDROP_TRANSITION,
@@ -112,14 +113,16 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
   const [category, setCategory] = useState<ProductCategory>('Atasan');
   const initialSpec = getCategorySpec('Atasan');
   const [subCategory, setSubCategory] = useState<string>(initialSpec.subCategories[0]);
-  const [condition, setCondition] = useState<'Baru' | 'Pre-loved'>('Pre-loved');
+  const [condition, setCondition] = useState<string>('Brand New');
   const [gender, setGender] = useState<ProductGender>('Unisex');
   const [sizes, setSizes] = useState<string[]>([initialSpec.defaultSize]);
   const [customSizeInput, setCustomSizeInput] = useState('');
   const [colors, setColors] = useState<string[]>([]);
   const [customColorInput, setCustomColorInput] = useState('');
   const [price, setPrice] = useState<string>('250000');
-  const [city, setCity] = useState(sellerBrandCity);
+  const [city, setCity] = useState(
+    sellerBrandCity && sellerBrandCity !== 'Indonesia' ? sellerBrandCity : ''
+  );
   const [allowMeetup, setAllowMeetup] = useState(true);
   const [meetupArea, setMeetupArea] = useState('');
   const [shopeeLink, setShopeeLink] = useState('');
@@ -160,7 +163,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
   const [editColors, setEditColors] = useState<string[]>([]);
   const [editStock, setEditStock] = useState<number>(1);
   const [editPrice, setEditPrice] = useState<number>(0);
-  const [editCondition, setEditCondition] = useState<'Baru' | 'Pre-loved'>('Pre-loved');
+  const [editCondition, setEditCondition] = useState<string>('Brand New');
   const [editListingStatus, setEditListingStatus] = useState<'available' | 'reserved' | 'sold'>('available');
   const [editReservedByUserId, setEditReservedByUserId] = useState<string>('');
   const [editReservedByUserName, setEditReservedByUserName] = useState<string>('');
@@ -169,6 +172,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
     source: 'card' | 'edit';
   } | null>(null);
   const [editDescription, setEditDescription] = useState('');
+  const [editCity, setEditCity] = useState('');
   const [editShopeeLink, setEditShopeeLink] = useState('');
   const [editTokopediaLink, setEditTokopediaLink] = useState('');
   const [editMarketplaceLinkError, setEditMarketplaceLinkError] = useState<string | null>(null);
@@ -586,7 +590,11 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
     }
     setMarketplaceLinkError(null);
 
-    const cleanCity = city.trim() || sellerBrandCity || 'Indonesia';
+    const cleanCity = city.trim();
+    if (!cleanCity || cleanCity === 'Indonesia') {
+      setPublishFormError('Silakan pilih lokasi / kota barang terlebih dahulu.');
+      return;
+    }
     const sizeText = finalSizes.length > 0 ? ` (${finalSizes.join(', ')})` : '';
     const ok = await confirm({
       title: publishImmediately ? 'Tayangkan Listing' : 'Simpan Draft',
@@ -741,6 +749,13 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
     setEditReservedByUserId(product.reservedByUserId || '');
     setEditReservedByUserName(product.reservedByUserName || '');
     setEditDescription(product.description || '');
+    setEditCity(
+      product.brandCity && product.brandCity !== 'Indonesia'
+        ? product.brandCity
+        : sellerBrandCity && sellerBrandCity !== 'Indonesia'
+          ? sellerBrandCity
+          : ''
+    );
     setEditShopeeLink(product.shopeeLink || '');
     setEditTokopediaLink(product.tokopediaLink || '');
     setEditMarketplaceLinkError(null);
@@ -860,6 +875,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
         reservedByUserId: editListingStatus === 'reserved' ? editReservedByUserId : '',
         reservedByUserName: editListingStatus === 'reserved' ? editReservedByUserName : '',
         stock: nextStock,
+        ...(editCity.trim() ? { brandCity: editCity.trim() } : {}),
         shopeeLink: editShopeeCheck.normalized,
         tokopediaLink: editTokopediaCheck.normalized,
         description: editDescription.trim() || editingProduct.description,
@@ -1198,11 +1214,11 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                   Deskripsi Singkat
                 </label>
                 <textarea
-                  rows={2}
+                  rows={4}
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   placeholder="Ceritakan detail barang, minus pemakaian jika pre-loved, atau kelengkapan box/garansi..."
-                  className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-900/10"
+                  className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-900/10 resize-y"
                 />
               </div>
 
@@ -1455,22 +1471,17 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="font-semibold text-neutral-800 block mb-1.5">Kondisi</label>
-                  <div className="grid grid-cols-2 gap-2 p-1 bg-neutral-100 rounded-xl border border-neutral-200/70">
-                    {(['Pre-loved', 'Baru'] as const).map((item) => (
-                      <button
-                        key={item}
-                        type="button"
-                        onClick={() => setCondition(item)}
-                        className={`py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                          condition === item
-                            ? 'bg-white text-neutral-900 shadow-2xs'
-                            : 'text-neutral-500 hover:text-neutral-800'
-                        }`}
-                      >
-                        {item === 'Baru' ? 'Baru (Brand New)' : 'Pre-loved'}
-                      </button>
-                    ))}
-                  </div>
+                  <select
+                    value={condition}
+                    onChange={(e) => setCondition(e.target.value)}
+                    className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-semibold text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-900/10 cursor-pointer"
+                  >
+                    <option value="Brand New">Brand New</option>
+                    <option value="Like New">Like New</option>
+                    <option value="Lighty Used">Lighty Used</option>
+                    <option value="Well Used">Well Used</option>
+                    <option value="Heavly Used">Heavly Used</option>
+                  </select>
                 </div>
 
                 <div>
@@ -1552,108 +1563,33 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                 </div>
               </div>
 
-              {/* Redesigned Smart Price Hint Card (Red theme matching Jual CTA) */}
-              <div className="p-4 bg-gradient-to-br from-red-50/75 via-white to-red-50/35 border border-red-200/80 rounded-2xl space-y-3.5 shadow-2xs">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-7 h-7 rounded-lg bg-red-600 text-white flex items-center justify-center shrink-0 shadow-xs">
-                      <TrendingUp className="w-3.5 h-3.5" />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-neutral-900 truncate">
-                        Patokan Harga Pasar
-                      </p>
-                      <p className="text-[11px] text-neutral-500 truncate">
-                        {subCategory || activeSpec.label}
-                      </p>
-                    </div>
-                  </div>
-
-                  <span
-                    className={`text-[11px] font-semibold px-2.5 py-1 rounded-lg border whitespace-nowrap transition-colors duration-150 ${
+              {/* Minimalist Price Benchmark Card */}
+              <div className="p-3 bg-neutral-50 border border-neutral-200 rounded-xl space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <TrendingUp className="w-4 h-4 text-neutral-600 shrink-0" />
+                    <span className="text-xs font-bold text-neutral-900 shrink-0">Patokan Pasar</span>
+                    <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-md truncate ${
                       priceBenchmark.positionTone === 'good'
-                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80'
+                        ? 'bg-emerald-50 text-emerald-700'
                         : priceBenchmark.positionTone === 'high'
-                          ? 'bg-amber-50 text-amber-700 border-amber-200/80'
-                          : 'bg-red-50 text-red-700 border-red-200/80'
-                    }`}
-                  >
-                    {priceBenchmark.positionLabel}
-                  </span>
-                </div>
-
-                {/* Visual Range Spectrum Track */}
-                <div className="space-y-1.5 pt-1">
-                  <div className="relative h-2 bg-red-100/90 rounded-full overflow-visible">
-                    <motion.div
-                      initial={false}
-                      animate={{
-                        left: `${priceBenchmark.bandStartPct}%`,
-                        width: `${Math.max(8, priceBenchmark.bandEndPct - priceBenchmark.bandStartPct)}%`,
-                      }}
-                      transition={{ duration: 0.18, ease: [0.2, 0.9, 0.2, 1] }}
-                      className="absolute top-0 bottom-0 bg-gradient-to-r from-red-400/55 via-red-500/65 to-red-400/55 rounded-full"
-                    />
-                    <motion.div
-                      initial={false}
-                      animate={{ left: `${priceBenchmark.medianPct}%` }}
-                      transition={{ duration: 0.18, ease: [0.2, 0.9, 0.2, 1] }}
-                      className="absolute -top-0.5 -bottom-0.5 w-0.5 bg-red-700/75"
-                      title={`Ideal: Rp ${priceBenchmark.medianSuggested.toLocaleString('id-ID')}`}
-                    />
-                    {priceBenchmark.markerPct !== null && (
-                      <motion.div
-                        initial={false}
-                        animate={{ left: `${priceBenchmark.markerPct}%` }}
-                        transition={{ type: 'spring', stiffness: 480, damping: 32 }}
-                        className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full border-2 border-white shadow-sm ${
-                          priceBenchmark.positionTone === 'good'
-                            ? 'bg-emerald-600'
-                            : priceBenchmark.positionTone === 'high'
-                              ? 'bg-amber-600'
-                              : 'bg-red-600'
-                        }`}
-                      />
-                    )}
+                          ? 'bg-amber-50 text-amber-700'
+                          : 'bg-neutral-200/70 text-neutral-700'
+                    }`}>
+                      {priceBenchmark.positionLabel}
+                    </span>
                   </div>
-                </div>
-
-                {/* Clean 3-Column Metrics + Quick Action */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-red-200/50">
-                  <div className="grid grid-cols-3 gap-2 sm:gap-4 flex-1 min-w-0">
-                    <div>
-                      <span className="text-[10px] uppercase tracking-wide text-neutral-400 block">
-                        Terendah
-                      </span>
-                      <span className="text-xs font-semibold text-neutral-700 tabular-nums">
-                        Rp {priceBenchmark.minSuggested.toLocaleString('id-ID')}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-[10px] uppercase tracking-wide text-red-600 font-semibold block">
-                        Ideal
-                      </span>
-                      <span className="text-xs font-bold text-red-700 tabular-nums">
-                        Rp {priceBenchmark.medianSuggested.toLocaleString('id-ID')}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-[10px] uppercase tracking-wide text-neutral-400 block">
-                        Tertinggi
-                      </span>
-                      <span className="text-xs font-semibold text-neutral-700 tabular-nums">
-                        Rp {priceBenchmark.maxSuggested.toLocaleString('id-ID')}
-                      </span>
-                    </div>
-                  </div>
-
                   <button
                     type="button"
                     onClick={() => setPrice(String(priceBenchmark.medianSuggested))}
-                    className="px-3.5 py-2 bg-red-600 hover:bg-red-700 text-white rounded-full text-[11px] font-bold transition-all active:scale-95 shadow-xs cursor-pointer whitespace-nowrap shrink-0 tabular-nums"
+                    className="text-[11px] font-bold text-neutral-900 hover:bg-neutral-200 bg-white border border-neutral-200 px-2.5 py-1 rounded-lg transition-all cursor-pointer whitespace-nowrap tabular-nums shrink-0 shadow-2xs"
                   >
-                    Pakai Harga Ideal
+                    Gunakan Ideal: Rp {priceBenchmark.medianSuggested.toLocaleString('id-ID')}
                   </button>
+                </div>
+                <div className="flex items-center justify-between text-[11px] text-neutral-500 pt-1 border-t border-neutral-200/60">
+                  <span>Kisaran: <strong className="text-neutral-800 tabular-nums">Rp {priceBenchmark.minSuggested.toLocaleString('id-ID')}</strong> – <strong className="text-neutral-800 tabular-nums">Rp {priceBenchmark.maxSuggested.toLocaleString('id-ID')}</strong></span>
+                  <span>Ideal: <strong className="text-neutral-900 tabular-nums">Rp {priceBenchmark.medianSuggested.toLocaleString('id-ID')}</strong></span>
                 </div>
               </div>
 
@@ -1661,17 +1597,14 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="font-semibold text-neutral-800 block mb-1.5">Lokasi / Kota</label>
-                  <div className="relative">
-                    <MapPin className="w-3.5 h-3.5 text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      required
-                      value={city}
-                      onChange={(e) => setCity(e.target.value)}
-                      placeholder="Contoh: Jakarta Selatan"
-                      className="w-full pl-9 pr-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-900/10"
-                    />
-                  </div>
+                  <CitySearchSelect
+                    value={city}
+                    onChange={(nextCity) => {
+                      setCity(nextCity);
+                      if (publishFormError) setPublishFormError(null);
+                    }}
+                    placeholder="Cari & pilih kota di Indonesia..."
+                  />
                 </div>
 
                 <div>
@@ -2431,22 +2364,17 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="font-semibold text-neutral-700 block mb-1">Kondisi</label>
-                  <div className="grid grid-cols-2 gap-1 p-1 bg-neutral-100 rounded-xl border border-neutral-200/70">
-                    {(['Pre-loved', 'Baru'] as const).map((cond) => (
-                      <button
-                        key={cond}
-                        type="button"
-                        onClick={() => setEditCondition(cond)}
-                        className={`py-1.5 px-2.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                          editCondition === cond
-                            ? 'bg-white text-neutral-900 shadow-2xs'
-                            : 'text-neutral-600 hover:text-neutral-900'
-                        }`}
-                      >
-                        {cond}
-                      </button>
-                    ))}
-                  </div>
+                  <select
+                    value={editCondition}
+                    onChange={(e) => setEditCondition(e.target.value)}
+                    className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-semibold text-neutral-900 focus:bg-white focus:outline-none cursor-pointer"
+                  >
+                    <option value="Brand New">Brand New</option>
+                    <option value="Like New">Like New</option>
+                    <option value="Lighty Used">Lighty Used</option>
+                    <option value="Well Used">Well Used</option>
+                    <option value="Heavly Used">Heavly Used</option>
+                  </select>
                 </div>
 
                 <div>
@@ -2492,12 +2420,22 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
               </div>
 
               <div>
+                <label className="font-semibold text-neutral-700 block mb-1">Lokasi / Kota</label>
+                <CitySearchSelect
+                  value={editCity}
+                  onChange={setEditCity}
+                  placeholder="Cari & pilih kota di Indonesia..."
+                  compact
+                />
+              </div>
+
+              <div>
                 <label className="font-semibold text-neutral-700 block mb-1">Deskripsi</label>
                 <textarea
-                  rows={2}
+                  rows={4}
                   value={editDescription}
                   onChange={(e) => setEditDescription(e.target.value)}
-                  className="w-full px-3.5 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-neutral-900 focus:bg-white focus:outline-none"
+                  className="w-full px-3.5 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-neutral-900 focus:bg-white focus:outline-none resize-y"
                 />
               </div>
 

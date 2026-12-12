@@ -423,7 +423,7 @@ function stripUndefined<T extends Record<string, unknown>>(obj: T): Partial<T> {
 }
 
 const VALID_GENDERS = new Set(['Pria', 'Wanita', 'Unisex']);
-const VALID_CONDITIONS = new Set(['Baru', 'Pre-loved']);
+const VALID_CONDITIONS = new Set(['Brand New', 'Like New', 'Lighty Used', 'Well Used', 'Heavly Used', 'Baru', 'Pre-loved']);
 const VALID_LISTING_STATUSES = new Set(['available', 'reserved', 'sold']);
 
 function sanitizeProductForFirestore(product: Product): Product {

@@ -3,6 +3,7 @@ import {
   signInWithPhoneNumber,
   ConfirmationResult,
   UserCredential,
+  type User as FirebaseUser,
 } from 'firebase/auth';
 import {
   doc,
@@ -29,8 +30,11 @@ import {
   getAllUsersFromDb,
   normalizeEmail,
   findLocalUserByEmail,
+  setCurrentUserAccount,
 } from '../utils/userDb';
 import { hashPassword, verifyPassword } from '../utils/passwordHash';
+import { establishFirebaseChatSession } from './chatService';
+import { recordAuthTelemetryLog } from './telemetryService';
 
 let activeSessionOtp: { e164Phone: string; code: string; expiresAt: number } | null = null;
 
@@ -1179,3 +1183,131 @@ export async function deleteOwnUserAccount(
     localStorage.setItem('nura_users_database', JSON.stringify(remaining));
   } catch {}
 }
+
+export type GoogleUserSignInResult =
+  | { status: 'ok'; account: UserAccount; isNewUser: boolean }
+  | { status: 'blocked'; reason?: string }
+  | { status: 'banned'; reason?: string };
+
+/**
+ * Resolve or register a UserAccount after Firebase Google Authentication completes (via popup or mobile redirect).
+ */
+export async function completeGoogleUserSignIn(
+  fbUser: FirebaseUser
+): Promise<GoogleUserSignInResult> {
+  const normalizedGoogleEmail = normalizeEmail(fbUser.email || '');
+
+  let existing: UserAccount | null = null;
+  try {
+    existing = await fetchUserByIdFromFirestore(fbUser.uid);
+  } catch {
+    existing = null;
+  }
+
+  if (!existing && normalizedGoogleEmail) {
+    try {
+      existing = await findUserInDatabase(normalizedGoogleEmail);
+    } catch {
+      existing = findLocalUserByEmail(normalizedGoogleEmail);
+    }
+  }
+
+  if (existing) {
+    if (existing.accountStatus === 'blocked') {
+      return { status: 'blocked', reason: existing.statusReason };
+    }
+    if (existing.accountStatus === 'banned') {
+      return { status: 'banned', reason: existing.statusReason };
+    }
+
+    let finalExisting = existing;
+    if (!finalExisting.avatarUrl && fbUser.photoURL) {
+      finalExisting = { ...finalExisting, avatarUrl: fbUser.photoURL };
+      void saveUserToFirestore(finalExisting).catch(() => {});
+    }
+
+    try {
+      await establishFirebaseChatSession({
+        name: finalExisting.name,
+        brandName: finalExisting.sellerProfile?.brandName,
+      });
+    } catch {}
+
+    setCurrentUserAccount(finalExisting);
+    void recordAuthTelemetryLog({
+      userId: finalExisting.id,
+      userName: finalExisting.name,
+      userEmail: finalExisting.email,
+      action: 'login',
+      fallbackCity:
+        finalExisting.buyerProfile?.city ||
+        finalExisting.sellerProfile?.brandCity ||
+        'Indonesia',
+    });
+
+    return { status: 'ok', account: finalExisting, isNewUser: false };
+  }
+
+  const today = new Date().toISOString().split('T')[0];
+  const fallbackName = (
+    fbUser.displayName ||
+    (normalizedGoogleEmail ? normalizedGoogleEmail.split('@')[0] : '') ||
+    'Pengguna AROOS'
+  )
+    .trim()
+    .slice(0, 80);
+
+  const googleDraft: UserAccount = {
+    id: fbUser.uid,
+    name: fallbackName,
+    email: normalizedGoogleEmail.slice(0, 120),
+    phone: (fbUser.phoneNumber || '').slice(0, 30),
+    avatarUrl: fbUser.photoURL || '',
+    roles: ['buyer', 'seller'],
+    activeRole: 'buyer',
+    buyerProfile: {
+      city: 'Jakarta Selatan',
+      address: '',
+      postalCode: '',
+      totalOrdersCount: 0,
+    },
+    sellerProfile: {
+      brandName: fallbackName,
+      brandCity: 'Jakarta Selatan',
+      planId: 'starter',
+      registeredAt: today,
+      verifiedBrand: true,
+    },
+    createdAt: today,
+  };
+
+  let savedAccount = googleDraft;
+  try {
+    savedAccount = await registerUserWithEmail(googleDraft, { skipEmailCheck: true });
+  } catch {
+    try {
+      savedAccount = await saveUserToFirestore(googleDraft);
+    } catch {
+      saveUserToDb(googleDraft);
+    }
+  }
+
+  try {
+    await establishFirebaseChatSession({
+      name: savedAccount.name,
+      brandName: savedAccount.sellerProfile?.brandName,
+    });
+  } catch {}
+
+  setCurrentUserAccount(savedAccount);
+  void recordAuthTelemetryLog({
+    userId: savedAccount.id,
+    userName: savedAccount.name,
+    userEmail: savedAccount.email,
+    action: 'register',
+    fallbackCity: 'Jakarta Selatan',
+  });
+
+  return { status: 'ok', account: savedAccount, isNewUser: true };
+}
+

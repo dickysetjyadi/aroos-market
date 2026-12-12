@@ -76,14 +76,20 @@ export const FollowersModal: React.FC<FollowersModalProps> = ({
     <AnimatePresence>
       {isOpen && brandName && (
         <motion.div
-          key="followers-backdrop"
-          initial={{ opacity: 0 }}
+          key="followers-root"
+          initial={{ opacity: 1 }}
           animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={AROOS_BACKDROP_TRANSITION}
-          className="fixed inset-0 z-[60] overflow-y-auto bg-black/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-6 select-none"
+          exit={{ opacity: 1, transition: { duration: 0.24 } }}
+          className="fixed inset-0 z-[60] overflow-y-auto flex items-center justify-center p-2 sm:p-6 select-none"
           onClick={onClose}
         >
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={AROOS_BACKDROP_TRANSITION}
+            className="fixed inset-0 bg-black/60 backdrop-blur-[5px] -z-10 will-change-[opacity] transform-gpu pointer-events-none"
+          />
           <motion.div
             key="followers-dialog"
             variants={AROOS_MODAL_VARIANTS}
