@@ -409,7 +409,15 @@ function sanitizeSavedSearchPresets(arr?: unknown): SavedSearchPreset[] {
       rawGender === 'Pria' || rawGender === 'Wanita' || rawGender === 'Unisex' ? rawGender : 'Semua';
     const rawCondition = typeof raw.condition === 'string' ? raw.condition : 'Semua';
     const condition: SavedSearchPreset['condition'] =
-      rawCondition === 'Baru' || rawCondition === 'Pre-loved' ? rawCondition : 'Semua';
+      rawCondition === 'Brand New' ||
+      rawCondition === 'Like New' ||
+      rawCondition === 'Lighty Used' ||
+      rawCondition === 'Well Used' ||
+      rawCondition === 'Heavly Used' ||
+      rawCondition === 'Baru' ||
+      rawCondition === 'Pre-loved'
+        ? rawCondition
+        : 'Semua';
     const rawSort = typeof raw.sortBy === 'string' ? raw.sortBy : 'baru';
     const sortBy: SavedSearchPreset['sortBy'] =
       rawSort === 'murah' || rawSort === 'mahal' || rawSort === 'lama' ? rawSort : 'baru';

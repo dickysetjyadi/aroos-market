@@ -41,7 +41,7 @@ service cloud.firestore {
              (!('gender' in sp) || sp.gender in ['Semua', 'Pria', 'Wanita', 'Unisex']) &&
              (!('minPrice' in sp) || (sp.minPrice is string && sp.minPrice.size() <= 30)) &&
              (!('maxPrice' in sp) || (sp.maxPrice is string && sp.maxPrice.size() <= 30)) &&
-             (!('condition' in sp) || sp.condition in ['Semua', 'Baru', 'Pre-loved']) &&
+             (!('condition' in sp) || sp.condition in ['Semua', 'Brand New', 'Like New', 'Lighty Used', 'Well Used', 'Heavly Used', 'Baru', 'Pre-loved']) &&
              (!('city' in sp) || (sp.city is string && sp.city.size() <= 80)) &&
              (!('onlyAvailable' in sp) || sp.onlyAvailable is bool) &&
              (!('isFollowingOnly' in sp) || sp.isFollowingOnly is bool) &&
@@ -168,7 +168,7 @@ service cloud.firestore {
              (!('material' in data) || (data.material is string && data.material.size() <= 200)) &&
              (!('image' in data) || (data.image is string && data.image.size() <= 760000)) &&
              (!('images' in data) || (data.images is list && data.images.size() <= 12 && (data.images.size() == 0 || (data.images[0] is string && data.images[0].size() <= 760000)))) &&
-             (!('condition' in data) || data.condition in ['Baru', 'Pre-loved']) &&
+             (!('condition' in data) || data.condition in ['Brand New', 'Like New', 'Lighty Used', 'Well Used', 'Heavly Used', 'Baru', 'Pre-loved']) &&
              (!('listingStatus' in data) || data.listingStatus in ['available', 'reserved', 'sold']) &&
              (!('reservedByUserId' in data) || (data.reservedByUserId is string && data.reservedByUserId.size() <= 128)) &&
              (!('reservedByUserName' in data) || (data.reservedByUserName is string && data.reservedByUserName.size() <= 100)) &&

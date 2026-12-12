@@ -4253,38 +4253,56 @@ export default function App() {
                 })()}
 
                 {filteredCatalog.length === 0 ? (
-                  <div className="p-12 text-center bg-white rounded-3xl border border-neutral-200/80 space-y-3">
-                    <ShoppingBag className="w-10 h-10 text-neutral-300 mx-auto" />
-                    <p className="text-sm font-semibold text-neutral-800">
-                      {isWishlistOnly
-                        ? 'Belum ada pakaian di daftar impian (Wishlist) Anda'
-                        : isFollowingOnly
-                          ? 'Belum ada listing dari lapak yang Anda ikuti'
-                          : 'Tidak ada produk yang cocok dengan pencarian Anda'}
-                    </p>
-                    <p className="text-xs text-neutral-500 max-w-sm mx-auto">
-                      {isWishlistOnly
-                        ? 'Ketuk ikon hati pada produk apa pun untuk menyimpannya ke wishlist Anda.'
-                        : isFollowingOnly
-                          ? 'Jelajahi toko & pengguna lain dan ikuti lapak favorit Anda untuk melihat koleksinya di sini.'
-                          : 'Coba ubah kata kunci pencarian atau atur ulang filter kategori, ukuran, harga, kondisi, dan kota.'}
-                    </p>
-                    <button
-                      onClick={() => {
-                        if (isWishlistOnly) {
-                          setIsWishlistOnly(false);
-                        } else if (isFollowingOnly) {
-                          setIsFollowingOnly(false);
-                        } else {
-                          setCatalogSearch('');
-                          handleResetCatalogFilters();
-                        }
-                      }}
-                      className="px-5 py-2.5 bg-neutral-900 text-white text-xs font-semibold rounded-full hover:bg-black transition-all duration-200 active:scale-[0.96] cursor-pointer"
-                    >
-                      {isWishlistOnly || isFollowingOnly ? 'Lihat Semua Katalog' : 'Reset Pencarian & Filter'}
-                    </button>
-                  </div>
+                  (() => {
+                    const isCatalogTrulyEmpty =
+                      !isWishlistOnly &&
+                      !isFollowingOnly &&
+                      products.every((p) => p.isActive === false);
+                    return (
+                      <div className="p-12 text-center bg-white rounded-3xl border border-neutral-200/80 space-y-3">
+                        <ShoppingBag className="w-10 h-10 text-neutral-300 mx-auto" />
+                        <p className="text-sm font-semibold text-neutral-800">
+                          {isWishlistOnly
+                            ? 'Belum ada pakaian di daftar impian (Wishlist) Anda'
+                            : isFollowingOnly
+                              ? 'Belum ada listing dari lapak yang Anda ikuti'
+                              : isCatalogTrulyEmpty
+                                ? 'Belum ada barang di katalog'
+                                : 'Tidak ada produk yang cocok dengan pencarian Anda'}
+                        </p>
+                        <p className="text-xs text-neutral-500 max-w-sm mx-auto">
+                          {isWishlistOnly
+                            ? 'Ketuk ikon hati pada produk apa pun untuk menyimpannya ke wishlist Anda.'
+                            : isFollowingOnly
+                              ? 'Jelajahi toko & pengguna lain dan ikuti lapak favorit Anda untuk melihat koleksinya di sini.'
+                              : isCatalogTrulyEmpty
+                                ? 'Mulai jual pakaian atau item kurasi Anda sekarang agar tampil di katalog AROOS.'
+                                : 'Coba ubah kata kunci pencarian atau atur ulang filter kategori, ukuran, harga, kondisi, dan kota.'}
+                        </p>
+                        <button
+                          onClick={() => {
+                            if (isWishlistOnly) {
+                              setIsWishlistOnly(false);
+                            } else if (isFollowingOnly) {
+                              setIsFollowingOnly(false);
+                            } else if (isCatalogTrulyEmpty) {
+                              handleOpenSellFlow();
+                            } else {
+                              setCatalogSearch('');
+                              handleResetCatalogFilters();
+                            }
+                          }}
+                          className="px-5 py-2.5 bg-neutral-900 text-white text-xs font-semibold rounded-full hover:bg-black transition-all duration-200 active:scale-[0.96] cursor-pointer"
+                        >
+                          {isWishlistOnly || isFollowingOnly
+                            ? 'Lihat Semua Katalog'
+                            : isCatalogTrulyEmpty
+                              ? '+ Jual Barang'
+                              : 'Reset Pencarian & Filter'}
+                        </button>
+                      </div>
+                    );
+                  })()
                 ) : (
                   <div className="space-y-6">
                     <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-x-3 sm:gap-x-5 lg:gap-x-6 gap-y-6 sm:gap-y-8 lg:gap-y-10">

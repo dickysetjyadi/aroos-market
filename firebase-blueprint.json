@@ -129,7 +129,7 @@
         "gender": { "type": "string", "enum": ["Pria", "Wanita", "Unisex"] },
         "fit": { "type": "string", "maxLength": 80 },
         "measurements": { "type": "object" },
-        "condition": { "type": "string", "enum": ["Baru", "Pre-loved"] },
+        "condition": { "type": "string", "enum": ["Brand New", "Like New", "Lighty Used", "Well Used", "Heavly Used", "Baru", "Pre-loved"] },
         "listingStatus": { "type": "string", "enum": ["available", "reserved", "sold"] },
         "reservedByUserId": { "type": "string", "maxLength": 128 },
         "reservedByUserName": { "type": "string", "maxLength": 100 },
