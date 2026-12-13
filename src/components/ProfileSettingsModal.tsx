@@ -23,6 +23,7 @@ import {
   AROOS_MODAL_VARIANTS,
 } from '../utils/motionPresets';
 import { useBodyScrollLock } from '../utils/useBodyScrollLock';
+import { sanitizeMultiLineInput, sanitizeSingleLineInput } from '../utils/sanitizeInput';
 
 interface ProfileSettingsModalProps {
   isOpen: boolean;
@@ -170,13 +171,17 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
     setOtpSending(true);
     try {
       const res = await sendFirebasePhoneOtp(phone);
+      if (!res.success) {
+        setShowOtpBox(false);
+        setErrorMessage(
+          res.infoMessage ||
+            'Verifikasi OTP SMS sedang tidak tersedia. Anda tetap bisa menyimpan nomor HP di profil.'
+        );
+        return;
+      }
       setOtpConfirmation(res.confirmationResult);
       setShowOtpBox(true);
-      if (res.testCode) {
-        setOtpSessionHint(`Kode sesi Anda: ${res.testCode}`);
-      } else {
-        setOtpSessionHint(`Kode OTP dikirim ke ${res.e164Phone}`);
-      }
+      setOtpSessionHint(`Kode OTP dikirim ke ${res.e164Phone}`);
     } catch (err: unknown) {
       setErrorMessage(err instanceof Error ? err.message : 'Gagal mengirim OTP.');
     } finally {
@@ -316,9 +321,16 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
         throw new Error('Akun pengguna tidak ditemukan.');
       }
 
-      const trimmedCity = (city.trim() || currentAcc.sellerProfile?.brandCity || 'Jakarta').slice(0, 80);
-      const trimmedAddress = address.trim();
-      const trimmedPostal = postalCode.trim();
+      const trimmedCity = sanitizeSingleLineInput(
+        city.trim() || currentAcc.sellerProfile?.brandCity || 'Jakarta',
+        80
+      ).trim() || 'Jakarta';
+      const trimmedAddress = sanitizeMultiLineInput(address, 400).trim();
+      const trimmedPostal = sanitizeSingleLineInput(postalCode, 20).trim();
+      const cleanName = sanitizeSingleLineInput(name, 80).trim();
+      const cleanBrandName = sanitizeSingleLineInput(brandName, 80).trim() || cleanName;
+      const cleanBrandDesc = sanitizeMultiLineInput(brandDescription, 300).trim();
+      const cleanPhone = sanitizeSingleLineInput(phone.trim() || currentAcc.phone || '', 30).trim();
       const existingSavedAddresses = currentAcc.buyerProfile?.savedAddresses || [];
       const nextSavedAddresses =
         trimmedAddress && !existingSavedAddresses.includes(trimmedAddress)
@@ -326,19 +338,19 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
           : existingSavedAddresses;
 
       const nextPassword = newPassword
-        ? await hashPassword(newPassword)
-        : currentAcc.password;
+        ? (await hashPassword(newPassword)).slice(0, 200)
+        : '';
 
       const phoneChanged =
         phone.trim().replace(/\D/g, '') !== (currentAcc.phone || '').replace(/\D/g, '');
 
       const updatedAccount: UserAccount = {
         ...currentAcc,
-        name: name.trim().slice(0, 80),
-        phone: (phone.trim() || currentAcc.phone || '').slice(0, 30),
+        name: cleanName,
+        phone: cleanPhone,
         phoneVerified: phoneChanged ? false : Boolean(currentAcc.phoneVerified),
         avatarUrl: avatarUrl.trim(),
-        password: nextPassword?.slice(0, 200),
+        password: nextPassword,
         roles: Array.from(new Set([...(currentAcc.roles || ['buyer']), 'seller'])),
         buyerProfile: {
           ...currentAcc.buyerProfile,
@@ -348,9 +360,9 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
           savedAddresses: nextSavedAddresses,
         },
         sellerProfile: {
-          brandName: (brandName.trim() || name.trim()).slice(0, 80),
-          brandCity: (trimmedCity || currentAcc.sellerProfile?.brandCity || 'Bandung').slice(0, 80),
-          brandDescription: brandDescription.trim().slice(0, 300),
+          brandName: cleanBrandName,
+          brandCity: sanitizeSingleLineInput(trimmedCity || currentAcc.sellerProfile?.brandCity || 'Bandung', 80).trim() || 'Bandung',
+          brandDescription: cleanBrandDesc,
           planId: currentAcc.sellerProfile?.planId || 'starter',
           registeredAt: currentAcc.sellerProfile?.registeredAt || new Date().toISOString().split('T')[0],
           verifiedBrand: true,
@@ -527,6 +539,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                   <div className="p-3 bg-neutral-50 border border-neutral-200 rounded-2xl space-y-2">
                     <input
                       type="email"
+                      maxLength={120}
                       value={nextEmail}
                       onChange={(e) => setNextEmail(e.target.value)}
                       placeholder="Alamat email baru"
@@ -534,6 +547,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                     />
                     <input
                       type="password"
+                      maxLength={128}
                       value={emailPassword}
                       onChange={(e) => setEmailPassword(e.target.value)}
                       placeholder="Masukkan kata sandi saat ini"
@@ -560,8 +574,9 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
               <input
                 type="text"
                 required
+                maxLength={80}
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => setName(sanitizeSingleLineInput(e.target.value, 80))}
                 placeholder="Nama Anda"
                 className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-400/40 transition-all font-medium"
               />
@@ -575,8 +590,9 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                 </label>
                 <input
                   type="text"
+                  maxLength={80}
                   value={brandName}
-                  onChange={(e) => setBrandName(e.target.value)}
+                  onChange={(e) => setBrandName(sanitizeSingleLineInput(e.target.value, 80))}
                   placeholder="Contoh: KALA Studio"
                   className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-400/40 transition-all font-medium"
                 />
@@ -634,8 +650,9 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                   </div>
                   <input
                     type="tel"
+                    maxLength={30}
                     value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
+                    onChange={(e) => setPhone(sanitizeSingleLineInput(e.target.value, 30))}
                     placeholder="0812xxxxxxxx"
                     className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-400/40 transition-all font-medium"
                   />
@@ -646,8 +663,9 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                   </label>
                   <input
                     type="text"
+                    maxLength={80}
                     value={city}
-                    onChange={(e) => setCity(e.target.value)}
+                    onChange={(e) => setCity(sanitizeSingleLineInput(e.target.value, 80))}
                     placeholder="Contoh: Jakarta Selatan"
                     className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-400/40 transition-all font-medium"
                   />
@@ -687,8 +705,9 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                 </label>
                 <textarea
                   rows={2}
+                  maxLength={400}
                   value={address}
-                  onChange={(e) => setAddress(e.target.value)}
+                  onChange={(e) => setAddress(sanitizeMultiLineInput(e.target.value, 400))}
                   placeholder="Jl. Senopati No. 42, RT 02/RW 04, Kebayoran Baru"
                   className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-400/40 transition-all font-medium resize-none"
                 />
@@ -700,8 +719,9 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                 </label>
                 <input
                   type="text"
+                  maxLength={20}
                   value={postalCode}
-                  onChange={(e) => setPostalCode(e.target.value)}
+                  onChange={(e) => setPostalCode(sanitizeSingleLineInput(e.target.value, 20))}
                   placeholder="Contoh: 12190"
                   className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-400/40 transition-all font-medium"
                 />
@@ -719,6 +739,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
               <div className="relative">
                 <input
                   type={showPassword ? 'text' : 'password'}
+                  maxLength={128}
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   placeholder="••••••••"
@@ -772,6 +793,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                   </p>
                   <input
                     type="password"
+                    maxLength={128}
                     value={deletePassword}
                     onChange={(e) => setDeletePassword(e.target.value)}
                     placeholder="Konfirmasi kata sandi saat ini"

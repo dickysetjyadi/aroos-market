@@ -16,6 +16,7 @@ import {
 import { CATEGORY_LIST, GENDER_OPTIONS, PRICE_PRESETS, getCategorySpec } from '../data/categorySpecs';
 import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 import { useBottomSheetSwipe } from '../utils/useBottomSheetSwipe';
+import { sanitizeSingleLineInput } from '../utils/sanitizeInput';
 import {
   AROOS_BACKDROP_TRANSITION,
   AROOS_COLLAPSE_TRANSITION,
@@ -235,11 +236,12 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
         className="w-full"
       >
         <div className="relative w-full flex items-center">
-          <Search className="w-4 h-4 text-neutral-400 absolute left-3 sm:left-3.5 pointer-events-none" />
+          <Search className="w-4 h-4 text-neutral-500 absolute left-3 sm:left-3.5 pointer-events-none" />
           <input
             type="text"
+            maxLength={100}
             value={searchQuery}
-            onChange={(e) => onChangeSearch(e.target.value)}
+            onChange={(e) => onChangeSearch(sanitizeSingleLineInput(e.target.value, 100))}
             onFocus={() => onFocusSearch?.()}
             onClick={() => onFocusSearch?.()}
             onKeyDown={(e) => {
@@ -258,7 +260,7 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                 : searchQuery || canUseBookmarks
                 ? 'pr-10 sm:pr-11'
                 : 'pr-3.5 sm:pr-4'
-            } py-1.5 sm:py-2 text-xs sm:text-sm text-neutral-900 placeholder:text-neutral-400 focus:outline-none transition-colors shadow-2xs`}
+            } py-1.5 sm:py-2 text-xs sm:text-sm text-neutral-900 placeholder:text-neutral-500 focus:outline-none transition-colors shadow-2xs`}
           />
           {(searchQuery || canUseBookmarks) && (
             <div className="absolute right-1 sm:right-1.5 flex items-center gap-0.5">
@@ -267,7 +269,7 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                   type="button"
                   onClick={() => onChangeSearch('')}
                   aria-label="Hapus pencarian katalog"
-                  className="w-7 h-7 sm:w-8 sm:h-8 flex items-center justify-center text-neutral-400 hover:text-neutral-700 rounded-lg hover:bg-neutral-100 transition-colors cursor-pointer"
+                  className="w-7 h-7 sm:w-8 sm:h-8 flex items-center justify-center text-neutral-500 hover:text-neutral-800 rounded-lg hover:bg-neutral-100 transition-colors cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                 </button>
@@ -450,7 +452,7 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
             className="!my-0 overflow-hidden"
           >
             <div className="pb-1.5 sm:pb-2 flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar">
-              <span className="text-[11px] font-medium text-neutral-400 whitespace-nowrap shrink-0">
+              <span className="text-[11px] font-medium text-neutral-600 whitespace-nowrap shrink-0">
                 <span className="sm:hidden">Size:</span>
                 <span className="hidden sm:inline">{activeSizeLabel}:</span>
               </span>
@@ -504,7 +506,7 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                 <button
                   type="button"
                   onClick={onResetFilters}
-                  className="text-[11px] sm:text-xs text-neutral-500 hover:text-neutral-900 underline underline-offset-2 cursor-pointer whitespace-nowrap"
+                  className="text-[11px] sm:text-xs text-neutral-600 hover:text-neutral-900 underline underline-offset-2 cursor-pointer whitespace-nowrap"
                 >
                   Reset filter
                 </button>
@@ -642,7 +644,7 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                                 Filter &amp; Urutkan
                               </span>
                               {activeFilterCount > 0 && (
-                                <span className="text-xs font-medium text-neutral-500 tabular-nums">
+                                <span className="text-xs font-medium text-neutral-600 tabular-nums">
                                   · {activeFilterCount} aktif
                                 </span>
                               )}
@@ -652,7 +654,7 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                                 <button
                                   type="button"
                                   onClick={onResetFilters}
-                                  className="text-xs font-medium text-neutral-500 hover:text-neutral-900 underline underline-offset-2 cursor-pointer"
+                                  className="text-xs font-medium text-neutral-600 hover:text-neutral-900 underline underline-offset-2 cursor-pointer"
                                 >
                                   Reset semua
                                 </button>
@@ -660,7 +662,7 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setIsOpen(false)}
-                                className="hidden md:inline-flex p-1.5 -mr-1 text-neutral-400 hover:text-neutral-700 rounded-lg hover:bg-neutral-100 transition-colors cursor-pointer"
+                                className="hidden md:inline-flex p-1.5 -mr-1 text-neutral-500 hover:text-neutral-800 rounded-lg hover:bg-neutral-100 transition-colors cursor-pointer"
                                 aria-label="Tutup panel filter"
                               >
                                 <X className="w-4 h-4" />
@@ -803,7 +805,7 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                                       Kota Asal
                                     </label>
                                     <div className="relative flex items-center">
-                                      <MapPin className="w-3.5 h-3.5 text-neutral-400 absolute left-2.5 pointer-events-none" />
+                                      <MapPin className="w-3.5 h-3.5 text-neutral-500 absolute left-2.5 pointer-events-none" />
                                       <select
                                         id="catalog-city-filter"
                                         value={selectedCity}
@@ -928,20 +930,32 @@ export const CatalogFilterBar: React.FC<CatalogFilterBarProps> = ({
                                   <input
                                     type="number"
                                     min={0}
+                                    maxLength={12}
                                     inputMode="numeric"
                                     placeholder="Min Rp"
                                     value={minPrice}
-                                    onChange={(e) => onChangePriceRange(e.target.value, maxPrice)}
-                                    className="w-full h-9 px-2.5 bg-white border border-neutral-200 rounded-lg text-xs text-neutral-900 tabular-nums placeholder:text-neutral-400 focus:outline-none focus:border-neutral-900"
+                                    onChange={(e) =>
+                                      onChangePriceRange(
+                                        e.target.value.replace(/\D/g, '').slice(0, 12),
+                                        maxPrice
+                                      )
+                                    }
+                                    className="w-full h-9 px-2.5 bg-white border border-neutral-200 rounded-lg text-xs text-neutral-900 tabular-nums placeholder:text-neutral-500 focus:outline-none focus:border-neutral-900"
                                   />
                                   <input
                                     type="number"
                                     min={0}
+                                    maxLength={12}
                                     inputMode="numeric"
                                     placeholder="Max Rp"
                                     value={maxPrice}
-                                    onChange={(e) => onChangePriceRange(minPrice, e.target.value)}
-                                    className="w-full h-9 px-2.5 bg-white border border-neutral-200 rounded-lg text-xs text-neutral-900 tabular-nums placeholder:text-neutral-400 focus:outline-none focus:border-neutral-900"
+                                    onChange={(e) =>
+                                      onChangePriceRange(
+                                        minPrice,
+                                        e.target.value.replace(/\D/g, '').slice(0, 12)
+                                      )
+                                    }
+                                    className="w-full h-9 px-2.5 bg-white border border-neutral-200 rounded-lg text-xs text-neutral-900 tabular-nums placeholder:text-neutral-500 focus:outline-none focus:border-neutral-900"
                                   />
                                 </div>
                                 <div className="flex flex-wrap gap-1.5">

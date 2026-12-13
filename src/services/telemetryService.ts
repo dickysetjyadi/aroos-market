@@ -1,29 +1,27 @@
 import {
   collection,
   doc,
+  limit,
   onSnapshot,
+  query,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { LoginLogEntry } from '../types';
 import { firestoreSetDoc, safeFirestoreWrite } from '../utils/firestoreGuard';
+import { safeRemoveStorageKey } from '../utils/safeStorage';
 
-const LOCAL_LOGIN_LOGS_KEY = 'aroos_login_logs_v1';
+const LEGACY_LOGIN_LOGS_KEY = 'aroos_login_logs_v1';
+let sessionLoginLogsMemory: LoginLogEntry[] = [];
 
-function getLocalLoginLogs(): LoginLogEntry[] {
-  try {
-    const raw = localStorage.getItem(LOCAL_LOGIN_LOGS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+// Purge any historical telemetry containing GPS/user-agent/email from localStorage
+safeRemoveStorageKey(LEGACY_LOGIN_LOGS_KEY);
+
+function getSessionLoginLogs(): LoginLogEntry[] {
+  return sessionLoginLogsMemory;
 }
 
-function saveLocalLoginLogs(logs: LoginLogEntry[]): void {
-  try {
-    localStorage.setItem(LOCAL_LOGIN_LOGS_KEY, JSON.stringify(logs.slice(0, 300)));
-  } catch {}
+function saveSessionLoginLogs(logs: LoginLogEntry[]): void {
+  sessionLoginLogsMemory = logs.slice(0, 200);
 }
 
 export function parseDeviceTelemetry(): {
@@ -175,15 +173,14 @@ export async function recordAuthTelemetryLog(params: {
     ...(typeof gps.longitude === 'number' ? { longitude: gps.longitude } : {}),
   };
 
-  const local = getLocalLoginLogs();
-  saveLocalLoginLogs([entry, ...local]);
+  saveSessionLoginLogs([entry, ...getSessionLoginLogs()]);
 
   try {
     await safeFirestoreWrite(async () => {
       await firestoreSetDoc(doc(db, 'login_logs', entry.id), entry);
     });
   } catch (err) {
-    console.warn('Login log saved locally:', err);
+    console.warn('Login log write failed:', err);
   }
 
   return entry;
@@ -194,7 +191,7 @@ export function subscribeToLoginLogs(
 ): () => void {
   const mergeAndEmit = (firestoreLogs: LoginLogEntry[]) => {
     const map = new Map<string, LoginLogEntry>();
-    getLocalLoginLogs().forEach((l) => {
+    getSessionLoginLogs().forEach((l) => {
       if (l && l.id) map.set(l.id, l);
     });
     firestoreLogs.forEach((l) => {
@@ -203,13 +200,13 @@ export function subscribeToLoginLogs(
     const sorted = Array.from(map.values()).sort((a, b) =>
       (b.createdAtIso || b.id).localeCompare(a.createdAtIso || a.id)
     );
-    saveLocalLoginLogs(sorted);
+    saveSessionLoginLogs(sorted);
     onUpdate(sorted);
   };
 
   try {
     return onSnapshot(
-      collection(db, 'login_logs'),
+      query(collection(db, 'login_logs'), limit(200)),
       (snapshot) => {
         const list: LoginLogEntry[] = [];
         snapshot.forEach((docSnap) => {

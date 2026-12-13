@@ -16,7 +16,6 @@ import { validateMarketplaceUrl } from '../../utils/safeExternalUrl';
 import { useConfirm } from '../ConfirmDialogContext';
 import { ReservedBuyerModal } from '../ReservedBuyerModal';
 import { CitySearchSelect } from '../CitySearchSelect';
-import { compressImageForUpload } from '../../utils/imageCompression';
 import {
   AROOS_BACKDROP_TRANSITION,
   AROOS_MODAL_TRANSITION,
@@ -25,6 +24,9 @@ import {
   AROOS_TAB_VARIANTS,
 } from '../../utils/motionPresets';
 import { useBodyScrollLock } from '../../utils/useBodyScrollLock';
+import { sanitizeMultiLineInput, sanitizeSingleLineInput } from '../../utils/sanitizeInput';
+import { fitHdGalleryImagesToBudget } from '../../utils/imageCompression';
+import { getProductHdGallery } from '../../services/productService';
 
 interface InventoryManagerProps {
   activeSection: 'sell' | 'listings';
@@ -130,6 +132,10 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
   const [marketplaceLinkError, setMarketplaceLinkError] = useState<string | null>(null);
   const [description, setDescription] = useState('');
   const [uploadedImages, setUploadedImages] = useState<string[]>([]);
+  const uploadedStoragePathMapRef = useRef<Record<string, string>>({});
+  const editStoragePathMapRef = useRef<Record<string, string>>({});
+  const removedEditStoragePathsRef = useRef<string[]>([]);
+  const uploadAuthUidRef = useRef<string | null>(null);
   const [photoFormError, setPhotoFormError] = useState<string | null>(null);
   const [publishFormError, setPublishFormError] = useState<string | null>(null);
   const [isProcessingPhoto, setIsProcessingPhoto] = useState(false);
@@ -185,6 +191,29 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
   const [editLebarPinggang, setEditLebarPinggang] = useState('');
   const [editOpenLeg, setEditOpenLeg] = useState('');
   const editFileInputRef = useRef<HTMLInputElement>(null);
+  const editImagesDirtyRef = useRef(false);
+  const activeEditProductIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const prodId = editingProduct?.id ?? null;
+    activeEditProductIdRef.current = prodId;
+    editImagesDirtyRef.current = false;
+    if (!prodId) return;
+
+    let cancelled = false;
+    void getProductHdGallery(prodId).then((hdImages) => {
+      if (cancelled || activeEditProductIdRef.current !== prodId || editImagesDirtyRef.current) {
+        return;
+      }
+      if (hdImages && hdImages.length > 0) {
+        setEditImages(hdImages);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [editingProduct?.id]);
 
   const activeSpec = getCategorySpec(category);
   const editSpec = getCategorySpec(editCategory);
@@ -366,60 +395,6 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
     setCustomSizeInput('');
   };
 
-  const recompressDataUrl = (
-    rawDataUrl: string,
-    maxDimension = 760,
-    quality = 0.72
-  ): Promise<string> => {
-    return new Promise((resolve) => {
-      if (!rawDataUrl || !rawDataUrl.startsWith('data:image/')) {
-        resolve(rawDataUrl);
-        return;
-      }
-      const img = new Image();
-      img.onload = () => {
-        const ratio = Math.min(1, maxDimension / Math.max(img.width, img.height));
-        const targetWidth = Math.max(1, Math.round(img.width * ratio));
-        const targetHeight = Math.max(1, Math.round(img.height * ratio));
-        const canvas = document.createElement('canvas');
-        canvas.width = targetWidth;
-        canvas.height = targetHeight;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(rawDataUrl);
-          return;
-        }
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, targetWidth, targetHeight);
-        ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
-        resolve(canvas.toDataURL('image/jpeg', quality));
-      };
-      img.onerror = () => resolve(rawDataUrl);
-      img.src = rawDataUrl;
-    });
-  };
-
-  const fitImagesToFirestoreBudget = async (images: string[]): Promise<string[]> => {
-    const estimateTotal = (arr: string[]) =>
-      arr.reduce((sum, img) => sum + img.length, 0) + (arr[0]?.length || 0);
-
-    let current = [...images];
-    const passes: Array<[number, number]> = [
-      [760, 0.72],
-      [640, 0.62],
-      [520, 0.52],
-    ];
-    for (const [dim, q] of passes) {
-      if (estimateTotal(current) <= 700_000) break;
-      current = await Promise.all(
-        current.map((img) =>
-          img.startsWith('data:image/') ? recompressDataUrl(img, dim, q) : Promise.resolve(img)
-        )
-      );
-    }
-    return current;
-  };
-
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
@@ -436,18 +411,24 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
     setPublishFormError(null);
     setIsProcessingPhoto(true);
     try {
+      const { uploadProductImageWebP } = await import('../../lib/firebaseStorage');
       for (const file of selectedFiles) {
         if (file.size > 25 * 1024 * 1024) {
           setPhotoFormError('Ukuran setiap foto maksimal 25MB.');
           continue;
         }
         try {
-          const compressed = await compressImageForUpload(file, {
-            maxDimension: 760,
-            quality: 0.72,
-            maxDataUrlLength: 280_000,
+          const uploaded = await uploadProductImageWebP(file, {
+            maxWidth: 1080,
+            quality: 0.86,
           });
-          setUploadedImages((prev) => [...prev, compressed].slice(0, 10));
+          if (uploaded.storagePath) {
+            uploadedStoragePathMapRef.current[uploaded.downloadUrl] = uploaded.storagePath;
+          }
+          if (uploaded.authUid) {
+            uploadAuthUidRef.current = uploaded.authUid;
+          }
+          setUploadedImages((prev) => [...prev, uploaded.downloadUrl].slice(0, 10));
         } catch (err) {
           setPhotoFormError(
             err instanceof Error
@@ -462,7 +443,17 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
   };
 
   const handleRemoveUploadedPhoto = (idx: number) => {
-    setUploadedImages((prev) => prev.filter((_, i) => i !== idx));
+    setUploadedImages((prev) => {
+      const targetUrl = prev[idx];
+      const storagePath = targetUrl ? uploadedStoragePathMapRef.current[targetUrl] : undefined;
+      if (storagePath) {
+        delete uploadedStoragePathMapRef.current[targetUrl];
+        void import('../../lib/firebaseStorage')
+          .then(({ deleteProductStorageObjects }) => deleteProductStorageObjects([storagePath]))
+          .catch(() => {});
+      }
+      return prev.filter((_, i) => i !== idx);
+    });
   };
 
   const handlePromoteUploadedPhoto = (idx: number) => {
@@ -489,18 +480,25 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
     setEditPhotoError(null);
     setIsProcessingEditPhoto(true);
     try {
+      const { uploadProductImageWebP } = await import('../../lib/firebaseStorage');
       for (const file of selectedFiles) {
         if (file.size > 25 * 1024 * 1024) {
           setEditPhotoError('Ukuran setiap foto maksimal 25MB.');
           continue;
         }
         try {
-          const compressed = await compressImageForUpload(file, {
-            maxDimension: 760,
-            quality: 0.72,
-            maxDataUrlLength: 280_000,
+          const uploaded = await uploadProductImageWebP(file, {
+            maxWidth: 1080,
+            quality: 0.86,
           });
-          setEditImages((prev) => [...prev, compressed].slice(0, 10));
+          if (uploaded.storagePath) {
+            editStoragePathMapRef.current[uploaded.downloadUrl] = uploaded.storagePath;
+          }
+          if (uploaded.authUid) {
+            uploadAuthUidRef.current = uploaded.authUid;
+          }
+          editImagesDirtyRef.current = true;
+          setEditImages((prev) => [...prev, uploaded.downloadUrl].slice(0, 10));
         } catch (err) {
           setEditPhotoError(
             err instanceof Error
@@ -520,12 +518,22 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
       return;
     }
     setEditPhotoError(null);
-    setEditImages((prev) => prev.filter((_, i) => i !== idx));
+    editImagesDirtyRef.current = true;
+    setEditImages((prev) => {
+      const targetUrl = prev[idx];
+      const storagePath = targetUrl ? editStoragePathMapRef.current[targetUrl] : undefined;
+      if (storagePath) {
+        removedEditStoragePathsRef.current.push(storagePath);
+        delete editStoragePathMapRef.current[targetUrl];
+      }
+      return prev.filter((_, i) => i !== idx);
+    });
   };
 
   const handlePromoteEditPhoto = (idx: number) => {
     if (idx <= 0) return;
     setEditPhotoError(null);
+    editImagesDirtyRef.current = true;
     setEditImages((prev) => {
       const copy = [...prev];
       const [picked] = copy.splice(idx, 1);
@@ -607,9 +615,15 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
     setIsSubmittingListing(true);
 
     try {
-      const fittedImages = await fitImagesToFirestoreBudget(uploadedImages);
+      const hasDataUrl = uploadedImages.some((img) => img.startsWith('data:image/'));
+      const fittedImages = hasDataUrl
+        ? await fitHdGalleryImagesToBudget(uploadedImages, 760_000)
+        : uploadedImages;
       const primaryImage = fittedImages[0];
       const allImages = [...fittedImages];
+      const storagePaths = allImages
+        .map((url) => uploadedStoragePathMapRef.current[url])
+        .filter((p): p is string => Boolean(p));
       const randomSuffix = Math.floor(1000 + Math.random() * 9000);
 
       const builtMeasurements = buildMeasurementsPayload(activeMeasurementType, {
@@ -623,6 +637,9 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
 
       const effectiveBrand = sellerBrandName || ownerProfile?.brandName || ownerProfile?.name || 'Lapak Saya';
       const effectiveSellerId = sellerId || ownerProfile?.id;
+      const effectiveAuthUid =
+        uploadAuthUidRef.current ||
+        (await import('../../lib/firebaseAuth').then((m) => m.getCurrentFirebaseUser()?.uid || null).catch(() => null));
 
       const newListing: Product = {
         id: `prod-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -637,7 +654,9 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
         condition,
         listingStatus: 'available',
         allowMeetup,
-        ...(allowMeetup ? { meetupArea: meetupArea.trim() || `COD ${cleanCity}` } : {}),
+        ...(allowMeetup
+          ? { meetupArea: sanitizeSingleLineInput(meetupArea, 120).trim() || `COD ${cleanCity}` }
+          : {}),
         ...(shopeeCheck.normalized ? { shopeeLink: shopeeCheck.normalized } : {}),
         ...(tokopediaCheck.normalized ? { tokopediaLink: tokopediaCheck.normalized } : {}),
         price: numericPrice,
@@ -648,8 +667,9 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
         colors,
         image: primaryImage,
         images: allImages,
+        ...(storagePaths.length > 0 ? { imageStoragePaths: storagePaths } : {}),
         description:
-          description.trim() ||
+          sanitizeMultiLineInput(description, 4000).trim() ||
           `${cleanTitle} (${subCategory}, ${condition}${
             finalSizes.length > 0 ? `, size ${finalSizes.join(', ')}` : ''
           }) berlokasi di ${cleanCity}. Chat penjual untuk detail atau nego harga.`,
@@ -657,6 +677,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
         reviewsCount: 0,
         verifiedBrand: true,
         ...(effectiveSellerId ? { sellerId: effectiveSellerId } : {}),
+        ...(effectiveAuthUid ? { sellerAuthUid: effectiveAuthUid } : {}),
         ...(sellerAvatar ? { sellerAvatar } : {}),
         isActive: publishImmediately,
         createdAt: new Date().toISOString(),
@@ -664,6 +685,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
       };
 
       await onAddProduct(newListing);
+      uploadedStoragePathMapRef.current = {};
 
       setTitle('');
       setPrice('250000');
@@ -759,6 +781,17 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
     setEditShopeeLink(product.shopeeLink || '');
     setEditTokopediaLink(product.tokopediaLink || '');
     setEditMarketplaceLinkError(null);
+    const existingStorageMap: Record<string, string> = {};
+    if (Array.isArray(product.imageStoragePaths)) {
+      existingImages.forEach((url, idx) => {
+        const sp = product.imageStoragePaths?.[idx];
+        if (url && sp) {
+          existingStorageMap[url] = sp;
+        }
+      });
+    }
+    editStoragePathMapRef.current = existingStorageMap;
+    removedEditStoragePathsRef.current = [];
     setEditImages(existingImages);
     setEditPhotoError(null);
     const m = product.measurements;
@@ -843,7 +876,17 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
     setIsSavingEdit(true);
 
     try {
-      const fittedEditImages = await fitImagesToFirestoreBudget(editImages);
+      const hasEditDataUrl = editImages.some((img) => img.startsWith('data:image/'));
+      const fittedEditImages = hasEditDataUrl
+        ? await fitHdGalleryImagesToBudget(editImages, 760_000)
+        : editImages;
+      const nextEditStoragePaths = fittedEditImages
+        .map((url) => editStoragePathMapRef.current[url])
+        .filter((p): p is string => Boolean(p));
+      const effectiveAuthUid =
+        uploadAuthUidRef.current ||
+        editingProduct.sellerAuthUid ||
+        (await import('../../lib/firebaseAuth').then((m) => m.getCurrentFirebaseUser()?.uid || null).catch(() => null));
       const editedMeasurements = buildMeasurementsPayload(editMeasurementType, {
         panjangBaju: editPanjangBaju,
         lebarDada: editLebarDada,
@@ -853,8 +896,11 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
         openLeg: editOpenLeg,
       });
 
+      const sanitizedEditName = sanitizeSingleLineInput(nextName, 200).trim() || editingProduct.name;
+      const sanitizedEditDescription = sanitizeMultiLineInput(editDescription, 4000).trim() || editingProduct.description;
+
       await onUpdateProduct(editingProduct.id, {
-        name: nextName,
+        name: sanitizedEditName,
         category: editCategory,
         subCategory: editSubCategory || editSpec.subCategories[0],
         gender: editSpec.supportsGender ? editGender : undefined,
@@ -869,18 +915,30 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
               : [],
         image: fittedEditImages[0],
         images: fittedEditImages,
+        ...(nextEditStoragePaths.length > 0 || (editingProduct.imageStoragePaths?.length || 0) > 0
+          ? { imageStoragePaths: nextEditStoragePaths }
+          : {}),
+        ...(effectiveAuthUid ? { sellerAuthUid: effectiveAuthUid } : {}),
         price: nextPrice,
         condition: editCondition,
         listingStatus: editListingStatus,
         reservedByUserId: editListingStatus === 'reserved' ? editReservedByUserId : '',
         reservedByUserName: editListingStatus === 'reserved' ? editReservedByUserName : '',
         stock: nextStock,
-        ...(editCity.trim() ? { brandCity: editCity.trim() } : {}),
+        ...(editCity.trim() ? { brandCity: sanitizeSingleLineInput(editCity, 80).trim() } : {}),
         shopeeLink: editShopeeCheck.normalized,
         tokopediaLink: editTokopediaCheck.normalized,
-        description: editDescription.trim() || editingProduct.description,
+        description: sanitizedEditDescription,
         updatedAt: new Date().toISOString(),
       });
+
+      if (removedEditStoragePathsRef.current.length > 0) {
+        const toDelete = [...removedEditStoragePathsRef.current];
+        removedEditStoragePathsRef.current = [];
+        void import('../../lib/firebaseStorage')
+          .then(({ deleteProductStorageObjects }) => deleteProductStorageObjects(toDelete))
+          .catch(() => {});
+      }
 
       triggerToast('Listing Diperbarui', `Perubahan pada "${nextName}" telah disimpan.`, 'system');
       setEditingProduct(null);
@@ -1125,10 +1183,10 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                   </div>
                   <div className="text-center">
                     <p className="text-xs font-semibold text-neutral-800">
-                      {isProcessingPhoto ? 'Memproses & mengompres foto...' : 'Unggah Foto Barang Asli'}
+                      {isProcessingPhoto ? 'Mengompres WebP & mengunggah...' : 'Unggah Foto Barang Asli'}
                     </p>
-                    <p className="text-[11px] text-neutral-400 mt-0.5">
-                      Klik untuk pilih hingga 10 foto (maks. 25MB/foto)
+                    <p className="text-[11px] text-neutral-500 mt-0.5">
+                      Otomatis diubah ke WebP ringan · Maks. 10 foto
                     </p>
                   </div>
                 </button>
@@ -1152,9 +1210,10 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                   ref={titleInputRef}
                   type="text"
                   required
+                  maxLength={200}
                   value={title}
                   onChange={(e) => {
-                    setTitle(e.target.value);
+                    setTitle(sanitizeSingleLineInput(e.target.value, 200));
                     if (publishFormError) setPublishFormError(null);
                   }}
                   placeholder={activeSpec.titlePlaceholder}
@@ -1215,8 +1274,9 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                 </label>
                 <textarea
                   rows={4}
+                  maxLength={4000}
                   value={description}
-                  onChange={(e) => setDescription(e.target.value)}
+                  onChange={(e) => setDescription(sanitizeMultiLineInput(e.target.value, 4000))}
                   placeholder="Ceritakan detail barang, minus pemakaian jika pre-loved, atau kelengkapan box/garansi..."
                   className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-900/10 resize-y"
                 />
@@ -1273,8 +1333,9 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                       <div className="flex items-center gap-2 pt-0.5">
                         <input
                           type="text"
+                          maxLength={40}
                           value={customSizeInput}
-                          onChange={(e) => setCustomSizeInput(e.target.value)}
+                          onChange={(e) => setCustomSizeInput(sanitizeSingleLineInput(e.target.value, 40))}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') {
                               e.preventDefault();
@@ -1531,8 +1592,9 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                 <div className="flex items-center gap-1.5 pt-0.5">
                   <input
                     type="text"
+                    maxLength={50}
                     value={customColorInput}
-                    onChange={(e) => setCustomColorInput(e.target.value)}
+                    onChange={(e) => setCustomColorInput(sanitizeSingleLineInput(e.target.value, 50))}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
                         e.preventDefault();
@@ -1627,8 +1689,9 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                     {allowMeetup ? (
                       <input
                         type="text"
+                        maxLength={120}
                         value={meetupArea}
-                        onChange={(e) => setMeetupArea(e.target.value)}
+                        onChange={(e) => setMeetupArea(sanitizeSingleLineInput(e.target.value, 120))}
                         placeholder={`Area COD (mis. ${city || 'Kemang'})`}
                         className="flex-1 min-w-0 px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs text-neutral-900 focus:bg-white focus:outline-none"
                       />
@@ -1660,9 +1723,10 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                     <input
                       type="text"
                       inputMode="url"
+                      maxLength={500}
                       value={shopeeLink}
                       onChange={(e) => {
-                        setShopeeLink(e.target.value);
+                        setShopeeLink(sanitizeSingleLineInput(e.target.value, 500));
                         if (marketplaceLinkError) setMarketplaceLinkError(null);
                       }}
                       placeholder="https://shopee.co.id/..."
@@ -1678,9 +1742,10 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                     <input
                       type="text"
                       inputMode="url"
+                      maxLength={500}
                       value={tokopediaLink}
                       onChange={(e) => {
-                        setTokopediaLink(e.target.value);
+                        setTokopediaLink(sanitizeSingleLineInput(e.target.value, 500));
                         if (marketplaceLinkError) setMarketplaceLinkError(null);
                       }}
                       placeholder="https://www.tokopedia.com/..."
@@ -1772,8 +1837,9 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                 <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
+                  maxLength={100}
                   value={search}
-                  onChange={(e) => setSearch(e.target.value)}
+                  onChange={(e) => setSearch(sanitizeSingleLineInput(e.target.value, 100))}
                   placeholder="Cari listing saya..."
                   className="w-full pl-8 pr-7 py-1.5 bg-white border border-neutral-200 rounded-xl text-xs text-neutral-900 focus:outline-none focus:ring-2 focus:ring-neutral-900/10"
                 />
@@ -2095,8 +2161,9 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                 <input
                   type="text"
                   required
+                  maxLength={200}
                   value={editName}
-                  onChange={(e) => setEditName(e.target.value)}
+                  onChange={(e) => setEditName(sanitizeSingleLineInput(e.target.value, 200))}
                   className="w-full px-3.5 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-neutral-900 focus:bg-white focus:outline-none"
                 />
               </div>
@@ -2171,8 +2238,9 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                   <div className="flex items-center gap-2 pt-1">
                     <input
                       type="text"
+                      maxLength={40}
                       value={editCustomSizeInput}
-                      onChange={(e) => setEditCustomSizeInput(e.target.value)}
+                      onChange={(e) => setEditCustomSizeInput(sanitizeSingleLineInput(e.target.value, 40))}
                       placeholder="Tambah ukuran kustom"
                       className="flex-1 px-3 py-1.5 bg-neutral-50 border border-neutral-200 rounded-lg text-[11px]"
                     />
@@ -2433,8 +2501,9 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                 <label className="font-semibold text-neutral-700 block mb-1">Deskripsi</label>
                 <textarea
                   rows={4}
+                  maxLength={4000}
                   value={editDescription}
-                  onChange={(e) => setEditDescription(e.target.value)}
+                  onChange={(e) => setEditDescription(sanitizeMultiLineInput(e.target.value, 4000))}
                   className="w-full px-3.5 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-neutral-900 focus:bg-white focus:outline-none resize-y"
                 />
               </div>
@@ -2453,9 +2522,10 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                     <input
                       type="text"
                       inputMode="url"
+                      maxLength={500}
                       value={editShopeeLink}
                       onChange={(e) => {
-                        setEditShopeeLink(e.target.value);
+                        setEditShopeeLink(sanitizeSingleLineInput(e.target.value, 500));
                         if (editMarketplaceLinkError) setEditMarketplaceLinkError(null);
                       }}
                       placeholder="https://shopee.co.id/..."
@@ -2470,9 +2540,10 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                     <input
                       type="text"
                       inputMode="url"
+                      maxLength={500}
                       value={editTokopediaLink}
                       onChange={(e) => {
-                        setEditTokopediaLink(e.target.value);
+                        setEditTokopediaLink(sanitizeSingleLineInput(e.target.value, 500));
                         if (editMarketplaceLinkError) setEditMarketplaceLinkError(null);
                       }}
                       placeholder="https://www.tokopedia.com/..."

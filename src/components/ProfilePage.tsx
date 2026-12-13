@@ -19,6 +19,7 @@ import { hashPassword } from '../utils/passwordHash';
 import { ProductCard } from './ProductCard';
 import { StoreTestimonialsModal } from './StoreTestimonialsModal';
 import { AROOS_TAB_TRANSITION, AROOS_TAB_VARIANTS } from '../utils/motionPresets';
+import { sanitizeMultiLineInput, sanitizeSingleLineInput } from '../utils/sanitizeInput';
 
 interface StoreTarget {
   brandName: string;
@@ -338,9 +339,16 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         throw new Error('Akun pengguna tidak ditemukan.');
       }
 
-      const trimmedCity = (city.trim() || currentAcc.sellerProfile?.brandCity || 'Jakarta').slice(0, 80);
-      const trimmedAddress = address.trim();
-      const trimmedPostal = postalCode.trim();
+      const trimmedCity = sanitizeSingleLineInput(
+        city.trim() || currentAcc.sellerProfile?.brandCity || 'Jakarta',
+        80
+      ).trim() || 'Jakarta';
+      const trimmedAddress = sanitizeMultiLineInput(address, 400).trim();
+      const trimmedPostal = sanitizeSingleLineInput(postalCode, 20).trim();
+      const cleanName = sanitizeSingleLineInput(name, 80).trim();
+      const cleanBrandName = sanitizeSingleLineInput(brandName, 80).trim() || cleanName;
+      const cleanBrandDesc = sanitizeMultiLineInput(brandDescription, 300).trim();
+      const cleanPhone = sanitizeSingleLineInput(phone.trim() || currentAcc.phone || '', 30).trim();
       const existingSavedAddresses = currentAcc.buyerProfile?.savedAddresses || [];
       const nextSavedAddresses =
         trimmedAddress && !existingSavedAddresses.includes(trimmedAddress)
@@ -348,19 +356,19 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           : existingSavedAddresses;
 
       const nextPassword = newPassword
-        ? await hashPassword(newPassword)
-        : currentAcc.password;
+        ? (await hashPassword(newPassword)).slice(0, 200)
+        : '';
 
       const phoneChanged =
         phone.trim().replace(/\D/g, '') !== (currentAcc.phone || '').replace(/\D/g, '');
 
       const updatedAccount: UserAccount = {
         ...currentAcc,
-        name: name.trim().slice(0, 80),
-        phone: (phone.trim() || currentAcc.phone || '').slice(0, 30),
+        name: cleanName,
+        phone: cleanPhone,
         phoneVerified: phoneChanged ? false : Boolean(currentAcc.phoneVerified),
         avatarUrl: avatarUrl.trim(),
-        password: nextPassword?.slice(0, 200),
+        password: nextPassword,
         roles: Array.from(new Set([...(currentAcc.roles || ['buyer']), 'seller'])),
         buyerProfile: {
           ...currentAcc.buyerProfile,
@@ -370,9 +378,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           savedAddresses: nextSavedAddresses,
         },
         sellerProfile: {
-          brandName: (brandName.trim() || name.trim()).slice(0, 80),
-          brandCity: (trimmedCity || currentAcc.sellerProfile?.brandCity || 'Bandung').slice(0, 80),
-          brandDescription: brandDescription.trim().slice(0, 300),
+          brandName: cleanBrandName,
+          brandCity: sanitizeSingleLineInput(trimmedCity || currentAcc.sellerProfile?.brandCity || 'Bandung', 80).trim() || 'Bandung',
+          brandDescription: cleanBrandDesc,
           planId: currentAcc.sellerProfile?.planId || 'starter',
           registeredAt: currentAcc.sellerProfile?.registeredAt || new Date().toISOString().split('T')[0],
           verifiedBrand: true,
@@ -644,8 +652,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 <Search className="w-4 h-4 text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
+                  maxLength={100}
                   value={listingSearch}
-                  onChange={(e) => setListingSearch(e.target.value)}
+                  onChange={(e) => setListingSearch(sanitizeSingleLineInput(e.target.value, 100))}
                   placeholder={`Cari produk di ${isOwnStore ? 'lapak saya' : targetBrandName}...`}
                   className="w-full pl-10 pr-8 py-2 bg-white border border-neutral-200 rounded-full text-xs font-medium text-neutral-900 focus:outline-none focus:border-neutral-900 transition-colors"
                 />
@@ -761,8 +770,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   <input
                     type="text"
                     required
+                    maxLength={80}
                     value={name}
-                    onChange={(e) => setName(e.target.value)}
+                    onChange={(e) => setName(sanitizeSingleLineInput(e.target.value, 80))}
                     placeholder="Nama Lengkap"
                     className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-400/40 font-medium"
                   />
@@ -790,8 +800,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   <input
                     type="tel"
                     required
+                    maxLength={30}
                     value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
+                    onChange={(e) => setPhone(sanitizeSingleLineInput(e.target.value, 30))}
                     placeholder="Contoh: 081298765432"
                     className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-400/40 font-medium"
                   />
@@ -804,8 +815,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   <input
                     type="text"
                     required
+                    maxLength={80}
                     value={city}
-                    onChange={(e) => setCity(e.target.value)}
+                    onChange={(e) => setCity(sanitizeSingleLineInput(e.target.value, 80))}
                     placeholder="Contoh: Jakarta Selatan"
                     className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-400/40 font-medium"
                   />
@@ -819,8 +831,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 <textarea
                   required
                   rows={3}
+                  maxLength={400}
                   value={address}
-                  onChange={(e) => setAddress(e.target.value)}
+                  onChange={(e) => setAddress(sanitizeMultiLineInput(e.target.value, 400))}
                   placeholder="Contoh: Jl. Senopati No. 42, RT 01/RW 03, Kebayoran Baru"
                   className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-400/40 font-medium resize-none"
                 />
@@ -833,8 +846,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   </label>
                   <input
                     type="text"
+                    maxLength={20}
                     value={postalCode}
-                    onChange={(e) => setPostalCode(e.target.value)}
+                    onChange={(e) => setPostalCode(sanitizeSingleLineInput(e.target.value, 20))}
                     placeholder="Contoh: 12110"
                     className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-400/40 font-medium"
                   />
@@ -846,8 +860,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   </label>
                   <input
                     type="text"
+                    maxLength={80}
                     value={brandName}
-                    onChange={(e) => setBrandName(e.target.value)}
+                    onChange={(e) => setBrandName(sanitizeSingleLineInput(e.target.value, 80))}
                     placeholder="Nama Toko"
                     className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-400/40 font-medium"
                   />
@@ -862,7 +877,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   rows={2}
                   maxLength={300}
                   value={brandDescription}
-                  onChange={(e) => setBrandDescription(e.target.value)}
+                  onChange={(e) => setBrandDescription(sanitizeMultiLineInput(e.target.value, 300))}
                   placeholder="Ceritakan koleksi atau catatan pengiriman toko Anda..."
                   className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-400/40 font-medium resize-none"
                 />
@@ -875,6 +890,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 <div className="relative max-w-sm">
                   <input
                     type={showPassword ? 'text' : 'password'}
+                    maxLength={128}
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
                     placeholder="••••••••"

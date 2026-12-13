@@ -1,10 +1,19 @@
-import { doc, deleteDoc, collection, getDocs, query, where } from 'firebase/firestore';
+import { doc, deleteDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import { safeRemoveStorageKey, safeWriteStorageJson } from './safeStorage';
 
 const CLEANUP_FLAG_KEY = 'aroos_db_cleaned_production_v2';
 
 export async function runProductionCleanup(): Promise<void> {
   try {
+    // 0. Always purge legacy sensitive or admin keys from localStorage
+    const sensitiveLegacyKeys = [
+      'aroos_client_admin_password',
+      'aroos_login_logs_v1',
+      'aroos_user_reports_v1',
+    ];
+    sensitiveLegacyKeys.forEach((key) => safeRemoveStorageKey(key));
+
     // 1. Clean localStorage caches of demo users, accounts, orders, and chats
     const keysToRemove = [
       'nura_current_user_account',
@@ -16,7 +25,13 @@ export async function runProductionCleanup(): Promise<void> {
     ];
 
     keysToRemove.forEach((key) => {
-      const val = localStorage.getItem(key);
+      let val: string | null = null;
+      try {
+        if (typeof localStorage === 'undefined') return;
+        val = localStorage.getItem(key);
+      } catch {
+        return;
+      }
       if (val) {
         try {
           const parsed = JSON.parse(val);
@@ -29,37 +44,46 @@ export async function runProductionCleanup(): Promise<void> {
                 !String(item?.email || '').toLowerCase().includes('dicky') &&
                 !String(item?.id || '').startsWith('ord-88')
             );
-            localStorage.setItem(key, JSON.stringify(filtered));
+            safeWriteStorageJson(key, filtered);
           } else if (typeof parsed === 'object' && parsed !== null) {
-            // Check current user account
             if (
               parsed?.id === 'usr-buyer-001' ||
               parsed?.id === 'usr-seller-001' ||
               String(parsed?.name || '').toLowerCase().includes('dicky') ||
               String(parsed?.email || '').toLowerCase().includes('dicky')
             ) {
-              localStorage.removeItem(key);
+              safeRemoveStorageKey(key);
+            } else if (key === 'nura_current_user_account' && parsed?.password) {
+              safeWriteStorageJson(key, { ...parsed, password: '' });
             }
           }
         } catch {
-          // If not json or corrupt, remove if related to demo
           if (val.includes('dicky') || val.includes('usr-buyer-001')) {
-            localStorage.removeItem(key);
+            safeRemoveStorageKey(key);
           }
         }
       }
     });
 
     // Clean wishlist keys for demo users
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (k && (k.includes('usr-buyer-001') || k.includes('usr-seller-001') || k.includes('dicky'))) {
-        localStorage.removeItem(k);
+    try {
+      if (typeof localStorage !== 'undefined') {
+        for (let i = localStorage.length - 1; i >= 0; i--) {
+          const k = localStorage.key(i);
+          if (k && (k.includes('usr-buyer-001') || k.includes('usr-seller-001') || k.includes('dicky'))) {
+            safeRemoveStorageKey(k);
+          }
+        }
       }
-    }
+    } catch {}
 
     // 2. One-time Firestore demo record purge
-    const alreadyCleaned = localStorage.getItem(CLEANUP_FLAG_KEY);
+    let alreadyCleaned: string | null = null;
+    try {
+      alreadyCleaned = typeof localStorage !== 'undefined' ? localStorage.getItem(CLEANUP_FLAG_KEY) : 'true';
+    } catch {
+      alreadyCleaned = 'true';
+    }
     if (!alreadyCleaned) {
       const demoUserIds = ['usr-buyer-001', 'usr-seller-001'];
       for (const uid of demoUserIds) {
@@ -75,7 +99,9 @@ export async function runProductionCleanup(): Promise<void> {
         } catch {}
       }
 
-      localStorage.setItem(CLEANUP_FLAG_KEY, 'true');
+      try {
+        localStorage.setItem(CLEANUP_FLAG_KEY, 'true');
+      } catch {}
     }
   } catch (err) {
     console.warn('Production cleanup routine warning:', err);

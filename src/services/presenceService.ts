@@ -14,6 +14,10 @@ import {
   isFirestoreQuotaExhausted,
   safeFirestoreWrite,
 } from '../utils/firestoreGuard';
+import {
+  safeReadStorageJson,
+  safeWriteStorageJson,
+} from '../utils/safeStorage';
 
 const LOCAL_PRESENCE_KEY = 'aroos_user_presence_cache_v1';
 const LOCAL_PRESENCE_SENT_KEY = 'aroos_user_presence_sent_v1';
@@ -23,54 +27,42 @@ const MIN_ANY_PRESENCE_GAP_MS = 300_000;
 
 const lastPresenceWriteByUser = new Map<string, { isOnline: boolean; sentAt: number }>();
 
-try {
-  if (typeof localStorage !== 'undefined') {
-    const raw = localStorage.getItem(LOCAL_PRESENCE_SENT_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Record<string, { isOnline?: boolean; sentAt?: number }>;
-      if (parsed && typeof parsed === 'object') {
-        Object.entries(parsed).forEach(([uid, val]) => {
-          if (val && typeof val.sentAt === 'number') {
-            lastPresenceWriteByUser.set(uid, {
-              isOnline: Boolean(val.isOnline),
-              sentAt: val.sentAt,
-            });
-          }
-        });
-      }
-    }
+const initialSentMap = safeReadStorageJson<Record<string, { isOnline?: boolean; sentAt?: number }>>(
+  LOCAL_PRESENCE_SENT_KEY,
+  (val): val is Record<string, { isOnline?: boolean; sentAt?: number }> =>
+    Boolean(val && typeof val === 'object' && !Array.isArray(val)),
+  {}
+);
+Object.entries(initialSentMap).forEach(([uid, val]) => {
+  if (val && typeof val.sentAt === 'number') {
+    lastPresenceWriteByUser.set(uid, {
+      isOnline: Boolean(val.isOnline),
+      sentAt: val.sentAt,
+    });
   }
-} catch {}
+});
 
 function persistPresenceSentMap(): void {
-  try {
-    if (typeof localStorage !== 'undefined') {
-      const obj: Record<string, { isOnline: boolean; sentAt: number }> = {};
-      lastPresenceWriteByUser.forEach((v, k) => {
-        obj[k] = v;
-      });
-      localStorage.setItem(LOCAL_PRESENCE_SENT_KEY, JSON.stringify(obj));
-    }
-  } catch {}
+  const obj: Record<string, { isOnline: boolean; sentAt: number }> = {};
+  lastPresenceWriteByUser.forEach((v, k) => {
+    obj[k] = v;
+  });
+  safeWriteStorageJson(LOCAL_PRESENCE_SENT_KEY, obj);
 }
 
 function getLocalPresenceMap(): Record<string, UserPresence> {
-  try {
-    const raw = localStorage.getItem(LOCAL_PRESENCE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
+  return safeReadStorageJson<Record<string, UserPresence>>(
+    LOCAL_PRESENCE_KEY,
+    (val): val is Record<string, UserPresence> =>
+      Boolean(val && typeof val === 'object' && !Array.isArray(val)),
+    {}
+  );
 }
 
 function saveLocalPresenceEntry(entry: UserPresence): void {
-  try {
-    const map = getLocalPresenceMap();
-    map[entry.userId] = entry;
-    localStorage.setItem(LOCAL_PRESENCE_KEY, JSON.stringify(map));
-  } catch {}
+  const map = getLocalPresenceMap();
+  map[entry.userId] = entry;
+  safeWriteStorageJson(LOCAL_PRESENCE_KEY, map);
 }
 
 export async function updateUserPresence(

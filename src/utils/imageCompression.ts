@@ -149,3 +149,231 @@ export async function compressImageForUpload(
     decoded.cleanup();
   }
 }
+
+export interface WebPCompressionOptions {
+  maxWidth?: number;
+  quality?: number;
+  maxBytes?: number;
+}
+
+function canvasToBlob(
+  canvas: HTMLCanvasElement,
+  mimeType: string,
+  quality: number
+): Promise<Blob | null> {
+  return new Promise((resolve) => {
+    canvas.toBlob((blob) => resolve(blob), mimeType, quality);
+  });
+}
+
+/**
+ * Resizes and converts a user-selected image to WebP (max 800px width, quality 0.8)
+ * as a lightweight binary Blob suitable for Firebase Storage (< 2 MB).
+ */
+export async function compressImageToWebPBlob(
+  file: File,
+  options?: WebPCompressionOptions
+): Promise<{ blob: Blob; width: number; height: number }> {
+  const maxWidth = options?.maxWidth ?? 800;
+  const initialQuality = options?.quality ?? 0.8;
+  const maxBytes = options?.maxBytes ?? 1_900_000;
+
+  const decoded = await decodeImageFile(file);
+  try {
+    const passes: Array<[number, number]> = [
+      [maxWidth, initialQuality],
+      [Math.min(maxWidth, 720), Math.min(initialQuality, 0.72)],
+      [Math.min(maxWidth, 640), Math.min(initialQuality, 0.62)],
+    ];
+
+    for (const [targetMaxW, q] of passes) {
+      const safeW = Math.max(1, decoded.width);
+      const safeH = Math.max(1, decoded.height);
+      const scale = Math.min(1, targetMaxW / safeW);
+      const targetWidth = Math.max(1, Math.round(safeW * scale));
+      const targetHeight = Math.max(1, Math.round(safeH * scale));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = targetWidth;
+      canvas.height = targetHeight;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        throw new Error('Browser gagal memproses gambar.');
+      }
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, targetWidth, targetHeight);
+      ctx.drawImage(decoded.source, 0, 0, targetWidth, targetHeight);
+
+      let blob = await canvasToBlob(canvas, 'image/webp', q);
+      if (!blob || blob.size === 0) {
+        blob = await canvasToBlob(canvas, 'image/jpeg', q);
+      }
+      if (blob && blob.size <= maxBytes) {
+        return { blob, width: targetWidth, height: targetHeight };
+      }
+    }
+
+    throw new Error(
+      'Ukuran foto melebihi batas 2MB setelah kompresi WebP. Pilih foto lain yang lebih ringan.'
+    );
+  } finally {
+    decoded.cleanup();
+  }
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string' && reader.result) {
+        resolve(reader.result);
+      } else {
+        reject(new Error('Gagal mengonversi gambar WebP.'));
+      }
+    };
+    reader.onerror = () => reject(new Error('Gagal mengonversi gambar WebP.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+/**
+ * Compresses an image into a WebP data URL (defaults to HD 1080px @ 0.86)
+ * for Starter-Tier Firestore storage without requiring Firebase Blaze Storage.
+ */
+export async function compressImageToWebPDataUrl(
+  file: File,
+  options?: {
+    maxWidth?: number;
+    quality?: number;
+    maxDataUrlLength?: number;
+  }
+): Promise<string> {
+  const maxWidth = options?.maxWidth ?? 1080;
+  const initialQuality = options?.quality ?? 0.86;
+  const maxDataUrlLength = options?.maxDataUrlLength ?? 580_000;
+
+  const decoded = await decodeImageFile(file);
+  try {
+    const passes: Array<[number, number]> = [
+      [maxWidth, initialQuality],
+      [Math.min(maxWidth, 920), Math.min(initialQuality, 0.8)],
+      [Math.min(maxWidth, 760), Math.min(initialQuality, 0.72)],
+      [Math.min(maxWidth, 600), Math.min(initialQuality, 0.62)],
+    ];
+
+    for (const [targetMaxW, q] of passes) {
+      const safeW = Math.max(1, decoded.width);
+      const safeH = Math.max(1, decoded.height);
+      const scale = Math.min(1, targetMaxW / safeW);
+      const targetWidth = Math.max(1, Math.round(safeW * scale));
+      const targetHeight = Math.max(1, Math.round(safeH * scale));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = targetWidth;
+      canvas.height = targetHeight;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        throw new Error('Browser gagal memproses gambar.');
+      }
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, targetWidth, targetHeight);
+      ctx.drawImage(decoded.source, 0, 0, targetWidth, targetHeight);
+
+      let blob = await canvasToBlob(canvas, 'image/webp', q);
+      if (!blob || blob.size === 0) {
+        blob = await canvasToBlob(canvas, 'image/jpeg', q);
+      }
+      if (!blob) continue;
+
+      const dataUrl = await blobToDataUrl(blob);
+      if (dataUrl.length <= maxDataUrlLength) {
+        return dataUrl;
+      }
+    }
+
+    throw new Error('Ukuran foto masih terlalu besar. Pilih foto lain yang lebih ringan.');
+  } finally {
+    decoded.cleanup();
+  }
+}
+
+/**
+ * Recompresses a Data URL image into crisp WebP with a maximum width & quality.
+ * Non-data URLs (https://, /assets/...) are returned unchanged.
+ */
+export async function recompressImageDataUrlToWebP(
+  rawUrl: string,
+  maxWidth = 480,
+  quality = 0.8
+): Promise<string> {
+  if (!rawUrl || !rawUrl.startsWith('data:image/')) {
+    return rawUrl;
+  }
+
+  try {
+    const img = await loadImageElement(rawUrl);
+    const safeW = Math.max(1, img.naturalWidth || img.width);
+    const safeH = Math.max(1, img.naturalHeight || img.height);
+    const scale = Math.min(1, maxWidth / safeW);
+    const targetWidth = Math.max(1, Math.round(safeW * scale));
+    const targetHeight = Math.max(1, Math.round(safeH * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetWidth;
+    canvas.height = targetHeight;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return rawUrl;
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, targetWidth, targetHeight);
+    ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
+
+    let blob = await canvasToBlob(canvas, 'image/webp', quality);
+    if (!blob || blob.size === 0) {
+      blob = await canvasToBlob(canvas, 'image/jpeg', quality);
+    }
+    if (!blob) return rawUrl;
+    const result = await blobToDataUrl(blob);
+    return result.length < rawUrl.length || safeW > maxWidth ? result : rawUrl;
+  } catch {
+    return rawUrl;
+  }
+}
+
+/**
+ * Fits an array of HD data URLs within Firestore's ~820 KB per-document ceiling
+ * while preserving maximum resolution (starting at 1080px @ 0.85).
+ */
+export async function fitHdGalleryImagesToBudget(
+  images: string[],
+  maxTotalBytes = 760_000
+): Promise<string[]> {
+  const estimateTotal = (arr: string[]) =>
+    arr.reduce((sum, img) => sum + (img?.length || 0), 0);
+
+  let current = [...images];
+  if (estimateTotal(current) <= maxTotalBytes) {
+    return current;
+  }
+
+  const passes: Array<[number, number]> = [
+    [960, 0.82],
+    [840, 0.76],
+    [720, 0.70],
+    [600, 0.62],
+  ];
+
+  for (const [dim, q] of passes) {
+    if (estimateTotal(current) <= maxTotalBytes) break;
+    current = await Promise.all(
+      current.map((img) =>
+        img.startsWith('data:image/')
+          ? recompressImageDataUrlToWebP(img, dim, q)
+          : Promise.resolve(img)
+      )
+    );
+  }
+
+  return current;
+}
+

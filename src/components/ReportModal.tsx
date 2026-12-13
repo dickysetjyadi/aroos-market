@@ -12,6 +12,7 @@ import {
 import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 import { useBottomSheetSwipe } from '../utils/useBottomSheetSwipe';
 import { useConfirm } from './ConfirmDialogContext';
+import { sanitizeMultiLineInput } from '../utils/sanitizeInput';
 
 export interface ReportTarget {
   reportedUserId: string;
@@ -103,7 +104,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({
         targetProductId: target.targetProductId,
         targetProductName: target.targetProductName,
         reason,
-        details: details.trim(),
+        details: sanitizeMultiLineInput(details, 1000).trim(),
       });
       onSubmitted?.(created);
       onClose();
@@ -228,8 +229,9 @@ export const ReportModal: React.FC<ReportModalProps> = ({
                 </label>
                 <textarea
                   rows={3}
+                  maxLength={1000}
                   value={details}
-                  onChange={(e) => setDetails(e.target.value)}
+                  onChange={(e) => setDetails(sanitizeMultiLineInput(e.target.value, 1000))}
                   placeholder="Jelaskan kronologi singkat..."
                   className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-xs sm:text-sm text-neutral-900 focus:bg-white focus:border-neutral-900 focus:outline-none resize-none"
                 />

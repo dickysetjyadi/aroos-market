@@ -13,6 +13,10 @@ import {
   firestoreSetDoc,
   handleFirestoreWriteError,
 } from '../utils/firestoreGuard';
+import {
+  safeReadStorageArray,
+  safeWriteStorageJson,
+} from '../utils/safeStorage';
 
 const LOCAL_REVIEWS_KEY = 'nura_reviews';
 
@@ -86,25 +90,21 @@ function normalizeReviewImages(review: Review): Review {
 }
 
 export function getLocalReviews(): Review[] {
-  try {
-    const raw = localStorage.getItem(LOCAL_REVIEWS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    const filtered = parsed.filter((r) => !isLegacyMockReview(r)).map(normalizeReviewImages);
-    if (filtered.length !== parsed.length) {
-      saveLocalReviews(filtered);
-    }
-    return filtered;
-  } catch {
-    return [];
+  const parsed = safeReadStorageArray<Review>(
+    LOCAL_REVIEWS_KEY,
+    (r): r is Review =>
+      Boolean(r && typeof r === 'object' && typeof (r as Review).id === 'string' && typeof (r as Review).productId === 'string')
+  );
+  if (parsed.length === 0) return [];
+  const filtered = parsed.filter((r) => !isLegacyMockReview(r)).map(normalizeReviewImages);
+  if (filtered.length !== parsed.length) {
+    saveLocalReviews(filtered);
   }
+  return filtered;
 }
 
 export function saveLocalReviews(reviews: Review[]): void {
-  try {
-    localStorage.setItem(LOCAL_REVIEWS_KEY, JSON.stringify(reviews.slice(0, 400)));
-  } catch {}
+  safeWriteStorageJson(LOCAL_REVIEWS_KEY, reviews.slice(0, 400));
 }
 
 export async function createReviewInFirestore(review: Review): Promise<Review> {

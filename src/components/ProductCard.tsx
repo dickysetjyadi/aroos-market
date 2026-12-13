@@ -229,6 +229,8 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
         <img
           src={product.sellerAvatar}
           alt={sellerName}
+          width={32}
+          height={32}
           onError={() => setAvatarError(true)}
           referrerPolicy="no-referrer"
           loading="lazy"
@@ -244,7 +246,7 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
         <p className="text-[11px] sm:text-[13px] font-semibold text-neutral-900 truncate leading-tight">
           {sellerName}
         </p>
-        <p className="text-[10px] sm:text-[11px] text-neutral-400 truncate leading-tight mt-0.5">
+        <p className="text-[10px] sm:text-[11px] text-neutral-600 truncate leading-tight mt-0.5">
           {relativeTime}
         </p>
       </div>
@@ -289,6 +291,8 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
                   <img
                     src={imgUrl}
                     alt={idx === 0 ? product.name : `${product.name} (${idx + 1})`}
+                    width={400}
+                    height={500}
                     onError={() =>
                       setFailedSlides((prev) => ({ ...prev, [idx]: true }))
                     }
@@ -437,7 +441,7 @@ export const ProductCard: React.FC<ProductCardProps> = React.memo(({
         <p className="text-[15px] sm:text-base font-bold text-neutral-900 tabular-nums tracking-tight leading-snug">
           Rp {product.price.toLocaleString('id-ID')}
         </p>
-        <p className="text-xs text-neutral-500 leading-snug truncate">
+        <p className="text-xs text-neutral-600 leading-snug truncate">
           {showSizeInfo ? `Size: ${compactSize}` : (product.subCategory || spec.label)}
           {!isPreloved && (
             <>

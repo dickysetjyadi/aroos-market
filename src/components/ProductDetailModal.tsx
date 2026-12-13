@@ -24,6 +24,7 @@ import {
 import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 import { ProductPhotoZoomModal } from './ProductPhotoZoomModal';
 import { HelpfulReviewButton } from './HelpfulReviewButton';
+import { getProductHdGallery } from '../services/productService';
 
 interface ProductDetailModalProps {
   product: Product | null;
@@ -83,10 +84,18 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   const confirm = useConfirm();
   useBodyScrollLock(Boolean(product));
 
+  const [hdGalleryState, setHdGalleryState] = useState<{
+    productId: string;
+    images: string[];
+  } | null>(null);
+
+  const activeHdGallery =
+    product && hdGalleryState?.productId === product.id && hdGalleryState.images.length > 0
+      ? hdGalleryState.images
+      : null;
+
   const rawGalleryImages = product
-    ? product.images && product.images.length > 0
-      ? product.images
-      : [product.image]
+    ? activeHdGallery || (product.images && product.images.length > 0 ? product.images : [product.image])
     : [];
   const galleryImages = Array.from(new Set(rawGalleryImages.filter(Boolean)));
   const categorySpec = getCategorySpec(product?.category || 'Atasan');
@@ -149,6 +158,33 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
       setSelectedColor(product.colors[0] || 'Default');
     }
   }, [product?.id]);
+
+  useEffect(() => {
+    const targetId = product?.id;
+    if (!targetId) {
+      setHdGalleryState(null);
+      return;
+    }
+    let cancelled = false;
+    void getProductHdGallery(targetId).then((hdImages) => {
+      if (cancelled) return;
+      if (hdImages && hdImages.length > 0) {
+        setHdGalleryState({ productId: targetId, images: hdImages });
+        setFailedImageIndices({});
+      } else {
+        setHdGalleryState(null);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [product?.id]);
+
+  useEffect(() => {
+    if (galleryImages.length > 0 && activeImageIndex >= galleryImages.length) {
+      setActiveImageIndex(0);
+    }
+  }, [galleryImages.length, activeImageIndex]);
 
   useEffect(() => {
     if (!canWriteReview || isOwnProduct) {
@@ -489,7 +525,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   transition={{ type: 'spring', stiffness: 360, damping: 36, mass: 0.85 }}
                 >
                   {galleryImages.map((imgUrl, idx) => (
-                    <div key={`${imgUrl}-${idx}`} className="w-full h-full shrink-0 relative">
+                    <div key={`slide-${idx}`} className="w-full h-full shrink-0 relative">
                       {!failedImageIndices[idx] ? (
                         <button
                           type="button"

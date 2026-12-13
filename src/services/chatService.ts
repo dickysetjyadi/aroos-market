@@ -1,4 +1,4 @@
-import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   collection,
   doc,
@@ -21,6 +21,11 @@ import {
   UserProfile,
 } from '../types';
 import { isStoreOwnedByUser } from '../utils/ownership';
+import {
+  safeReadStorageArray,
+  safeReadStorageJson,
+  safeWriteStorageJson,
+} from '../utils/safeStorage';
 
 const LOCAL_CONVS_KEY = 'aroos_chat_conversations_v4';
 const LOCAL_MSGS_KEY = 'aroos_chat_messages_v4';
@@ -57,15 +62,13 @@ export async function getChatAuthHeaders(): Promise<Record<string, string>> {
     headers['Authorization'] = `Bearer ${inMemoryChatToken}`;
     return headers;
   }
-  const currentUser = auth.currentUser;
-  if (currentUser) {
-    try {
-      const idToken = await currentUser.getIdToken();
-      if (idToken) {
-        headers['Authorization'] = `Bearer ${idToken}`;
-      }
-    } catch {}
-  }
+  try {
+    const { getFirebaseIdToken } = await import('../lib/firebaseAuth');
+    const idToken = await getFirebaseIdToken();
+    if (idToken) {
+      headers['Authorization'] = `Bearer ${idToken}`;
+    }
+  } catch {}
   return headers;
 }
 
@@ -101,10 +104,9 @@ export async function establishFirebaseChatSession(hints?: {
   name?: string;
   brandName?: string;
 }): Promise<boolean> {
-  const currentUser = auth.currentUser;
-  if (!currentUser) return false;
   try {
-    const idToken = await currentUser.getIdToken();
+    const { getFirebaseIdToken } = await import('../lib/firebaseAuth');
+    const idToken = await getFirebaseIdToken();
     if (!idToken) return false;
     const res = await fetch('/api/chat/session/firebase', {
       method: 'POST',
@@ -207,37 +209,28 @@ export function buildConversationId(productId: string, buyerId: string): string 
 }
 
 export function getLocalConversations(): ChatConversation[] {
-  try {
-    const raw = localStorage.getItem(LOCAL_CONVS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+  return safeReadStorageArray<ChatConversation>(
+    LOCAL_CONVS_KEY,
+    (c): c is ChatConversation =>
+      Boolean(c && typeof c === 'object' && typeof (c as ChatConversation).id === 'string')
+  );
 }
 
 export function saveLocalConversations(convs: ChatConversation[]): void {
-  try {
-    localStorage.setItem(LOCAL_CONVS_KEY, JSON.stringify(convs.slice(0, 150)));
-  } catch {}
+  safeWriteStorageJson(LOCAL_CONVS_KEY, convs.slice(0, 150));
 }
 
 export function getLocalMessagesMap(): Record<string, ChatMessage[]> {
-  try {
-    const raw = localStorage.getItem(LOCAL_MSGS_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
+  return safeReadStorageJson<Record<string, ChatMessage[]>>(
+    LOCAL_MSGS_KEY,
+    (parsed): parsed is Record<string, ChatMessage[]> =>
+      Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed)),
+    {}
+  );
 }
 
 export function saveLocalMessagesMap(map: Record<string, ChatMessage[]>): void {
-  try {
-    localStorage.setItem(LOCAL_MSGS_KEY, JSON.stringify(map));
-  } catch {}
+  safeWriteStorageJson(LOCAL_MSGS_KEY, map);
 }
 
 export function isConversationVisibleToUser(
@@ -306,7 +299,7 @@ async function apiChatFetch<T>(
     throw new Error('CHAT_BACKEND_FIRESTORE');
   }
 
-  if (res.status === 401 && auth.currentUser) {
+  if (res.status === 401) {
     const refreshed = await establishFirebaseChatSession();
     if (refreshed && backendMode === 'cloudsql') {
       headers = {

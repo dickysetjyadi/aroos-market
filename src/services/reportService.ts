@@ -1,29 +1,28 @@
 import {
   collection,
   doc,
+  limit,
   onSnapshot,
+  query,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { ReportStatus, UserReport } from '../types';
 import { firestoreSetDoc, firestoreUpdateDoc, safeFirestoreWrite } from '../utils/firestoreGuard';
+import { safeRemoveStorageKey } from '../utils/safeStorage';
+import { sanitizeMultiLineInput, sanitizeSingleLineInput } from '../utils/sanitizeInput';
 
-const LOCAL_REPORTS_KEY = 'aroos_user_reports_v1';
+const LEGACY_REPORTS_KEY = 'aroos_user_reports_v1';
+let sessionReportsMemory: UserReport[] = [];
 
-function getLocalReports(): UserReport[] {
-  try {
-    const raw = localStorage.getItem(LOCAL_REPORTS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+// Purge any historical report records stored in localStorage
+safeRemoveStorageKey(LEGACY_REPORTS_KEY);
+
+function getSessionReports(): UserReport[] {
+  return sessionReportsMemory;
 }
 
-function saveLocalReports(reports: UserReport[]): void {
-  try {
-    localStorage.setItem(LOCAL_REPORTS_KEY, JSON.stringify(reports.slice(0, 200)));
-  } catch {}
+function saveSessionReports(reports: UserReport[]): void {
+  sessionReportsMemory = reports.slice(0, 200);
 }
 
 export async function submitUserReport(params: {
@@ -42,24 +41,24 @@ export async function submitUserReport(params: {
 
   const entry: UserReport = {
     id,
-    reportedUserId: String(params.reportedUserId || 'unknown-user').slice(0, 128),
-    reportedUserName: String(params.reportedUserName || 'Pengguna AROOS').slice(0, 100),
-    reporterUserId: String(params.reporterUserId).slice(0, 128),
-    reporterUserName: String(params.reporterUserName || 'Pengguna AROOS').slice(0, 100),
+    reportedUserId: sanitizeSingleLineInput(params.reportedUserId || 'unknown-user', 128) || 'unknown-user',
+    reportedUserName: sanitizeSingleLineInput(params.reportedUserName || 'Pengguna AROOS', 100) || 'Pengguna AROOS',
+    reporterUserId: sanitizeSingleLineInput(params.reporterUserId, 128),
+    reporterUserName: sanitizeSingleLineInput(params.reporterUserName || 'Pengguna AROOS', 100) || 'Pengguna AROOS',
     source: params.source,
-    reason: String(params.reason).trim().slice(0, 160),
-    details: String(params.details || '').trim().slice(0, 1000),
+    reason: sanitizeSingleLineInput(params.reason, 160).trim(),
+    details: sanitizeMultiLineInput(params.details || '', 1000).trim(),
     status: 'pending',
     createdAtIso: nowIso,
     ...(params.targetProductId
-      ? { targetProductId: String(params.targetProductId).slice(0, 128) }
+      ? { targetProductId: sanitizeSingleLineInput(params.targetProductId, 128) }
       : {}),
     ...(params.targetProductName
-      ? { targetProductName: String(params.targetProductName).slice(0, 200) }
+      ? { targetProductName: sanitizeSingleLineInput(params.targetProductName, 200) }
       : {}),
   };
 
-  saveLocalReports([entry, ...getLocalReports()]);
+  saveSessionReports([entry, ...getSessionReports()]);
 
   await safeFirestoreWrite(async () => {
     await firestoreSetDoc(doc(db, 'user_reports', entry.id), entry);
@@ -75,14 +74,13 @@ export async function updateUserReportStatus(
 ): Promise<void> {
   const updates: Partial<UserReport> = {
     status,
-    ...(adminNote !== undefined ? { adminNote: adminNote.slice(0, 400) } : {}),
+    ...(adminNote !== undefined ? { adminNote: sanitizeSingleLineInput(adminNote, 400) } : {}),
     ...(status === 'resolved' ? { resolvedAt: new Date().toISOString() } : {}),
   };
 
-  const local = getLocalReports().map((r) =>
-    r.id === reportId ? { ...r, ...updates } : r
+  saveSessionReports(
+    getSessionReports().map((r) => (r.id === reportId ? { ...r, ...updates } : r))
   );
-  saveLocalReports(local);
 
   await safeFirestoreWrite(async () => {
     await firestoreUpdateDoc(doc(db, 'user_reports', reportId), updates);
@@ -94,7 +92,7 @@ export function subscribeToUserReports(
 ): () => void {
   const mergeAndEmit = (firestoreReports: UserReport[]) => {
     const map = new Map<string, UserReport>();
-    getLocalReports().forEach((r) => {
+    getSessionReports().forEach((r) => {
       if (r && r.id) map.set(r.id, r);
     });
     firestoreReports.forEach((r) => {
@@ -103,13 +101,13 @@ export function subscribeToUserReports(
     const sorted = Array.from(map.values()).sort((a, b) =>
       (b.createdAtIso || b.id).localeCompare(a.createdAtIso || a.id)
     );
-    saveLocalReports(sorted);
+    saveSessionReports(sorted);
     onUpdate(sorted);
   };
 
   try {
     return onSnapshot(
-      collection(db, 'user_reports'),
+      query(collection(db, 'user_reports'), limit(200)),
       (snapshot) => {
         const list: UserReport[] = [];
         snapshot.forEach((docSnap) => {

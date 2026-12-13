@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { NotificationItem, UserProfile } from '../types';
 import { useConfirm } from './ConfirmDialogContext';
+import { PWAInstallButton } from './PWAInstallButton';
 import { AROOS_DROPDOWN_TRANSITION, AROOS_DROPDOWN_VARIANTS } from '../utils/motionPresets';
 
 interface NavbarProps {
@@ -72,7 +73,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         />
       )}
 
-      <header className="sticky top-0 z-40 bg-[#fafafa]/90 backdrop-blur-md border-0 border-none shadow-none transition-all duration-300">
+      <header className="sticky top-0 z-40 pt-[env(safe-area-inset-top)] bg-[#fafafa]/90 backdrop-blur-md border-0 border-none shadow-none transition-all duration-300">
         {/* Main Top Header Bar */}
         <div className="w-full max-w-[1840px] mx-auto px-3.5 sm:px-6 lg:px-8 xl:px-10">
           <div className="flex items-center justify-between h-14 sm:h-16 gap-2 sm:gap-4">
@@ -101,15 +102,16 @@ export const Navbar: React.FC<NavbarProps> = ({
 
             {/* Right Action Zone */}
             <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+              <PWAInstallButton />
               
-              {/* Apple-style Vibrant #f42b03 Frosted Glass Sell Button */}
+              {/* High-contrast Solid Dark Neutral Sell Button */}
               <button
                 type="button"
                 onClick={onOpenSell}
-                className={`inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-1.5 rounded-full text-xs font-bold text-white backdrop-blur-xl backdrop-saturate-200 border border-white/45 transition-all duration-200 active:scale-95 cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-1.5 rounded-full text-xs font-bold text-white border transition-all duration-200 active:scale-95 cursor-pointer whitespace-nowrap shrink-0 shadow-sm ${
                   activeMode === 'seller'
-                    ? 'bg-[#e02400] ring-2 ring-[#f42b03]/40 shadow-[inset_0_1px_1px_rgba(255,255,255,0.5),inset_0_-1px_2px_rgba(140,20,0,0.32),0_6px_20px_rgba(244,43,3,0.48)]'
-                    : 'bg-[#f42b03]/90 hover:bg-[#f42b03] shadow-[inset_0_1px_1px_rgba(255,255,255,0.55),inset_0_-1px_2px_rgba(140,20,0,0.28),0_4px_16px_rgba(244,43,3,0.42)]'
+                    ? 'bg-black border-black ring-2 ring-neutral-900/20'
+                    : 'bg-neutral-900 hover:bg-black border-neutral-900'
                 }`}
               >
                 <Plus className="w-3.5 h-3.5 shrink-0 stroke-[2.75]" />
@@ -143,7 +145,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     <span className="max-w-[90px] sm:max-w-[120px] truncate hidden sm:inline">
                       {userProfile.name}
                     </span>
-                    <ChevronDown className="w-3.5 h-3.5 text-neutral-400 hidden sm:inline" />
+                    <ChevronDown className="w-3.5 h-3.5 text-neutral-600 hidden sm:inline" />
                   </button>
                 ) : (
                   <div className="flex items-center gap-1.5 sm:gap-2 text-xs font-semibold text-neutral-700">
@@ -342,7 +344,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                               <button
                                 type="button"
                                 onClick={onMarkAllNotificationsAsRead}
-                                className="text-[11px] font-semibold text-neutral-500 hover:text-neutral-900 px-2 py-1 rounded-lg hover:bg-neutral-100 transition-colors cursor-pointer whitespace-nowrap"
+                                className="text-[11px] font-semibold text-neutral-600 hover:text-neutral-900 px-2 py-1 rounded-lg hover:bg-neutral-100 transition-colors cursor-pointer whitespace-nowrap"
                               >
                                 Tandai dibaca
                               </button>
@@ -351,7 +353,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                               type="button"
                               onClick={() => setShowNotifications(false)}
                               aria-label="Tutup pemberitahuan"
-                              className="text-neutral-400 hover:text-neutral-700 p-1 rounded-full hover:bg-neutral-100 transition-colors cursor-pointer"
+                              className="text-neutral-500 hover:text-neutral-800 p-1 rounded-full hover:bg-neutral-100 transition-colors cursor-pointer"
                             >
                               <X className="w-3.5 h-3.5" />
                             </button>
@@ -360,7 +362,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
                         <div className="max-h-80 overflow-y-auto divide-y divide-neutral-100 bg-white">
                           {notifications.length === 0 ? (
-                            <div className="p-8 text-center text-xs text-neutral-400">
+                            <div className="p-8 text-center text-xs text-neutral-600">
                               Tidak ada notifikasi baru
                             </div>
                           ) : (
@@ -432,14 +434,14 @@ export const Navbar: React.FC<NavbarProps> = ({
                                   </div>
                                   <p
                                     className={`text-xs mt-0.5 line-clamp-2 leading-relaxed ${
-                                      !n.read ? 'text-neutral-700 font-medium' : 'text-neutral-400'
+                                      !n.read ? 'text-neutral-700 font-medium' : 'text-neutral-600'
                                     }`}
                                   >
                                     {n.message}
                                   </p>
                                   <span
                                     className={`text-[10px] mt-1 block ${
-                                      !n.read ? 'text-rose-600 font-semibold' : 'text-neutral-400'
+                                      !n.read ? 'text-rose-600 font-semibold' : 'text-neutral-600'
                                     }`}
                                   >
                                     {n.time}

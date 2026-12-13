@@ -47,6 +47,7 @@ export interface Product {
   material?: string;
   image: string;
   images?: string[];
+  imageStoragePaths?: string[];
   condition?: 'Brand New' | 'Like New' | 'Lighty Used' | 'Well Used' | 'Heavly Used' | 'Baru' | 'Pre-loved' | string;
   listingStatus?: 'available' | 'reserved' | 'sold';
   reservedByUserId?: string;
@@ -62,6 +63,7 @@ export interface Product {
   verifiedBrand: boolean;
   isFeatured?: boolean;
   sellerId?: string;
+  sellerAuthUid?: string;
   sellerBrandName?: string;
   sellerAvatar?: string;
   isActive?: boolean;

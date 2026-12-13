@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  getDoc,
   onSnapshot,
   runTransaction,
   query,
@@ -26,38 +27,85 @@ import {
 } from '../assets/productAssets';
 import { sanitizeExternalUrl } from '../utils/safeExternalUrl';
 import { generateProductSlug } from '../utils/slug';
+import {
+  safeReadStorageArray,
+  safeWriteStorageJson,
+} from '../utils/safeStorage';
+import {
+  fitHdGalleryImagesToBudget,
+  recompressImageDataUrlToWebP,
+} from '../utils/imageCompression';
 
 const STORAGE_KEY = 'nura_products';
 const DELETED_IDS_KEY = 'nura_deleted_products';
 const DELETED_BASE_SKU = 'DELETED_BASE';
 const MAX_FIRESTORE_DOC_BYTES = 820_000;
+const HD_GALLERY_COLLECTION = 'product_galleries';
+const MAX_HD_GALLERY_DOC_BYTES = 820_000;
+const CATALOG_THUMBNAIL_MAX_WIDTH = 480;
+const CATALOG_THUMBNAIL_QUALITY = 0.8;
+const MAX_CATALOG_CAROUSEL_THUMBS = 3;
 
-export function getDeletedProductIds(): Set<string> {
+const hdGalleryMemoryCache = new Map<string, string[]>();
+
+export interface ProductHdGalleryDoc {
+  productId: string;
+  images: string[];
+  sellerId?: string;
+  sellerAuthUid?: string;
+  updatedAt: string;
+}
+
+/**
+ * Fetches on-demand full-resolution HD WebP gallery images for ProductDetailModal & Inventory edit.
+ * Returns null if the product uses external URLs or has no separate HD gallery document yet.
+ */
+export async function getProductHdGallery(productId: string): Promise<string[] | null> {
+  if (!productId) return null;
+  const cached = hdGalleryMemoryCache.get(productId);
+  if (cached && cached.length > 0) {
+    return [...cached];
+  }
+  if (isFirestoreQuotaExhausted()) {
+    return null;
+  }
+
   try {
-    const raw = localStorage.getItem(DELETED_IDS_KEY);
-    if (!raw) return new Set();
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? new Set(parsed) : new Set();
+    const snap = await getDoc(doc(db, HD_GALLERY_COLLECTION, productId));
+    if (!snap.exists()) return null;
+    const data = snap.data() as Partial<ProductHdGalleryDoc> | undefined;
+    const imgs = Array.isArray(data?.images)
+      ? (resolveBundledAssetList(data.images) || []).filter(
+          (img): img is string => typeof img === 'string' && img.length > 0
+        )
+      : [];
+    if (imgs.length === 0) return null;
+    hdGalleryMemoryCache.set(productId, imgs);
+    return [...imgs];
   } catch {
-    return new Set();
+    return null;
   }
 }
 
+export function getDeletedProductIds(): Set<string> {
+  const ids = safeReadStorageArray<string>(
+    DELETED_IDS_KEY,
+    (id): id is string => typeof id === 'string' && id.trim().length > 0
+  );
+  return new Set(ids);
+}
+
 function markProductDeleted(productId: string): void {
-  try {
-    const ids = getDeletedProductIds();
-    ids.add(productId);
-    localStorage.setItem(DELETED_IDS_KEY, JSON.stringify(Array.from(ids).slice(-100)));
-  } catch {}
+  const ids = getDeletedProductIds();
+  ids.add(productId);
+  safeWriteStorageJson(DELETED_IDS_KEY, Array.from(ids).slice(-100));
 }
 
 function clearProductDeleted(productId: string): void {
-  try {
-    const ids = getDeletedProductIds();
-    if (ids.delete(productId)) {
-      localStorage.setItem(DELETED_IDS_KEY, JSON.stringify(Array.from(ids)));
-    }
-  } catch {}
+  const ids = getDeletedProductIds();
+  if (ids.delete(productId)) {
+    safeWriteStorageJson(DELETED_IDS_KEY, Array.from(ids));
+  }
 }
 
 /**
@@ -140,17 +188,15 @@ function isTestOrDiagnosticProduct(product: Product): boolean {
  * Get locally cached products for initial optimistic paint or offline fallback
  */
 export function getLocalProducts(): Product[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      const merged = mergeWithBaseCatalog(parsed);
-      saveLocalProducts(merged);
-      return merged;
-    }
-  } catch {
-    // fallback
+  const parsed = safeReadStorageArray<Product>(
+    STORAGE_KEY,
+    (p): p is Product =>
+      Boolean(p && typeof p === 'object' && typeof (p as Product).id === 'string' && typeof (p as Product).name === 'string')
+  );
+  if (parsed.length > 0) {
+    const merged = mergeWithBaseCatalog(parsed);
+    saveLocalProducts(merged);
+    return merged;
   }
   return [];
 }
@@ -159,11 +205,7 @@ export function getLocalProducts(): Product[] {
  * Save products to local storage cache
  */
 export function saveLocalProducts(products: Product[]): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(products));
-  } catch {
-    // ignore storage quota errors on Safari/iOS private mode
-  }
+  safeWriteStorageJson(STORAGE_KEY, products);
 }
 
 function getUtf8ByteLength(value: unknown): number {
@@ -367,6 +409,11 @@ function sanitizeProductForFirestore(product: Product): Product {
       material: product.material ? String(product.material).slice(0, 200) : undefined,
       image: safePrimaryImage,
       images: safeImages,
+      imageStoragePaths: Array.isArray(product.imageStoragePaths)
+        ? product.imageStoragePaths
+            .filter((p): p is string => typeof p === 'string' && p.startsWith('products/') && p.length <= 300)
+            .slice(0, 12)
+        : undefined,
       condition: safeCondition,
       listingStatus: safeStatus,
       reservedByUserId:
@@ -408,6 +455,7 @@ function sanitizeProductForFirestore(product: Product): Product {
         product.verifiedBrand !== undefined ? Boolean(product.verifiedBrand) : undefined,
       isFeatured: product.isFeatured !== undefined ? Boolean(product.isFeatured) : undefined,
       sellerId: product.sellerId ? String(product.sellerId).slice(0, 128) : undefined,
+      sellerAuthUid: product.sellerAuthUid ? String(product.sellerAuthUid).slice(0, 128) : undefined,
       sellerBrandName: product.sellerBrandName
         ? String(product.sellerBrandName).slice(0, 100)
         : undefined,
@@ -456,12 +504,142 @@ function sanitizeProductForFirestore(product: Product): Product {
   return payload;
 }
 
+async function prepareCatalogAndHdGallery(
+  productId: string,
+  primaryImageCandidate?: string,
+  imagesCandidate?: string[]
+): Promise<{
+  catalogImage: string;
+  catalogImages: string[] | undefined;
+  hdImages: string[] | null;
+}> {
+  const combinedRaw = [
+    ...(primaryImageCandidate ? [primaryImageCandidate] : []),
+    ...(Array.isArray(imagesCandidate) ? imagesCandidate : []),
+  ];
+  const resolvedRaw = (resolveBundledAssetList(combinedRaw) || []).filter(
+    (img): img is string => typeof img === 'string' && img.length > 0
+  );
+  const uniqueRaw = Array.from(new Set(resolvedRaw)).slice(0, 12);
+  if (uniqueRaw.length === 0) {
+    return {
+      catalogImage: '',
+      catalogImages: undefined,
+      hdImages: null,
+    };
+  }
+
+  const hasDataUrls = uniqueRaw.some((img) => img.startsWith('data:image/'));
+  if (!hasDataUrls) {
+    hdGalleryMemoryCache.delete(productId);
+    return {
+      catalogImage: uniqueRaw[0],
+      catalogImages: uniqueRaw,
+      hdImages: null,
+    };
+  }
+
+  const fittedHdImages = await fitHdGalleryImagesToBudget(uniqueRaw, 760_000);
+  const validHdImages = fittedHdImages.filter(
+    (img): img is string => typeof img === 'string' && img.length > 0 && img.length <= 750_000
+  );
+  const hdImages = validHdImages.length > 0 ? validHdImages : [uniqueRaw[0]];
+
+  const thumbSource = hdImages.slice(0, MAX_CATALOG_CAROUSEL_THUMBS);
+  const catalogThumbs = await Promise.all(
+    thumbSource.map((img) =>
+      img.startsWith('data:image/')
+        ? recompressImageDataUrlToWebP(
+            img,
+            CATALOG_THUMBNAIL_MAX_WIDTH,
+            CATALOG_THUMBNAIL_QUALITY
+          )
+        : Promise.resolve(img)
+    )
+  );
+
+  return {
+    catalogImage: catalogThumbs[0] || hdImages[0] || '',
+    catalogImages: catalogThumbs.length > 0 ? catalogThumbs : undefined,
+    hdImages,
+  };
+}
+
+async function saveProductHdGalleryDoc(
+  productId: string,
+  hdImages: string[],
+  meta: { sellerId?: string; sellerAuthUid?: string }
+): Promise<void> {
+  if (!productId || hdImages.length === 0) return;
+
+  let safeHdImages = hdImages
+    .filter((img): img is string => typeof img === 'string' && img.length > 0 && img.length <= 750_000)
+    .slice(0, 12);
+  if (safeHdImages.length === 0) return;
+
+  const buildGalleryDoc = (imgs: string[]): ProductHdGalleryDoc =>
+    stripUndefined({
+      productId: String(productId).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128),
+      images: imgs,
+      sellerId: meta.sellerId ? String(meta.sellerId).slice(0, 128) : undefined,
+      sellerAuthUid: meta.sellerAuthUid ? String(meta.sellerAuthUid).slice(0, 128) : undefined,
+      updatedAt: new Date().toISOString(),
+    }) as ProductHdGalleryDoc;
+
+  let docPayload = buildGalleryDoc(safeHdImages);
+  while (safeHdImages.length > 1 && getUtf8ByteLength(docPayload) > MAX_HD_GALLERY_DOC_BYTES) {
+    safeHdImages = safeHdImages.slice(0, -1);
+    docPayload = buildGalleryDoc(safeHdImages);
+  }
+
+  hdGalleryMemoryCache.set(productId, safeHdImages);
+
+  if (isFirestoreQuotaExhausted() || getUtf8ByteLength(docPayload) > MAX_HD_GALLERY_DOC_BYTES) {
+    return;
+  }
+
+  try {
+    const galleryRef = doc(db, HD_GALLERY_COLLECTION, productId);
+    await safeFirestoreWrite(async () => {
+      await firestoreSetDoc(galleryRef, docPayload, { merge: true });
+    });
+  } catch (err) {
+    handleFirestoreWriteError(err);
+    console.warn('Gagal menyimpan galeri HD produk ke Firestore:', err);
+  }
+}
+
 /**
  * Save new or edited seller product to Cloud Firestore first; throws on failure.
  */
 export async function saveProductToFirestore(product: Product): Promise<void> {
   clearProductDeleted(product.id);
-  const payload = sanitizeProductForFirestore(product);
+
+  let authUid = product.sellerAuthUid;
+  if (!isFirestoreQuotaExhausted() && !authUid) {
+    try {
+      const { waitForFirebaseAuthUser } = await import('../lib/firebaseAuth');
+      const authUser = await waitForFirebaseAuthUser();
+      if (authUser && !authUser.isAnonymous) {
+        authUid = authUser.uid;
+      }
+    } catch {
+      // Allow Email/Password Starter-Tier sellers without Firebase Auth session
+    }
+  }
+
+  const splitMedia = await prepareCatalogAndHdGallery(
+    product.id,
+    product.image,
+    product.images
+  );
+
+  const payload = sanitizeProductForFirestore({
+    ...product,
+    image: splitMedia.catalogImage || product.image,
+    images: splitMedia.catalogImages,
+    ...(authUid ? { sellerAuthUid: authUid } : {}),
+  });
 
   if (!isFirestoreQuotaExhausted()) {
     try {
@@ -472,6 +650,13 @@ export async function saveProductToFirestore(product: Product): Promise<void> {
     } catch (err) {
       throw formatProductFirestoreError(err);
     }
+  }
+
+  if (splitMedia.hdImages && splitMedia.hdImages.length > 0) {
+    await saveProductHdGalleryDoc(payload.id, splitMedia.hdImages, {
+      sellerId: payload.sellerId,
+      sellerAuthUid: payload.sellerAuthUid,
+    });
   }
 
   const current = getLocalProducts();
@@ -570,14 +755,51 @@ export async function updateProductListingInFirestore(
   productId: string,
   updates: Partial<Product>
 ): Promise<void> {
+  let authUid = updates.sellerAuthUid;
+  if (!isFirestoreQuotaExhausted() && !authUid) {
+    try {
+      const { waitForFirebaseAuthUser } = await import('../lib/firebaseAuth');
+      const authUser = await waitForFirebaseAuthUser();
+      if (authUser && !authUser.isAnonymous) {
+        authUid = authUser.uid;
+      }
+    } catch {
+      // Proceed to Firestore call
+    }
+  }
+
   const existing =
     getLocalProducts().find((p) => p.id === productId) ||
     INITIAL_PRODUCTS.find((p) => p.id === productId);
 
+  const hasImageUpdate = updates.image !== undefined || updates.images !== undefined;
+
   if (existing) {
+    let imagePatch: Partial<Product> = {};
+    let pendingHdImages: string[] | null = null;
+
+    if (hasImageUpdate) {
+      const splitMedia = await prepareCatalogAndHdGallery(
+        productId,
+        updates.image ?? existing.image,
+        updates.images ?? existing.images
+      );
+      imagePatch = {
+        image: splitMedia.catalogImage || updates.image || existing.image,
+        images: splitMedia.catalogImages,
+      };
+      pendingHdImages = splitMedia.hdImages;
+    }
+
     const mergedProduct = sanitizeProductForFirestore({
       ...existing,
       ...updates,
+      ...imagePatch,
+      ...(existing.sellerAuthUid
+        ? {}
+        : authUid
+          ? { sellerAuthUid: authUid }
+          : {}),
       id: productId,
     });
     if (!isFirestoreQuotaExhausted()) {
@@ -591,14 +813,37 @@ export async function updateProductListingInFirestore(
       }
     }
 
+    if (pendingHdImages && pendingHdImages.length > 0) {
+      await saveProductHdGalleryDoc(productId, pendingHdImages, {
+        sellerId: mergedProduct.sellerId,
+        sellerAuthUid: mergedProduct.sellerAuthUid,
+      });
+    }
+
     const current = getLocalProducts();
     const updated = current.map((p) => (p.id === productId ? mergedProduct : p));
     saveLocalProducts(updated);
     return;
   }
 
+  let pendingHdImages: string[] | null = null;
+  let splitUpdates = { ...updates };
+  if (hasImageUpdate) {
+    const splitMedia = await prepareCatalogAndHdGallery(
+      productId,
+      updates.image,
+      updates.images
+    );
+    splitUpdates = {
+      ...splitUpdates,
+      image: splitMedia.catalogImage || updates.image,
+      images: splitMedia.catalogImages,
+    };
+    pendingHdImages = splitMedia.hdImages;
+  }
+
   const payload = stripUndefined({
-    ...updates,
+    ...splitUpdates,
     updatedAt: new Date().toISOString(),
   });
 
@@ -613,6 +858,13 @@ export async function updateProductListingInFirestore(
     }
   }
 
+  if (pendingHdImages && pendingHdImages.length > 0) {
+    await saveProductHdGalleryDoc(productId, pendingHdImages, {
+      sellerId: updates.sellerId,
+      sellerAuthUid: authUid,
+    });
+  }
+
   const current = getLocalProducts();
   const updated = current.map((p) => (p.id === productId ? { ...p, ...payload } : p));
   saveLocalProducts(updated);
@@ -623,9 +875,26 @@ export async function updateProductListingInFirestore(
  */
 export async function deleteProductFromFirestore(productId: string): Promise<void> {
   const baseProd = INITIAL_PRODUCTS.find((bp) => bp.id === productId);
+  const localProd = getLocalProducts().find((p) => p.id === productId);
+  let storagePaths = localProd?.imageStoragePaths ? [...localProd.imageStoragePaths] : [];
+
+  hdGalleryMemoryCache.delete(productId);
+
   if (!isFirestoreQuotaExhausted()) {
     try {
       const docRef = doc(db, 'products', productId);
+      if (storagePaths.length === 0) {
+        try {
+          const snap = await getDoc(docRef);
+          const remotePaths = (snap.data() as Partial<Product> | undefined)?.imageStoragePaths;
+          if (Array.isArray(remotePaths)) {
+            storagePaths = remotePaths;
+          }
+        } catch {
+          // proceed with delete even if metadata read fails
+        }
+      }
+
       if (baseProd) {
         await safeFirestoreWrite(async () => {
           await firestoreSetDoc(
@@ -645,9 +914,23 @@ export async function deleteProductFromFirestore(productId: string): Promise<voi
           await firestoreDeleteDoc(docRef);
         });
       }
+
+      try {
+        await safeFirestoreWrite(async () => {
+          await firestoreDeleteDoc(doc(db, HD_GALLERY_COLLECTION, productId));
+        });
+      } catch {
+        // Ignore if no separate HD gallery document exists
+      }
     } catch (err) {
       throw formatProductFirestoreError(err);
     }
+  }
+
+  if (storagePaths.length > 0) {
+    void import('../lib/firebaseStorage')
+      .then(({ deleteProductStorageObjects }) => deleteProductStorageObjects(storagePaths))
+      .catch(() => {});
   }
 
   markProductDeleted(productId);

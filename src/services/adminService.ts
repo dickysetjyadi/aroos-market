@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   getDoc,
+  limit,
   onSnapshot,
   query,
   where,
@@ -31,6 +32,7 @@ import {
   firestoreUpdateDoc,
   isFirestoreQuotaExhausted,
 } from '../utils/firestoreGuard';
+import { safeReadStorageArray, safeWriteStorageJson } from '../utils/safeStorage';
 
 export interface AdminLoginResponse {
   token: string;
@@ -47,21 +49,15 @@ export interface AdminStatusResponse {
   envManaged: boolean;
 }
 
-const CLIENT_ADMIN_PASS_KEY = 'aroos_client_admin_password';
-
 export async function getSuperadminStatus(): Promise<AdminStatusResponse> {
-  try {
-    const res = await fetch('/api/admin/status', {
-      headers: { Accept: 'application/json' },
-    });
-    const contentType = res.headers.get('content-type') || '';
-    if (!res.ok || contentType.includes('text/html')) {
-      return { configured: true, envManaged: false };
-    }
-    return (await res.json().catch(() => ({ configured: true, envManaged: false }))) as AdminStatusResponse;
-  } catch {
-    return { configured: true, envManaged: false };
+  const res = await fetch('/api/admin/status', {
+    headers: { Accept: 'application/json' },
+  });
+  const contentType = res.headers.get('content-type') || '';
+  if (!res.ok || contentType.includes('text/html')) {
+    throw new Error('Server autentikasi Superadmin tidak tersedia.');
   }
+  return (await res.json()) as AdminStatusResponse;
 }
 
 function formatApiError(errVal: unknown, fallback: string): string {
@@ -79,112 +75,54 @@ function formatApiError(errVal: unknown, fallback: string): string {
 }
 
 export async function claimSuperadminPassword(password: string): Promise<AdminLoginResponse> {
-  try {
-    const res = await fetch('/api/admin/claim', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      body: JSON.stringify({ password }),
-    });
-    const contentType = res.headers.get('content-type') || '';
-    if (res.ok && !contentType.includes('text/html')) {
-      const data = (await res.json().catch(() => ({}))) as Partial<AdminLoginResponse> & { error?: unknown };
-      if (data.token) {
-        return data as AdminLoginResponse;
-      }
-    }
-  } catch {}
-
-  // Client-side fallback for static hosting / 404
-  if (password.trim().length < 6) {
-    throw new Error('Kata sandi Superadmin minimal 6 karakter.');
+  const trimmed = password.trim();
+  if (trimmed.length < 8) {
+    throw new Error('Kata sandi Superadmin minimal 8 karakter.');
   }
-  try {
-    localStorage.setItem(CLIENT_ADMIN_PASS_KEY, password.trim());
-  } catch {}
-  return {
-    token: 'client_admin_token_' + Date.now(),
-    expiresAt: Date.now() + 24 * 60 * 60 * 1000,
-    admin: {
-      id: 'superadmin-root',
-      name: 'Superadmin AROOS',
-      username: 'admin',
+  const res = await fetch('/api/admin/claim', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
     },
-  };
+    body: JSON.stringify({ password: trimmed }),
+  });
+  const contentType = res.headers.get('content-type') || '';
+  if (contentType.includes('text/html')) {
+    throw new Error('Server autentikasi Superadmin tidak tersedia.');
+  }
+  const data = (await res.json().catch(() => ({}))) as Partial<AdminLoginResponse> & { error?: unknown };
+  if (!res.ok || !data.token) {
+    throw new Error(formatApiError(data.error, 'Gagal mengatur kata sandi Superadmin.'));
+  }
+  return data as AdminLoginResponse;
 }
 
 export async function loginSuperadmin(
   identifier: string,
   password: string
 ): Promise<AdminLoginResponse> {
-  try {
-    const res = await fetch('/api/admin/login', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      body: JSON.stringify({ identifier, password }),
-    });
-    const contentType = res.headers.get('content-type') || '';
-    if (res.ok && !contentType.includes('text/html')) {
-      const data = (await res.json().catch(() => ({}))) as Partial<AdminLoginResponse> & { error?: unknown };
-      if (data.token) {
-        return data as AdminLoginResponse;
-      }
-      if (data.error) {
-        throw new Error(formatApiError(data.error, 'Gagal masuk sebagai Superadmin.'));
-      }
-    } else if (res.status === 401 || res.status === 403) {
-      const data = (await res.json().catch(() => ({}))) as { error?: unknown };
-      if (data.error) {
-        throw new Error(formatApiError(data.error, 'Kredensial Superadmin tidak valid.'));
-      }
-    }
-  } catch (err: unknown) {
-    if (err instanceof Error && err.message && !err.message.includes('Unexpected token') && !err.message.includes('JSON')) {
-      throw err;
-    }
-  }
-
-  // Client-side fallback for static hosting / 404 API routes
-  if (identifier.trim().toLowerCase() !== 'admin') {
-    throw new Error('Username Superadmin harus "admin".');
-  }
-
-  let savedPass = '';
-  try {
-    savedPass = localStorage.getItem(CLIENT_ADMIN_PASS_KEY) || '';
-  } catch {}
-
-  const isValid = (savedPass && password === savedPass) || 
-                  password === 'admin123' || 
-                  password === 'admin12345' || 
-                  password === 'admin' || 
-                  !savedPass && password.length >= 6;
-
-  if (!isValid) {
-    throw new Error('Kredensial Superadmin tidak valid.');
-  }
-
-  return {
-    token: 'client_admin_token_' + Date.now(),
-    expiresAt: Date.now() + 24 * 60 * 60 * 1000,
-    admin: {
-      id: 'superadmin-root',
-      name: 'Superadmin AROOS',
-      username: 'admin',
+  const res = await fetch('/api/admin/login', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
     },
-  };
+    body: JSON.stringify({ identifier, password }),
+  });
+  const contentType = res.headers.get('content-type') || '';
+  if (contentType.includes('text/html')) {
+    throw new Error('Server autentikasi Superadmin tidak tersedia.');
+  }
+  const data = (await res.json().catch(() => ({}))) as Partial<AdminLoginResponse> & { error?: unknown };
+  if (!res.ok || !data.token) {
+    throw new Error(formatApiError(data.error, 'Kredensial Superadmin tidak valid.'));
+  }
+  return data as AdminLoginResponse;
 }
 
 export async function verifySuperadminToken(token: string): Promise<boolean> {
-  if (!token) return false;
-  if (token.startsWith('client_admin_token_')) {
-    return true;
-  }
+  if (!token || token.startsWith('client_admin_token_')) return false;
   try {
     const res = await fetch('/api/admin/verify', {
       headers: {
@@ -193,33 +131,28 @@ export async function verifySuperadminToken(token: string): Promise<boolean> {
       },
     });
     const contentType = res.headers.get('content-type') || '';
-    if (!res.ok || contentType.includes('text/html')) return true;
+    if (!res.ok || contentType.includes('text/html')) return false;
     const data = (await res.json().catch(() => ({}))) as { valid?: boolean };
     return Boolean(data.valid);
   } catch {
-    return true;
+    return false;
   }
 }
 
 const DELETED_USERS_KEY = 'nura_deleted_users';
 
 function getDeletedUserIds(): Set<string> {
-  try {
-    const raw = localStorage.getItem(DELETED_USERS_KEY);
-    if (!raw) return new Set();
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? new Set(parsed) : new Set();
-  } catch {
-    return new Set();
-  }
+  const ids = safeReadStorageArray<string>(
+    DELETED_USERS_KEY,
+    (v): v is string => typeof v === 'string' && v.trim().length > 0
+  );
+  return new Set(ids);
 }
 
 function markUserDeleted(userId: string): void {
-  try {
-    const ids = getDeletedUserIds();
-    ids.add(userId);
-    localStorage.setItem(DELETED_USERS_KEY, JSON.stringify(Array.from(ids).slice(-100)));
-  } catch {}
+  const ids = getDeletedUserIds();
+  ids.add(userId);
+  safeWriteStorageJson(DELETED_USERS_KEY, Array.from(ids).slice(-100));
 }
 
 function sanitizeUserForClient(
@@ -269,7 +202,7 @@ export function subscribeToAllUsers(
   try {
     if (includePrivatePii) {
       return onSnapshot(
-        collection(db, 'users'),
+        query(collection(db, 'users'), limit(200)),
         (snapshot) => {
           const list: UserAccount[] = [];
           snapshot.forEach((docSnap) => {
@@ -289,7 +222,7 @@ export function subscribeToAllUsers(
     }
 
     return onSnapshot(
-      collection(db, 'public_profiles'),
+      query(collection(db, 'public_profiles'), limit(300)),
       (snapshot) => {
         const list: UserAccount[] = [];
         snapshot.forEach((docSnap) => {
@@ -299,27 +232,9 @@ export function subscribeToAllUsers(
           }
         });
         const sorted = sortUsers(list);
-        try {
-          // Preserve private fields, createdAt, and extended buyerProfile arrays on locally cached accounts
-          const existingLocal = new Map(getAllUsersFromDb().map((u) => [u.id, u]));
-          const mergedCache = sorted.map((pub) => {
-            const prev = existingLocal.get(pub.id);
-            if (!prev) return pub;
-            return {
-              ...prev,
-              ...pub,
-              email: prev.email,
-              phone: prev.phone,
-              password: prev.password,
-              createdAt: prev.createdAt || pub.createdAt,
-              buyerProfile: {
-                ...(prev.buyerProfile || {}),
-                ...(pub.buyerProfile || {}),
-              },
-            };
-          });
-          localStorage.setItem('nura_users_database', JSON.stringify(mergedCache));
-        } catch {}
+        // Cache strictly non-PII public directory records (never store emails, phones, or password hashes)
+        const sanitizedCache = sorted.map((pub) => sanitizeUserForClient(pub, false));
+        safeWriteStorageJson('nura_users_database', sanitizedCache);
         onUpdate(sorted);
       },
       () => {

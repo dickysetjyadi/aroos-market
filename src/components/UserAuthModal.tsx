@@ -18,7 +18,6 @@ import {
   resetUserPasswordByIdentity,
   saveUserToFirestore,
 } from '../services/phoneAuthService';
-import { formatGoogleAuthError, signInWithGoogle } from '../lib/firebase';
 import {
   establishFirebaseChatSession,
   establishPasswordChatSession,
@@ -158,6 +157,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
     setRegisterError('');
     setIsGoogleLoading(true);
     try {
+      const { signInWithGoogle } = await import('../lib/firebaseAuth');
       const cred = await signInWithGoogle();
       const result = await completeGoogleUserSignIn(cred.user);
       if (result.status === 'blocked') {
@@ -179,6 +179,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
 
       startSuccessTransition(result.account);
     } catch (err: unknown) {
+      const { formatGoogleAuthError } = await import('../lib/firebaseAuth');
       const formatted = formatGoogleAuthError(err);
       if (formatted.isCancelled) {
         return;
@@ -676,6 +677,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                         <input
                           type="text"
                           required
+                          maxLength={120}
                           autoComplete="username"
                           placeholder="john.doe@gmail.com"
                           value={loginIdentifier}
@@ -708,6 +710,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                           <input
                             type={showLoginPassword ? 'text' : 'password'}
                             required
+                            maxLength={128}
                             autoComplete="current-password"
                             placeholder="••••••••"
                             value={loginPassword}
@@ -842,6 +845,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                         <input
                           type="text"
                           required
+                          maxLength={120}
                           placeholder="Contoh: anindya@gmail.com"
                           value={forgotIdentifier}
                           onChange={(e) => setForgotIdentifier(e.target.value)}
@@ -856,6 +860,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                         <input
                           type="tel"
                           required
+                          maxLength={30}
                           placeholder="Contoh: 081298765432"
                           value={forgotPhone}
                           onChange={(e) => setForgotPhone(e.target.value)}
@@ -871,6 +876,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                           <input
                             type={showForgotPassword ? 'text' : 'password'}
                             required
+                            maxLength={128}
                             placeholder="Minimal 6 karakter"
                             value={forgotNewPassword}
                             onChange={(e) => setForgotNewPassword(e.target.value)}
@@ -945,6 +951,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                           type="password"
                           required
                           minLength={8}
+                          maxLength={128}
                           placeholder="Minimal 8 karakter"
                           value={claimPassword}
                           onChange={(e) => setClaimPassword(e.target.value)}
@@ -960,6 +967,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                           type="password"
                           required
                           minLength={8}
+                          maxLength={128}
                           placeholder="Ulangi kata sandi admin"
                           value={claimConfirmPassword}
                           onChange={(e) => setClaimConfirmPassword(e.target.value)}
@@ -1063,6 +1071,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                           <input
                             type={showRegisterPassword ? 'text' : 'password'}
                             required
+                            maxLength={128}
                             autoComplete="new-password"
                             placeholder="Minimal 4 karakter"
                             value={registerPassword}
@@ -1092,6 +1101,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                           <input
                             type={showConfirmPassword ? 'text' : 'password'}
                             required
+                            maxLength={128}
                             autoComplete="new-password"
                             placeholder="Ulangi kata sandi"
                             value={confirmPassword}

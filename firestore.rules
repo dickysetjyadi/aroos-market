@@ -141,10 +141,10 @@ service cloud.firestore {
              data.keys().hasOnly([
                'id', 'slug', 'name', 'brand', 'itemBrand', 'brandCity', 'category', 'subCategory',
                'gender', 'fit', 'measurements', 'price', 'originalPrice', 'stock', 'sku',
-               'barcode', 'sizes', 'colors', 'material', 'image', 'images', 'condition',
+               'barcode', 'sizes', 'colors', 'material', 'image', 'images', 'imageStoragePaths', 'condition',
                'listingStatus', 'reservedByUserId', 'reservedByUserName', 'likesCount',
                'allowMeetup', 'meetupArea', 'shopeeLink', 'tokopediaLink', 'description',
-               'rating', 'reviewsCount', 'verifiedBrand', 'isFeatured', 'sellerId',
+               'rating', 'reviewsCount', 'verifiedBrand', 'isFeatured', 'sellerId', 'sellerAuthUid',
                'sellerBrandName', 'sellerAvatar', 'isActive', 'createdAt', 'updatedAt'
              ]) &&
              data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
@@ -168,6 +168,7 @@ service cloud.firestore {
              (!('material' in data) || (data.material is string && data.material.size() <= 200)) &&
              (!('image' in data) || (data.image is string && data.image.size() <= 760000)) &&
              (!('images' in data) || (data.images is list && data.images.size() <= 12 && (data.images.size() == 0 || (data.images[0] is string && data.images[0].size() <= 760000)))) &&
+             (!('imageStoragePaths' in data) || (data.imageStoragePaths is list && data.imageStoragePaths.size() <= 12 && (data.imageStoragePaths.size() == 0 || (data.imageStoragePaths[0] is string && data.imageStoragePaths[0].size() <= 300)))) &&
              (!('condition' in data) || data.condition in ['Brand New', 'Like New', 'Lighty Used', 'Well Used', 'Heavly Used', 'Baru', 'Pre-loved']) &&
              (!('listingStatus' in data) || data.listingStatus in ['available', 'reserved', 'sold']) &&
              (!('reservedByUserId' in data) || (data.reservedByUserId is string && data.reservedByUserId.size() <= 128)) &&
@@ -183,11 +184,32 @@ service cloud.firestore {
              (!('verifiedBrand' in data) || data.verifiedBrand is bool) &&
              (!('isFeatured' in data) || data.isFeatured is bool) &&
              (!('sellerId' in data) || (data.sellerId is string && data.sellerId.size() <= 128)) &&
+             (!('sellerAuthUid' in data) || (data.sellerAuthUid is string && data.sellerAuthUid.size() <= 128)) &&
              (!('sellerBrandName' in data) || (data.sellerBrandName is string && data.sellerBrandName.size() <= 100)) &&
              (!('sellerAvatar' in data) || (data.sellerAvatar is string && data.sellerAvatar.size() <= 300000)) &&
              (!('isActive' in data) || data.isActive is bool) &&
              (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64)) &&
              (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidProductGallery(data, productId) {
+      return data.keys().hasAll(['productId', 'images', 'updatedAt']) &&
+             data.keys().hasOnly(['productId', 'images', 'sellerId', 'sellerAuthUid', 'updatedAt']) &&
+             data.productId is string &&
+             data.productId == productId &&
+             data.productId.size() > 0 &&
+             data.productId.size() <= 128 &&
+             data.images is list &&
+             data.images.size() > 0 &&
+             data.images.size() <= 12 &&
+             data.images[0] is string &&
+             data.images[0].size() > 0 &&
+             data.images[0].size() <= 760000 &&
+             (!('sellerId' in data) || (data.sellerId is string && data.sellerId.size() <= 128)) &&
+             (!('sellerAuthUid' in data) || (data.sellerAuthUid is string && data.sellerAuthUid.size() <= 128)) &&
+             data.updatedAt is string &&
+             data.updatedAt.size() > 0 &&
+             data.updatedAt.size() <= 64;
     }
 
     function isValidPublicProfile(data) {
@@ -477,7 +499,7 @@ service cloud.firestore {
     // Users Collection
     match /users/{userId} {
       allow get: if isValidId(userId);
-      allow list: if true;
+      allow list: if request.query.limit != null && request.query.limit <= 200;
       allow create: if isValidId(userId) && isValidUser(incoming()) && incoming().id == userId;
       allow update: if isValidId(userId) &&
                        isValidUser(incoming()) &&
@@ -489,7 +511,7 @@ service cloud.firestore {
     // Public Non-PII User Profiles (Storefront Directory & Follower Graph)
     match /public_profiles/{userId} {
       allow get: if isValidId(userId);
-      allow list: if true;
+      allow list: if request.query.limit != null && request.query.limit <= 300;
       allow create: if isValidId(userId) && isValidPublicProfile(incoming()) && incoming().id == userId;
       allow update: if isValidId(userId) &&
                        isValidPublicProfile(incoming()) &&
@@ -509,16 +531,63 @@ service cloud.firestore {
       allow delete: if isValidEmailKey(emailKey);
     }
 
-    // Products Collection (Validated Schema, Public Browseable)
+    function isProductOwner() {
+      return !('sellerAuthUid' in existing()) ||
+             (
+               request.auth != null &&
+               (
+                 existing().sellerAuthUid == request.auth.uid ||
+                 (('sellerId' in existing()) && existing().sellerId == request.auth.uid)
+               )
+             );
+    }
+
+    // Products Collection (Validated Schema, Public Browseable, Owner-Restricted when Auth-Bound)
     match /products/{productId} {
       allow get: if isValidId(productId);
       allow list: if true;
-      allow create: if isValidId(productId) && isValidProduct(incoming()) && incoming().id == productId;
+      allow create: if isValidId(productId) &&
+                       isValidProduct(incoming()) &&
+                       incoming().id == productId &&
+                       (!('sellerAuthUid' in incoming()) || (request.auth != null && incoming().sellerAuthUid == request.auth.uid));
       allow update: if isValidId(productId) &&
                        isValidProduct(incoming()) &&
                        incoming().id == existing().id &&
-                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt);
-      allow delete: if isValidId(productId);
+                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+                       (
+                         isProductOwner() ||
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'likesCount', 'rating', 'reviewsCount', 'stock',
+                           'listingStatus', 'reservedByUserId', 'reservedByUserName', 'updatedAt'
+                         ])
+                       );
+      allow delete: if isValidId(productId) && isProductOwner();
+    }
+
+    function isProductGalleryOwner() {
+      return !('sellerAuthUid' in existing()) ||
+             (
+               request.auth != null &&
+               (
+                 existing().sellerAuthUid == request.auth.uid ||
+                 (('sellerId' in existing()) && existing().sellerId == request.auth.uid)
+               )
+             );
+    }
+
+    // On-Demand HD Product Galleries (Split from lightweight catalog feed)
+    match /product_galleries/{productId} {
+      allow get: if isValidId(productId);
+      allow list: if false;
+      allow create: if isValidId(productId) &&
+                       isValidProductGallery(incoming(), productId) &&
+                       (!('sellerAuthUid' in incoming()) || (request.auth != null && incoming().sellerAuthUid == request.auth.uid));
+      allow update: if isValidId(productId) &&
+                       isValidProductGallery(incoming(), productId) &&
+                       incoming().productId == existing().productId &&
+                       isProductGalleryOwner() &&
+                       (!('sellerAuthUid' in incoming()) || (request.auth != null && incoming().sellerAuthUid == request.auth.uid));
+      allow delete: if isValidId(productId) && isProductGalleryOwner();
     }
 
     // Orders Collection (Buyer & Seller Synced Direct Deals)
@@ -553,7 +622,7 @@ service cloud.firestore {
                        isValidReview(incoming()) &&
                        incoming().id == existing().id &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['helpfulCount', 'helpfulVoterIds', 'helpfulVoterNames']);
-      allow delete: if isValidId(reviewId);
+      allow delete: if false;
     }
 
     // Notifications Collection (Buyer & Seller Real-Time Alerts)
@@ -571,7 +640,7 @@ service cloud.firestore {
     // Direct Chat Conversations & Messages
     match /chat_conversations/{convId} {
       allow get: if isValidId(convId);
-      allow list: if true;
+      allow list: if request.query.limit != null && request.query.limit <= 200;
       allow create: if isValidId(convId) && isValidChatConversation(incoming(), convId);
       allow update: if isValidId(convId) &&
                        isValidChatConversation(incoming(), convId) &&
@@ -591,7 +660,7 @@ service cloud.firestore {
 
       match /messages/{messageId} {
         allow get: if isValidId(convId) && isValidId(messageId);
-        allow list: if isValidId(convId);
+        allow list: if isValidId(convId) && request.query.limit != null && request.query.limit <= 250;
         allow create: if isValidId(convId) && isValidId(messageId) && isValidChatMessage(incoming(), convId, messageId);
         allow update: if isValidId(convId) &&
                          isValidId(messageId) &&
@@ -615,7 +684,7 @@ service cloud.firestore {
     // Login & Register Telemetry Logs
     match /login_logs/{logId} {
       allow get: if isValidId(logId);
-      allow list: if true;
+      allow list: if request.query.limit != null && request.query.limit <= 200;
       allow create: if isValidId(logId) && isValidLoginLog(incoming(), logId);
       allow update, delete: if false;
     }
@@ -623,7 +692,7 @@ service cloud.firestore {
     // User Reports for Superadmin Moderation
     match /user_reports/{reportId} {
       allow get: if isValidId(reportId);
-      allow list: if true;
+      allow list: if request.query.limit != null && request.query.limit <= 200;
       allow create: if isValidId(reportId) && isValidUserReport(incoming(), reportId);
       allow update: if isValidId(reportId) &&
                        isValidUserReport(incoming(), reportId) &&

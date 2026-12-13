@@ -1,9 +1,8 @@
-import {
+import type {
   RecaptchaVerifier,
-  signInWithPhoneNumber,
   ConfirmationResult,
   UserCredential,
-  type User as FirebaseUser,
+  User as FirebaseUser,
 } from 'firebase/auth';
 import {
   doc,
@@ -16,7 +15,7 @@ import {
   limit,
   onSnapshot,
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { SavedSearchPreset, UserAccount } from '../types';
 import {
   firestoreDeleteDoc,
@@ -39,19 +38,18 @@ import { recordAuthTelemetryLog } from './telemetryService';
 let activeSessionOtp: { e164Phone: string; code: string; expiresAt: number } | null = null;
 
 function generateRandomSixDigitOtp(): string {
-  const arr = new Uint32Array(1);
-  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-    crypto.getRandomValues(arr);
-    return String(100000 + (arr[0] % 900000));
+  if (typeof crypto === 'undefined' || typeof crypto.getRandomValues !== 'function') {
+    throw new Error('Browser tidak mendukung generator acak kriptografis untuk OTP.');
   }
-  return String(Math.floor(100000 + Math.random() * 900000));
+  const arr = new Uint32Array(1);
+  crypto.getRandomValues(arr);
+  return String(100000 + (arr[0] % 900000));
 }
 
 declare global {
   interface Window {
     recaptchaVerifier?: RecaptchaVerifier;
     confirmationResult?: ConfirmationResult;
-    testOtpCode?: string;
   }
 }
 
@@ -60,7 +58,6 @@ export interface PhoneOtpSendResult {
   confirmationResult?: ConfirmationResult;
   e164Phone: string;
   isConsoleSetupRequired?: boolean;
-  testCode?: string;
   infoMessage?: string;
 }
 
@@ -85,7 +82,7 @@ export function formatToE164(phone: string): string {
 /**
  * Setup or get invisible RecaptchaVerifier for SMS OTP
  */
-export function getOrCreateRecaptchaVerifier(containerId: string = 'recaptcha-container'): RecaptchaVerifier {
+export async function getOrCreateRecaptchaVerifier(containerId: string = 'recaptcha-container'): Promise<RecaptchaVerifier> {
   let targetEl = document.getElementById(containerId);
   if (!targetEl) {
     targetEl = document.createElement('div');
@@ -107,15 +104,8 @@ export function getOrCreateRecaptchaVerifier(containerId: string = 'recaptcha-co
     window.recaptchaVerifier = undefined;
   }
 
-  window.recaptchaVerifier = new RecaptchaVerifier(auth, targetEl, {
-    size: 'invisible',
-    callback: () => {
-      // reCAPTCHA solved
-    },
-    'expired-callback': () => {
-      console.warn('reCAPTCHA expired');
-    },
-  });
+  const { createFirebaseRecaptchaVerifier } = await import('../lib/firebaseAuth');
+  window.recaptchaVerifier = createFirebaseRecaptchaVerifier(targetEl);
 
   return window.recaptchaVerifier;
 }
@@ -130,8 +120,9 @@ export async function sendFirebasePhoneOtp(
   const e164 = formatToE164(rawPhone);
 
   try {
-    const verifier = getOrCreateRecaptchaVerifier(containerId);
-    const confirmationResult = await signInWithPhoneNumber(auth, e164, verifier);
+    const verifier = await getOrCreateRecaptchaVerifier(containerId);
+    const { sendPhoneOtpWithFirebase } = await import('../lib/firebaseAuth');
+    const confirmationResult = await sendPhoneOtpWithFirebase(e164, verifier);
     window.confirmationResult = confirmationResult;
     return {
       success: true,
@@ -141,19 +132,12 @@ export async function sendFirebasePhoneOtp(
   } catch (err: any) {
     console.warn('Firebase Phone Auth attempt result:', err);
     if (err?.code === 'auth/operation-not-allowed') {
-      const generatedCode = generateRandomSixDigitOtp();
-      activeSessionOtp = {
-        e164Phone: e164,
-        code: generatedCode,
-        expiresAt: Date.now() + 10 * 60_000,
-      };
-      window.testOtpCode = generatedCode;
       return {
-        success: true,
+        success: false,
         e164Phone: e164,
         isConsoleSetupRequired: true,
-        testCode: generatedCode,
-        infoMessage: 'Phone Auth belum diaktifkan di Firebase Console. Gunakan kode verifikasi sesi ini untuk melanjutkan.',
+        infoMessage:
+          'Verifikasi OTP SMS belum diaktifkan di server. Anda tetap dapat menyimpan nomor HP pada profil Anda.',
       };
     }
 
@@ -222,7 +206,6 @@ export async function verifyPhoneOtpCode(
   }
   if (trimmed === expectedCode) {
     activeSessionOtp = null;
-    window.testOtpCode = undefined;
     return { success: true, uid: `usr-phone-${Date.now().toString(36)}` };
   }
 

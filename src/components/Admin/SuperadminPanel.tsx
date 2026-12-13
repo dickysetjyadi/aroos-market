@@ -325,6 +325,12 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
       );
       setResetTargetUser(null);
       setNewPasswordInput('');
+    } catch (err) {
+      onTriggerToast?.(
+        'Gagal Reset Sandi',
+        err instanceof Error ? err.message : 'Terjadi kendala saat mereset kata sandi.',
+        'system'
+      );
     } finally {
       setIsSavingUser(false);
     }
@@ -353,15 +359,26 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
       );
       setStatusModalTarget(null);
       setStatusReasonInput('');
+    } catch (err) {
+      onTriggerToast?.(
+        'Gagal Mengubah Status',
+        err instanceof Error ? err.message : 'Gagal memperbarui status akun pengguna.',
+        'system'
+      );
     } finally {
       setIsSavingUser(false);
     }
   };
 
+  const [activatingUserId, setActivatingUserId] = useState<string | null>(null);
+  const [updatingReportId, setUpdatingReportId] = useState<string | null>(null);
+  const [moderatingReportId, setModeratingReportId] = useState<string | null>(null);
+
   const handleModerateReportAccount = async (
     report: UserReport,
     nextStatus: 'blocked' | 'banned'
   ) => {
+    if (moderatingReportId === report.id) return;
     const targetUser = users.find((u) => u.id === report.reportedUserId);
     if (!targetUser) {
       onTriggerToast?.('Akun Tidak Ditemukan', 'User mungkin sudah dihapus.', 'system');
@@ -374,17 +391,28 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
       tone: nextStatus === 'banned' ? 'danger' : 'warning',
     });
     if (!ok) return;
-    await adminSetUserStatus(targetUser, nextStatus, report.reason);
-    await updateUserReportStatus(
-      report.id,
-      'resolved',
-      `Tindakan: Akun ${nextStatus === 'banned' ? 'dibanned permanen' : 'diblokir'}`
-    );
-    onTriggerToast?.(
-      nextStatus === 'banned' ? 'User Dibanned' : 'User Diblokir',
-      `${targetUser.name} telah ${nextStatus === 'banned' ? 'dibanned' : 'diblokir'} dari laporan.`,
-      'system'
-    );
+    setModeratingReportId(report.id);
+    try {
+      await adminSetUserStatus(targetUser, nextStatus, report.reason);
+      await updateUserReportStatus(
+        report.id,
+        'resolved',
+        `Tindakan: Akun ${nextStatus === 'banned' ? 'dibanned permanen' : 'diblokir'}`
+      );
+      onTriggerToast?.(
+        nextStatus === 'banned' ? 'User Dibanned' : 'User Diblokir',
+        `${targetUser.name} telah ${nextStatus === 'banned' ? 'dibanned' : 'diblokir'} dari laporan.`,
+        'system'
+      );
+    } catch (err) {
+      onTriggerToast?.(
+        'Gagal Memproses Laporan',
+        err instanceof Error ? err.message : 'Terjadi kendala saat menindak laporan.',
+        'system'
+      );
+    } finally {
+      setModeratingReportId(null);
+    }
   };
 
   const tabs: { id: AdminTab; label: string; icon: React.ReactNode; badge?: number }[] = [
@@ -403,7 +431,7 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
   return (
     <div className="min-h-screen bg-[#f5f5f4] text-neutral-900 flex flex-col">
       {/* Top Bar */}
-      <header className="sticky top-0 z-30 bg-neutral-950 text-white border-b border-neutral-800">
+      <header className="sticky top-0 z-30 bg-neutral-950 text-white border-b border-neutral-800 pt-[env(safe-area-inset-top)]">
         <div className="max-w-7xl mx-auto px-3.5 sm:px-6 h-14 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-xl bg-white text-neutral-950 flex items-center justify-center shrink-0">
@@ -754,6 +782,7 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                         ) : (
                           <button
                             type="button"
+                            disabled={activatingUserId === u.id}
                             onClick={async () => {
                               const ok = await confirm({
                                 title: 'Aktifkan Akun',
@@ -761,12 +790,32 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                                 confirmLabel: 'Aktifkan',
                               });
                               if (!ok) return;
-                              await adminSetUserStatus(u, 'active', '');
+                              setActivatingUserId(u.id);
+                              try {
+                                await adminSetUserStatus(u, 'active', '');
+                                onTriggerToast?.(
+                                  'Akun Diaktifkan',
+                                  `Akun ${u.name} kembali aktif.`,
+                                  'system'
+                                );
+                              } catch (err) {
+                                onTriggerToast?.(
+                                  'Gagal Mengaktifkan Akun',
+                                  err instanceof Error ? err.message : 'Terjadi kendala saat mengaktifkan akun.',
+                                  'system'
+                                );
+                              } finally {
+                                setActivatingUserId(null);
+                              }
                             }}
-                            className="min-h-[36px] px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-xl text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            className="min-h-[36px] px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-700 border border-emerald-200 rounded-xl text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                           >
-                            <Unlock className="w-3.5 h-3.5" />
-                            <span>Aktifkan</span>
+                            {activatingUserId === u.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Unlock className="w-3.5 h-3.5" />
+                            )}
+                            <span>{activatingUserId === u.id ? 'Memproses...' : 'Aktifkan'}</span>
                           </button>
                         )}
 
@@ -1063,23 +1112,34 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                     <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-neutral-100">
                       <button
                         type="button"
+                        disabled={moderatingReportId === rep.id || updatingReportId === rep.id}
                         onClick={() => void handleModerateReportAccount(rep, 'blocked')}
-                        className="min-h-[36px] px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        className="min-h-[36px] px-3 py-1.5 bg-amber-50 hover:bg-amber-100 disabled:opacity-50 text-amber-800 border border-amber-200 rounded-xl text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                       >
-                        <Lock className="w-3.5 h-3.5" />
+                        {moderatingReportId === rep.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Lock className="w-3.5 h-3.5" />
+                        )}
                         <span>Blokir Akun</span>
                       </button>
                       <button
                         type="button"
+                        disabled={moderatingReportId === rep.id || updatingReportId === rep.id}
                         onClick={() => void handleModerateReportAccount(rep, 'banned')}
-                        className="min-h-[36px] px-3 py-1.5 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-xl text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        className="min-h-[36px] px-3 py-1.5 bg-red-50 hover:bg-red-100 disabled:opacity-50 text-red-700 border border-red-200 rounded-xl text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                       >
-                        <Ban className="w-3.5 h-3.5" />
+                        {moderatingReportId === rep.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Ban className="w-3.5 h-3.5" />
+                        )}
                         <span>Banned Akun</span>
                       </button>
                       {rep.status === 'pending' && (
                         <button
                           type="button"
+                          disabled={updatingReportId === rep.id || moderatingReportId === rep.id}
                           onClick={async () => {
                             const ok = await confirm({
                               title: 'Tandai Ditinjau',
@@ -1087,16 +1147,29 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                               confirmLabel: 'Tandai Ditinjau',
                             });
                             if (!ok) return;
-                            await updateUserReportStatus(rep.id, 'reviewed');
+                            setUpdatingReportId(rep.id);
+                            try {
+                              await updateUserReportStatus(rep.id, 'reviewed');
+                              onTriggerToast?.('Laporan Ditinjau', `Status laporan terhadap ${rep.reportedUserName} diperbarui.`, 'system');
+                            } catch (err) {
+                              onTriggerToast?.(
+                                'Gagal Memperbarui Laporan',
+                                err instanceof Error ? err.message : 'Terjadi kendala saat memperbarui laporan.',
+                                'system'
+                              );
+                            } finally {
+                              setUpdatingReportId(null);
+                            }
                           }}
-                          className="min-h-[36px] px-3 py-1.5 bg-neutral-100 hover:bg-neutral-200 text-neutral-800 rounded-xl text-[11px] font-semibold cursor-pointer"
+                          className="min-h-[36px] px-3 py-1.5 bg-neutral-100 hover:bg-neutral-200 disabled:opacity-50 text-neutral-800 rounded-xl text-[11px] font-semibold cursor-pointer"
                         >
-                          Tandai Ditinjau
+                          {updatingReportId === rep.id ? 'Menyimpan...' : 'Tandai Ditinjau'}
                         </button>
                       )}
                       {rep.status !== 'resolved' && (
                         <button
                           type="button"
+                          disabled={updatingReportId === rep.id || moderatingReportId === rep.id}
                           onClick={async () => {
                             const ok = await confirm({
                               title: 'Selesaikan Laporan',
@@ -1104,12 +1177,28 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                               confirmLabel: 'Selesai',
                             });
                             if (!ok) return;
-                            await updateUserReportStatus(rep.id, 'resolved', 'Ditinjau Superadmin');
+                            setUpdatingReportId(rep.id);
+                            try {
+                              await updateUserReportStatus(rep.id, 'resolved', 'Ditinjau Superadmin');
+                              onTriggerToast?.('Laporan Selesai', `Laporan terhadap ${rep.reportedUserName} ditandai selesai.`, 'system');
+                            } catch (err) {
+                              onTriggerToast?.(
+                                'Gagal Menyelesaikan Laporan',
+                                err instanceof Error ? err.message : 'Terjadi kendala saat menyelesaikan laporan.',
+                                'system'
+                              );
+                            } finally {
+                              setUpdatingReportId(null);
+                            }
                           }}
-                          className="min-h-[36px] px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer ml-auto"
+                          className="min-h-[36px] px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer ml-auto"
                         >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>Selesai</span>
+                          {updatingReportId === rep.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          )}
+                          <span>{updatingReportId === rep.id ? 'Menyimpan...' : 'Selesai'}</span>
                         </button>
                       )}
                     </div>

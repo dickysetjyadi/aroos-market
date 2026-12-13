@@ -187,6 +187,12 @@ async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
 
   app.set('trust proxy', 1);
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=()');
+    next();
+  });
   app.use(express.json({ limit: '5mb' }));
 
   const initialSqlReady = await ensureChatSchema();
@@ -231,8 +237,27 @@ async function startServer() {
     }
     const body = (req.body || {}) as { password?: unknown };
     const password = typeof body.password === 'string' ? body.password.trim() : '';
-    if (password.length < 8) {
-      res.status(400).json({ error: 'Kata sandi Superadmin minimal 8 karakter.' });
+    const weakAdminPasswords = new Set([
+      'admin123',
+      'admin1234',
+      'admin12345',
+      '12345678',
+      '123456789',
+      '1234567890',
+      'password',
+      'password123',
+      'qwerty123',
+      'aroos123',
+    ]);
+    const hasLetterAndDigit = /[a-zA-Z]/.test(password) && /[0-9]/.test(password);
+    if (
+      password.length < 8 ||
+      weakAdminPasswords.has(password.toLowerCase()) ||
+      (password.length < 12 && !hasLetterAndDigit)
+    ) {
+      res.status(400).json({
+        error: 'Gunakan minimal 8 karakter dengan kombinasi huruf & angka (tidak boleh sandi umum).',
+      });
       return;
     }
     const saltHex = crypto.randomBytes(16).toString('hex');
@@ -387,6 +412,57 @@ async function startServer() {
     }
   });
 
+  const isUserSellerInConv = (
+    conv: Pick<ChatConversation, 'buyerId' | 'sellerId' | 'storeName' | 'product'>,
+    user: ChatUserIdentity
+  ): boolean => {
+    if (conv.sellerId && conv.sellerId === user.uid) return true;
+    if (conv.product?.sellerId && conv.product.sellerId === user.uid) return true;
+    if (conv.buyerId && conv.buyerId === user.uid) return false;
+    const storeKey = conv.storeName.trim().toLowerCase();
+    const userBrandKeys = new Set(
+      [(user.brandName || '').trim().toLowerCase(), (user.name || '').trim().toLowerCase()].filter(Boolean)
+    );
+    return Boolean(storeKey && userBrandKeys.has(storeKey));
+  };
+
+  const sanitizeChatUpdates = (
+    updates: Partial<ChatConversation> | undefined,
+    isSeller: boolean
+  ): Partial<ChatConversation> => {
+    if (!updates || typeof updates !== 'object') return {};
+    const out: Partial<ChatConversation> = {};
+    if (updates.offerStatus !== undefined) out.offerStatus = updates.offerStatus;
+    if (updates.offeredPrice !== undefined) out.offeredPrice = Math.max(0, Number(updates.offeredPrice) || 0);
+    if (updates.counterPrice !== undefined) out.counterPrice = Math.max(0, Number(updates.counterPrice) || 0);
+    if (updates.offerUpdatedBy === 'buyer' || updates.offerUpdatedBy === 'seller') {
+      out.offerUpdatedBy = isSeller ? 'seller' : 'buyer';
+    }
+    if (updates.itemStatus === 'Tersedia' || updates.itemStatus === 'Sold Out' || updates.itemStatus === 'Pending') {
+      out.itemStatus = updates.itemStatus;
+    }
+    if (typeof updates.dealOrderId === 'string') out.dealOrderId = updates.dealOrderId.slice(0, 128);
+    if (typeof updates.lastMessage === 'string') out.lastMessage = updates.lastMessage.slice(0, 1000);
+    if (typeof updates.lastTimestamp === 'string') out.lastTimestamp = updates.lastTimestamp.slice(0, 64);
+    if (updates.unreadCount !== undefined) out.unreadCount = Math.max(0, Number(updates.unreadCount) || 0);
+    if (updates.buyerUnreadCount !== undefined) out.buyerUnreadCount = Math.max(0, Number(updates.buyerUnreadCount) || 0);
+    if (updates.sellerUnreadCount !== undefined) out.sellerUnreadCount = Math.max(0, Number(updates.sellerUnreadCount) || 0);
+    if (updates.isPinned !== undefined) out.isPinned = Boolean(updates.isPinned);
+    if (updates.pinnedAt !== undefined) out.pinnedAt = Math.max(0, Number(updates.pinnedAt) || 0);
+    if (Array.isArray(updates.hiddenBy)) {
+      out.hiddenBy = updates.hiddenBy.map((id) => String(id).slice(0, 128)).slice(0, 20);
+    }
+    if (typeof updates.buyerPhone === 'string' && !isSeller) out.buyerPhone = updates.buyerPhone.slice(0, 30);
+    if (typeof updates.buyerCity === 'string' && !isSeller) out.buyerCity = updates.buyerCity.slice(0, 80);
+    if (typeof updates.buyerAddress === 'string' && !isSeller) out.buyerAddress = updates.buyerAddress.slice(0, 400);
+    if (updates.buyerTypingAt !== undefined && !isSeller) out.buyerTypingAt = Math.max(0, Number(updates.buyerTypingAt) || 0);
+    if (updates.sellerTypingAt !== undefined && isSeller) out.sellerTypingAt = Math.max(0, Number(updates.sellerTypingAt) || 0);
+    if (typeof updates.storeName === 'string' && isSeller) out.storeName = updates.storeName.slice(0, 100);
+    if (typeof updates.storeAvatar === 'string' && isSeller) out.storeAvatar = updates.storeAvatar;
+    if (typeof updates.updatedAtIso === 'string') out.updatedAtIso = updates.updatedAtIso.slice(0, 64);
+    return out;
+  };
+
   app.post('/api/chat/conversations', requireChatAuth, async (req: AuthenticatedChatRequest, res: Response) => {
     const body = (req.body || {}) as { conversation?: ChatConversation };
     const conv = body.conversation;
@@ -402,7 +478,27 @@ async function startServer() {
 
     if (!(await ensureChatSqlReady(res))) return;
     try {
-      const saved = await upsertConversation(conv);
+      const existing = await getConversationById(conv.id.trim());
+      if (existing && !canUserAccessConversation(existing, req.chatUser!)) {
+        res.status(403).json({ error: 'Anda tidak memiliki akses ke percakapan ini.' });
+        return;
+      }
+
+      const safeConv: ChatConversation = existing
+        ? {
+            ...conv,
+            id: existing.id,
+            storeId: existing.storeId,
+            buyerId: existing.buyerId,
+            sellerId: existing.sellerId,
+            createdAtIso: existing.createdAtIso,
+          }
+        : {
+            ...conv,
+            buyerId: conv.buyerId || req.chatUser!.uid,
+          };
+
+      const saved = await upsertConversation(safeConv);
       broadcastToConversationParticipants(saved, {
         type: 'conversation:upsert',
         conversation: saved,
@@ -440,7 +536,9 @@ async function startServer() {
         return;
       }
 
-      const saved = await patchConversation(convId, updates, body.fallbackConv);
+      const isSeller = isUserSellerInConv(targetForAuth, req.chatUser!);
+      const safeUpdates = sanitizeChatUpdates(updates, isSeller);
+      const saved = await patchConversation(convId, safeUpdates, existing ? undefined : body.fallbackConv);
       if (!saved) {
         res.status(404).json({ error: 'Percakapan tidak ditemukan.' });
         return;
@@ -546,18 +644,25 @@ async function startServer() {
         return;
       }
 
+      const isSeller = isUserSellerInConv(targetConv, req.chatUser!);
+      const cleanText = String(msg.text || '')
+        .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+        .slice(0, 2000);
       const normalizedMsg: ChatMessage = {
         ...msg,
         conversationId: convId,
+        sender: msg.sender === 'system' ? 'system' : isSeller ? 'store' : 'user',
         senderId: req.chatUser!.uid,
-        senderName: msg.senderName || req.chatUser!.name || 'Pengguna AROOS',
+        senderName: String(msg.senderName || req.chatUser!.name || 'Pengguna AROOS').slice(0, 100),
+        text: cleanText,
       };
 
+      const safeUpdates = sanitizeChatUpdates(body.convUpdates, isSeller);
       const result = await sendConversationMessageBatch(
         convId,
-        body.convUpdates || {},
+        safeUpdates,
         normalizedMsg,
-        body.fullConversation
+        existing ? undefined : body.fullConversation
       );
 
       broadcastToConversationParticipants(result.conversation, {

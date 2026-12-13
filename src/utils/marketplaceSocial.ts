@@ -1,4 +1,8 @@
 import { Product, UserAccount, UserProfile } from '../types';
+import {
+  safeReadStorageArray,
+  safeWriteStorageJson,
+} from './safeStorage';
 
 export interface SellerDirectoryEntry {
   key: string;
@@ -55,24 +59,17 @@ export function getFollowingStorageKey(accountId?: string | null): string | null
 export function loadFollowingStores(accountId?: string | null): string[] {
   const key = getFollowingStorageKey(accountId);
   if (!key) return [];
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed)
-      ? Array.from(new Set(parsed.map((v) => normalizeFollowingEntryKey(String(v))).filter(Boolean)))
-      : [];
-  } catch {
-    return [];
-  }
+  const parsed = safeReadStorageArray<string>(
+    key,
+    (v): v is string => typeof v === 'string' && v.trim().length > 0
+  );
+  return Array.from(new Set(parsed.map((v) => normalizeFollowingEntryKey(v)).filter(Boolean)));
 }
 
 export function saveFollowingStores(accountId: string, stores: string[]): void {
   const key = getFollowingStorageKey(accountId);
   if (!key) return;
-  try {
-    localStorage.setItem(key, JSON.stringify(Array.from(new Set(stores))));
-  } catch {}
+  safeWriteStorageJson(key, Array.from(new Set(stores)));
 }
 
 function getRealFollowerAccounts(params: {
@@ -197,21 +194,15 @@ export function getRecentlyViewedStorageKey(accountId?: string | null): string {
 
 export function loadRecentlyViewedIds(accountId?: string | null): string[] {
   const key = getRecentlyViewedStorageKey(accountId);
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((id) => typeof id === 'string') : [];
-  } catch {
-    return [];
-  }
+  return safeReadStorageArray<string>(
+    key,
+    (id): id is string => typeof id === 'string' && id.trim().length > 0
+  ).slice(0, 12);
 }
 
 export function saveRecentlyViewedIds(accountId: string | null | undefined, ids: string[]): void {
   const key = getRecentlyViewedStorageKey(accountId);
-  try {
-    localStorage.setItem(key, JSON.stringify(ids.slice(0, 12)));
-  } catch {}
+  safeWriteStorageJson(key, ids.slice(0, 12));
 }
 
 export function pushRecentlyViewedId(currentIds: string[], productId: string, max = 12): string[] {

@@ -12,6 +12,10 @@ import {
   firestoreSetDoc,
   firestoreUpdateDoc,
 } from '../utils/firestoreGuard';
+import {
+  safeReadStorageArray,
+  safeWriteStorageJson,
+} from '../utils/safeStorage';
 
 const LOCAL_BUYER_REVIEWS_KEY = 'aroos_buyer_reviews_v1';
 
@@ -62,22 +66,15 @@ function formatBuyerReviewError(err: unknown): Error {
 }
 
 function readLocalBuyerReviews(): BuyerReview[] {
-  try {
-    const raw = localStorage.getItem(LOCAL_BUYER_REVIEWS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as BuyerReview[]) : [];
-  } catch {
-    return [];
-  }
+  return safeReadStorageArray<BuyerReview>(
+    LOCAL_BUYER_REVIEWS_KEY,
+    (r): r is BuyerReview =>
+      Boolean(r && typeof r === 'object' && typeof (r as BuyerReview).id === 'string')
+  );
 }
 
 function writeLocalBuyerReviews(items: BuyerReview[]) {
-  try {
-    localStorage.setItem(LOCAL_BUYER_REVIEWS_KEY, JSON.stringify(items.slice(0, 200)));
-  } catch {
-    // Ignore storage quota errors
-  }
+  safeWriteStorageJson(LOCAL_BUYER_REVIEWS_KEY, items.slice(0, 200));
 }
 
 function upsertLocalBuyerReview(item: BuyerReview) {

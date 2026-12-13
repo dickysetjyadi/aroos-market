@@ -36,13 +36,13 @@ import {
   updateConversationInFirestore,
   updateTypingStatusInFirestore,
 } from '../services/chatService';
-import { formatGoogleAuthError, signInWithGoogle } from '../lib/firebase';
 import {
   buildBuyerReviewId,
   getBuyerReviewForConversation,
   saveBuyerReviewInFirestore,
 } from '../services/buyerReviewService';
 import { fetchUserByIdFromFirestore } from '../services/phoneAuthService';
+import { sanitizeSingleLineInput } from '../utils/sanitizeInput';
 import { formatPresenceLabel, subscribeToPresencesForUserIds } from '../services/presenceService';
 import { isProductOwnedByUser, isStoreOwnedByUser, normalizeIdentityKey } from '../utils/ownership';
 import { getAllUsersFromDb } from '../utils/userDb';
@@ -615,6 +615,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
     setQuickAuthErr('');
     setIsVerifyingChat(true);
     try {
+      const { signInWithGoogle } = await import('../lib/firebaseAuth');
       await signInWithGoogle();
       const ok = await establishFirebaseChatSession({
         name: userProfile.name,
@@ -626,6 +627,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
         setQuickAuthErr('Gagal menghubungkan sesi Google. Silakan coba lagi.');
       }
     } catch (err: unknown) {
+      const { formatGoogleAuthError } = await import('../lib/firebaseAuth');
       const formatted = formatGoogleAuthError(err);
       if (formatted.isCancelled) {
         return;
@@ -1613,7 +1615,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
   const handleSendMessage = async (textToSend?: string) => {
     if (isCompressingPhoto) return;
     const rawDraft = textToSend ?? inputText;
-    const text = rawDraft.trim();
+    const text = sanitizeSingleLineInput(rawDraft, 2000).trim();
     const imgSnapshot = attachedImage;
     if (!text && !imgSnapshot) return;
     if (!activeConversation) return;
@@ -2405,8 +2407,9 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                       <Search className="w-3.5 h-3.5 absolute left-2.5 sm:left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
                       <input
                         type="text"
+                        maxLength={120}
                         value={inboxSearch}
-                        onChange={(e) => setInboxSearch(e.target.value)}
+                        onChange={(e) => setInboxSearch(sanitizeSingleLineInput(e.target.value, 120))}
                         placeholder="Cari toko, pembeli, produk..."
                         className="w-full bg-neutral-100/80 hover:bg-neutral-100 focus:bg-white text-xs text-neutral-900 pl-8 pr-3 py-1.5 sm:py-2 rounded-xl placeholder:text-neutral-400 border border-transparent focus:border-neutral-300 focus:outline-none transition-all"
                       />
@@ -3404,8 +3407,9 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                       <div className="flex-1 relative">
                         <input
                           type="text"
+                          maxLength={2000}
                           value={inputText}
-                          onChange={(e) => handleComposerChange(e.target.value)}
+                          onChange={(e) => handleComposerChange(sanitizeSingleLineInput(e.target.value, 2000))}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') {
                               e.preventDefault();

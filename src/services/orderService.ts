@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   getDoc,
+  limit,
   onSnapshot,
   getDocs,
   query,
@@ -21,6 +22,7 @@ import {
   handleFirestoreWriteError,
   clearFirestoreQuotaBackoff,
 } from '../utils/firestoreGuard';
+import { safeReadStorageArray, safeWriteStorageJson } from '../utils/safeStorage';
 
 const SHARED_ORDERS_KEY = 'aroos_shared_orders_v1';
 const SHARED_NOTIFICATIONS_KEY = 'aroos_shared_notifications_v1';
@@ -89,37 +91,26 @@ function sanitizeNotificationForFirestore(notification: NotificationItem): Recor
 }
 
 export function getLocalSharedOrders(): Order[] {
-  try {
-    const raw = localStorage.getItem(SHARED_ORDERS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+  return safeReadStorageArray<Order>(
+    SHARED_ORDERS_KEY,
+    (item): item is Order => Boolean(item && typeof item === 'object' && typeof (item as Order).id === 'string')
+  );
 }
 
 export function saveLocalSharedOrders(orders: Order[]): void {
-  try {
-    localStorage.setItem(SHARED_ORDERS_KEY, JSON.stringify(orders.slice(0, 200)));
-  } catch {}
+  safeWriteStorageJson(SHARED_ORDERS_KEY, orders.slice(0, 200));
 }
 
 export function getLocalSharedNotifications(): NotificationItem[] {
-  try {
-    const raw = localStorage.getItem(SHARED_NOTIFICATIONS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+  return safeReadStorageArray<NotificationItem>(
+    SHARED_NOTIFICATIONS_KEY,
+    (item): item is NotificationItem =>
+      Boolean(item && typeof item === 'object' && typeof (item as NotificationItem).id === 'string')
+  );
 }
 
 export function saveLocalSharedNotifications(notifications: NotificationItem[]): void {
-  try {
-    localStorage.setItem(SHARED_NOTIFICATIONS_KEY, JSON.stringify(notifications.slice(0, 200)));
-  } catch {}
+  safeWriteStorageJson(SHARED_NOTIFICATIONS_KEY, notifications.slice(0, 200));
 }
 
 function mergeOrders(firestoreOrders: Order[], localOrders: Order[]): Order[] {
@@ -179,15 +170,16 @@ export async function resolveSellerIdentity(
     return { sellerId: matchedLocals[0].id, sellerBrandName: brandName };
   }
 
-  // Fallback: check Firestore users by name/brand if user registered on another device (only if unambiguous)
+  // Fallback: check Firestore public_profiles by name if user registered on another device (only if unambiguous)
   try {
-    const q = query(collection(db, 'users'), where('name', '==', brandName));
+    const q = query(collection(db, 'public_profiles'), where('name', '==', brandName), limit(2));
     const snap = await getDocs(q);
     if (snap.size === 1) {
       const userData = snap.docs[0].data() as UserAccount;
-      if (userData?.id) {
-        saveUserToDb(userData);
-        return { sellerId: userData.id, sellerBrandName: brandName };
+      const resolvedId = userData?.id || snap.docs[0].id;
+      if (resolvedId) {
+        saveUserToDb({ ...userData, id: resolvedId });
+        return { sellerId: resolvedId, sellerBrandName: brandName };
       }
     }
   } catch {

@@ -27,6 +27,9 @@ import {
 import { getAllUsersFromDb, getCurrentUserAccount, setCurrentUserAccount, userAccountToProfile } from './utils/userDb';
 import { completeGoogleUserSignIn, saveUserToFirestore, subscribeToCurrentUserAccount } from './services/phoneAuthService';
 import { isProductOwnedByUser, isStoreOwnedByUser } from './utils/ownership';
+import { safeReadStorageArray, safeWriteStorageJson } from './utils/safeStorage';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { useOnlineStatus } from './hooks/useOnlineStatus';
 import {
   buildSellerDirectory,
   getStoreFollowerCount,
@@ -78,47 +81,34 @@ const getWishlistStorageKey = (accountId?: string | null) =>
 function loadAccountWishlist(accountId?: string | null): string[] {
   const key = getWishlistStorageKey(accountId);
   if (!key) return [];
-  try {
-    const saved = localStorage.getItem(key);
-    const parsed = saved ? JSON.parse(saved) : [];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+  return safeReadStorageArray<string>(
+    key,
+    (id): id is string => typeof id === 'string' && id.trim().length > 0
+  );
 }
 
 const getHelpfulStorageKey = (accountId?: string | null) =>
   `aroos_helpful_v1_${accountId || 'guest'}`;
 
 function loadHelpfulVotedIds(accountId?: string | null): string[] {
-  try {
-    const raw = localStorage.getItem(getHelpfulStorageKey(accountId));
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
-  } catch {
-    return [];
-  }
+  return safeReadStorageArray<string>(
+    getHelpfulStorageKey(accountId),
+    (id): id is string => typeof id === 'string' && id.trim().length > 0
+  );
 }
 
 const getRecentSearchStorageKey = (accountId?: string | null) =>
   `aroos_recent_searches_v1_${accountId || 'guest'}`;
 
 function loadRecentSearches(accountId?: string | null): string[] {
-  try {
-    const raw = localStorage.getItem(getRecentSearchStorageKey(accountId));
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed)
-      ? parsed.filter((q): q is string => typeof q === 'string' && q.trim().length > 0).slice(0, 5)
-      : [];
-  } catch {
-    return [];
-  }
+  return safeReadStorageArray<string>(
+    getRecentSearchStorageKey(accountId),
+    (q): q is string => typeof q === 'string' && q.trim().length > 0
+  ).slice(0, 5);
 }
 
 function saveRecentSearches(accountId: string | null | undefined, list: string[]): void {
-  try {
-    localStorage.setItem(getRecentSearchStorageKey(accountId), JSON.stringify(list.slice(0, 5)));
-  } catch {}
+  safeWriteStorageJson(getRecentSearchStorageKey(accountId), list.slice(0, 5));
 }
 
 const getSavedSearchStorageKey = (accountId?: string | null) =>
@@ -127,26 +117,22 @@ const getSavedSearchStorageKey = (accountId?: string | null) =>
 function loadSavedSearchPresets(accountId?: string | null): SavedSearchPreset[] {
   const key = getSavedSearchStorageKey(accountId);
   if (!key) return [];
-  try {
-    const raw = localStorage.getItem(key);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed)
-      ? parsed.filter(
-          (item): item is SavedSearchPreset =>
-            Boolean(item && typeof item === 'object' && typeof item.id === 'string' && typeof item.label === 'string')
-        ).slice(0, 8)
-      : [];
-  } catch {
-    return [];
-  }
+  return safeReadStorageArray<SavedSearchPreset>(
+    key,
+    (item): item is SavedSearchPreset =>
+      Boolean(
+        item &&
+          typeof item === 'object' &&
+          typeof (item as SavedSearchPreset).id === 'string' &&
+          typeof (item as SavedSearchPreset).label === 'string'
+      )
+  ).slice(0, 8);
 }
 
 function saveSavedSearchPresets(accountId: string | null | undefined, list: SavedSearchPreset[]): void {
   const key = getSavedSearchStorageKey(accountId);
   if (!key) return;
-  try {
-    localStorage.setItem(key, JSON.stringify(list.slice(0, 8)));
-  } catch {}
+  safeWriteStorageJson(key, list.slice(0, 8));
 }
 
 function formatCompactPriceLabel(raw: string): string {
@@ -295,13 +281,7 @@ import {
   checkChatSessionStatus,
   establishFirebaseChatSession,
 } from './services/chatService';
-import {
-  auth,
-  formatGoogleAuthError,
-  getGoogleRedirectResult,
-  GOOGLE_REDIRECT_PENDING_KEY,
-  logOut,
-} from './lib/firebase';
+import { GOOGLE_REDIRECT_PENDING_KEY } from './lib/firebase';
 import {
   createReviewInFirestore,
   getLocalReviews,
@@ -329,7 +309,9 @@ import { useConfirm } from './components/ConfirmDialogContext';
 import type { SellerTabId } from './components/SellerStudio/SellerHeader';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 import { isFirestoreQuotaExhausted } from './utils/firestoreGuard';
-import { UserAuthModal } from './components/UserAuthModal';
+const UserAuthModal = lazyWithRetry(() =>
+  import('./components/UserAuthModal').then((m) => ({ default: m.UserAuthModal }))
+);
 
 const ProductDetailModal = lazyWithRetry(() =>
   import('./components/ProductDetailModal').then((m) => ({ default: m.ProductDetailModal }))
@@ -401,14 +383,9 @@ export default function App() {
     name: string;
   } | null>(null);
 
-  const [isSplashLoading, setIsSplashLoading] = useState(true);
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      setIsSplashLoading(false);
-    }, 2000);
-    return () => window.clearTimeout(timer);
-  }, []);
+  const [isInitialProductsLoading, setIsInitialProductsLoading] = useState<boolean>(() => {
+    return getLocalProducts().length === 0;
+  });
 
   useEffect(() => {
     try {
@@ -453,15 +430,13 @@ export default function App() {
     getLocalSharedNotifications()
   );
   const [sessionNotifications, setSessionNotifications] = useState<NotificationItem[]>([]);
-  const [readNotificationIds, setReadNotificationIds] = useState<string[]>(() => {
-    try {
-      const saved = localStorage.getItem('aroos_read_notifications_v1');
-      const parsed = saved ? JSON.parse(saved) : [];
-      return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
-    } catch {
-      return [];
-    }
-  });
+  const isOnline = useOnlineStatus();
+  const [readNotificationIds, setReadNotificationIds] = useState<string[]>(() =>
+    safeReadStorageArray<string>(
+      'aroos_read_notifications_v1',
+      (id): id is string => typeof id === 'string'
+    )
+  );
 
   const buyerOrders = useMemo(() => {
     if (!userProfile.isRegistered) return [];
@@ -855,18 +830,11 @@ export default function App() {
   useEffect(() => {
     const key = getWishlistStorageKey(currentUserAccount?.id);
     if (!key) return;
-    try {
-      localStorage.setItem(key, JSON.stringify(wishlistIds));
-    } catch {}
+    safeWriteStorageJson(key, wishlistIds);
   }, [wishlistIds, currentUserAccount?.id]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(
-        getHelpfulStorageKey(currentUserAccount?.id),
-        JSON.stringify(helpfulVotedIds)
-      );
-    } catch {}
+    safeWriteStorageJson(getHelpfulStorageKey(currentUserAccount?.id), helpfulVotedIds);
   }, [helpfulVotedIds, currentUserAccount?.id]);
 
   useEffect(() => {
@@ -901,6 +869,7 @@ export default function App() {
   const [isOrdersOpen, setIsOrdersOpen] = useState<boolean>(false);
   const [hasMountedOrders, setHasMountedOrders] = useState<boolean>(false);
   const [isUserAuthOpen, setIsUserAuthOpen] = useState<boolean>(false);
+  const [hasMountedUserAuth, setHasMountedUserAuth] = useState<boolean>(false);
   const [isProfileSettingsOpen, setIsProfileSettingsOpen] = useState<boolean>(false);
   const [hasMountedProfileSettings, setHasMountedProfileSettings] = useState<boolean>(false);
   const [isSellerDirectoryOpen, setIsSellerDirectoryOpen] = useState<boolean>(false);
@@ -922,6 +891,9 @@ export default function App() {
   useEffect(() => {
     if (isOrdersOpen) setHasMountedOrders(true);
   }, [isOrdersOpen]);
+  useEffect(() => {
+    if (isUserAuthOpen) setHasMountedUserAuth(true);
+  }, [isUserAuthOpen]);
   useEffect(() => {
     if (isProfileSettingsOpen) setHasMountedProfileSettings(true);
   }, [isProfileSettingsOpen]);
@@ -1017,9 +989,7 @@ export default function App() {
   // Sync products to localStorage (debounced to keep typing/transitions smooth on mobile)
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      try {
-        localStorage.setItem('nura_products', JSON.stringify(products));
-      } catch {}
+      safeWriteStorageJson('nura_products', products);
     }, 350);
     return () => window.clearTimeout(timer);
   }, [products]);
@@ -1027,9 +997,7 @@ export default function App() {
   // Sync reviews to localStorage (debounced)
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      try {
-        localStorage.setItem('nura_reviews', JSON.stringify(reviews));
-      } catch {}
+      safeWriteStorageJson('nura_reviews', reviews);
     }, 350);
     return () => window.clearTimeout(timer);
   }, [reviews]);
@@ -1038,16 +1006,22 @@ export default function App() {
 
   // Real-time Cloud Firestore subscription for active seller catalogs & reviews
   useEffect(() => {
-    const unsubProducts = subscribeToLiveProducts((liveList) => {
-      setProducts((prev) => {
-        const prevKeys = prev.map((p) => `${p.id}:${p.price}:${p.listingStatus}:${p.isActive !== false}`).join('|');
-        const nextKeys = liveList.map((p) => `${p.id}:${p.price}:${p.listingStatus}:${p.isActive !== false}`).join('|');
-        if (prevKeys === nextKeys) {
-          return prev;
-        }
-        return liveList;
-      });
-    });
+    const unsubProducts = subscribeToLiveProducts(
+      (liveList) => {
+        setIsInitialProductsLoading(false);
+        setProducts((prev) => {
+          const prevKeys = prev.map((p) => `${p.id}:${p.price}:${p.listingStatus}:${p.isActive !== false}`).join('|');
+          const nextKeys = liveList.map((p) => `${p.id}:${p.price}:${p.listingStatus}:${p.isActive !== false}`).join('|');
+          if (prevKeys === nextKeys) {
+            return prev;
+          }
+          return liveList;
+        });
+      },
+      () => {
+        setIsInitialProductsLoading(false);
+      }
+    );
     const unsubReviews = subscribeToLiveReviews((liveReviews) => {
       setReviews(liveReviews);
     });
@@ -1195,12 +1169,15 @@ export default function App() {
       return;
     }
 
-    void checkChatSessionStatus().then((ok) => {
-      if (!ok && auth.currentUser) {
-        void establishFirebaseChatSession({
-          name: activeProfile.name,
-          brandName: activeProfile.brandName,
-        });
+    void checkChatSessionStatus().then(async (ok) => {
+      if (!ok) {
+        const { getCurrentFirebaseUser } = await import('./lib/firebaseAuth');
+        if (getCurrentFirebaseUser()) {
+          void establishFirebaseChatSession({
+            name: activeProfile.name,
+            brandName: activeProfile.brandName,
+          });
+        }
       }
     });
 
@@ -1578,7 +1555,9 @@ export default function App() {
       void updateUserPresence(currentUserAccount.id, false);
     }
     void clearChatSession();
-    void logOut().catch(() => {});
+    void import('./lib/firebaseAuth')
+      .then(({ logOut }) => logOut())
+      .catch(() => {});
     currentUserAccountRef.current = null;
     setCurrentUserAccountState(null);
     setCurrentUserAccount(null);
@@ -1741,9 +1720,8 @@ export default function App() {
   const persistBuyerSocialFieldsRef = useRef(persistBuyerSocialFields);
   persistBuyerSocialFieldsRef.current = persistBuyerSocialFields;
 
-  // Complete standalone mobile Google signInWithRedirect return on app load
+  // Complete standalone mobile Google signInWithRedirect return on app load without loading Auth SDK for normal browsing
   useEffect(() => {
-    let active = true;
     const hadRedirectFlag = (() => {
       try {
         return sessionStorage.getItem(GOOGLE_REDIRECT_PENDING_KEY) === '1';
@@ -1752,68 +1730,80 @@ export default function App() {
       }
     })();
 
-    void getGoogleRedirectResult()
-      .then(async (cred) => {
+    if (!hadRedirectFlag) {
+      return;
+    }
+
+    let active = true;
+
+    void import('./lib/firebaseAuth')
+      .then(async ({ formatGoogleAuthError, getFirebaseAuth, getGoogleRedirectResult }) => {
         try {
-          sessionStorage.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
-        } catch {}
-        if (!active) return;
-
-        let fbUser = cred?.user || null;
-        if (!fbUser && hadRedirectFlag) {
+          const cred = await getGoogleRedirectResult();
           try {
-            await auth.authStateReady();
-            if (auth.currentUser && !auth.currentUser.isAnonymous && auth.currentUser.email) {
-              fbUser = auth.currentUser;
-            }
+            sessionStorage.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
           } catch {}
-        }
+          if (!active) return;
 
-        if (!active) return;
-        if (!fbUser) {
-          if (hadRedirectFlag) {
+          let fbUser = cred?.user || null;
+          if (!fbUser) {
+            try {
+              const authInstance = getFirebaseAuth();
+              await authInstance.authStateReady();
+              if (
+                authInstance.currentUser &&
+                !authInstance.currentUser.isAnonymous &&
+                authInstance.currentUser.email
+              ) {
+                fbUser = authInstance.currentUser;
+              }
+            } catch {}
+          }
+
+          if (!active) return;
+          if (!fbUser) {
             triggerToastRef.current(
               'Sesi Google Terblokir Browser',
               'Browser memblokir penyimpanan sesi redirect Google. Aktifkan cookie untuk login atau masuk dengan Email & Kata Sandi.',
               'system',
               false
             );
+            return;
           }
-          return;
-        }
 
-        const result = await completeGoogleUserSignIn(fbUser);
-        if (!active) return;
-        if (result.status === 'blocked') {
-          triggerToastRef.current(
-            'Akun Diblokir',
-            `Akun Anda diblokir oleh admin${result.reason ? `: ${result.reason}` : '.'}`,
-            'system',
-            false
-          );
-          return;
+          const result = await completeGoogleUserSignIn(fbUser);
+          if (!active) return;
+          if (result.status === 'blocked') {
+            triggerToastRef.current(
+              'Akun Diblokir',
+              `Akun Anda diblokir oleh admin${result.reason ? `: ${result.reason}` : '.'}`,
+              'system',
+              false
+            );
+            return;
+          }
+          if (result.status === 'banned') {
+            triggerToastRef.current(
+              'Akun Dibanned',
+              `Akun Anda dibanned permanen${result.reason ? `: ${result.reason}` : '.'}`,
+              'system',
+              false
+            );
+            return;
+          }
+          handleAuthSuccessRef.current(result.account);
+        } catch (err) {
+          try {
+            sessionStorage.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
+          } catch {}
+          if (!active) return;
+          const formatted = formatGoogleAuthError(err);
+          if (!formatted.isCancelled) {
+            triggerToastRef.current('Gagal Masuk dengan Google', formatted.message, 'system', false);
+          }
         }
-        if (result.status === 'banned') {
-          triggerToastRef.current(
-            'Akun Dibanned',
-            `Akun Anda dibanned permanen${result.reason ? `: ${result.reason}` : '.'}`,
-            'system',
-            false
-          );
-          return;
-        }
-        handleAuthSuccessRef.current(result.account);
       })
-      .catch((err) => {
-        try {
-          sessionStorage.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
-        } catch {}
-        if (!active) return;
-        const formatted = formatGoogleAuthError(err);
-        if (!formatted.isCancelled && hadRedirectFlag) {
-          triggerToastRef.current('Gagal Masuk dengan Google', formatted.message, 'system', false);
-        }
-      });
+      .catch(() => {});
 
     return () => {
       active = false;
@@ -3516,7 +3506,7 @@ export default function App() {
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: -16, scale: 0.96 }}
               transition={{ duration: 0.2, ease: 'easeOut' }}
-              className="fixed top-4 right-4 z-[80] max-w-sm w-full bg-white/95 backdrop-blur-md rounded-2xl shadow-2xl border border-neutral-200 p-3.5"
+              className="fixed top-[max(1rem,env(safe-area-inset-top))] left-4 right-4 sm:left-auto sm:right-4 z-[80] max-w-sm w-[calc(100%-2rem)] sm:w-full mx-auto sm:mx-0 bg-white/95 backdrop-blur-md rounded-2xl shadow-2xl border border-neutral-200 p-3.5"
             >
               <div className="flex items-start justify-between gap-2">
                 <div>
@@ -3586,30 +3576,6 @@ export default function App() {
         isChatOpen ? 'h-[100dvh] overflow-hidden' : 'min-h-screen'
       } flex flex-col bg-[#fafafa] text-neutral-900 antialiased selection:bg-neutral-800 selection:text-white relative`}
     >
-      <AnimatePresence>
-        {isSplashLoading && (
-          <motion.div
-            key="aroos-splash"
-            initial={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.6, ease: [0.22, 1, 0.36, 1] }}
-            className="fixed inset-0 z-[300] bg-white flex flex-col items-center justify-center p-4 select-none"
-          >
-            <motion.div
-              initial={{ scale: 0.92, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
-              className="flex flex-col items-center gap-2.5"
-            >
-              <span className="text-3xl sm:text-4xl font-black tracking-[-0.05em] uppercase text-neutral-900 font-sans">
-                AROOS
-              </span>
-              <div className="w-8 h-0.5 bg-neutral-900/15 rounded-full animate-pulse" />
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
       {/* Universal Top Navigation */}
       <Navbar
         activeMode={activeMode}
@@ -3657,7 +3623,7 @@ export default function App() {
                 setActiveToast(null);
               }
             }}
-            className={`fixed bottom-20 sm:bottom-auto sm:top-20 left-4 right-4 sm:left-auto sm:right-6 w-[calc(100%-2rem)] sm:w-full max-w-sm mx-auto sm:mx-0 z-50 bg-white/95 backdrop-blur-md rounded-2xl shadow-2xl border border-neutral-200/90 p-3.5 sm:p-4 overflow-hidden ${
+            className={`fixed bottom-[max(4.75rem,calc(env(safe-area-inset-bottom)+3.75rem))] sm:bottom-auto sm:top-[max(5rem,calc(env(safe-area-inset-top)+4rem))] left-4 right-4 sm:left-auto sm:right-6 w-[calc(100%-2rem)] sm:w-full max-w-sm mx-auto sm:mx-0 z-50 bg-white/95 backdrop-blur-md rounded-2xl shadow-2xl border border-neutral-200/90 p-3.5 sm:p-4 overflow-hidden ${
               activeToast.onClick ? 'cursor-pointer hover:border-neutral-300 transition-colors' : ''
             }`}
           >
@@ -4114,7 +4080,7 @@ export default function App() {
                                           <button
                                             type="button"
                                             onClick={clearRecentSearches}
-                                            className="text-[11px] text-neutral-400 hover:text-neutral-700 underline underline-offset-2 cursor-pointer"
+                                            className="text-[11px] text-neutral-600 hover:text-neutral-900 underline underline-offset-2 cursor-pointer"
                                           >
                                             Hapus
                                           </button>
@@ -4122,7 +4088,7 @@ export default function App() {
                                             <button
                                               type="button"
                                               onClick={() => setIsCatalogSearchFocused(false)}
-                                              className="p-1 text-neutral-400 hover:text-neutral-700 rounded-lg hover:bg-neutral-100 transition-colors cursor-pointer"
+                                              className="p-1 text-neutral-500 hover:text-neutral-900 rounded-lg hover:bg-neutral-100 transition-colors cursor-pointer"
                                               aria-label="Tutup Pencarian Terakhir"
                                             >
                                               <X className="w-3.5 h-3.5" />
@@ -4150,7 +4116,7 @@ export default function App() {
                                               type="button"
                                               onClick={() => removeRecentSearch(term)}
                                               aria-label={`Hapus riwayat ${term}`}
-                                              className="pr-2 pl-0.5 py-1 text-neutral-400 hover:text-neutral-700 cursor-pointer"
+                                              className="pr-2 pl-0.5 py-1 text-neutral-500 hover:text-neutral-900 cursor-pointer"
                                             >
                                               <X className="w-3 h-3" />
                                             </button>
@@ -4175,11 +4141,11 @@ export default function App() {
                                     <div className={`space-y-2 ${showRecentSection ? 'pt-2.5 border-t border-neutral-100' : ''}`}>
                                       <div className="flex items-center justify-between gap-2">
                                         <div className="flex items-center gap-1.5">
-                                          <Clock className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
+                                          <Clock className="w-3.5 h-3.5 text-neutral-600 shrink-0" />
                                           <h2 className="text-xs font-bold text-neutral-800 tracking-tight">
                                             Terakhir Dilihat
                                           </h2>
-                                          <span className="text-[11px] text-neutral-400 tabular-nums">
+                                          <span className="text-[11px] text-neutral-600 tabular-nums">
                                             ({recentlyViewedProducts.length})
                                           </span>
                                         </div>
@@ -4190,14 +4156,14 @@ export default function App() {
                                               setRecentlyViewedIds([]);
                                               setIsCatalogSearchFocused(false);
                                             }}
-                                            className="text-[11px] text-neutral-400 hover:text-neutral-700 underline underline-offset-2 cursor-pointer"
+                                            className="text-[11px] text-neutral-600 hover:text-neutral-900 underline underline-offset-2 cursor-pointer"
                                           >
                                             Hapus riwayat
                                           </button>
                                           <button
                                             type="button"
                                             onClick={() => setIsCatalogSearchFocused(false)}
-                                            className="p-1 text-neutral-400 hover:text-neutral-700 rounded-lg hover:bg-neutral-100 transition-colors cursor-pointer"
+                                            className="p-1 text-neutral-500 hover:text-neutral-900 rounded-lg hover:bg-neutral-100 transition-colors cursor-pointer"
                                             aria-label="Tutup Terakhir Dilihat"
                                           >
                                             <X className="w-3.5 h-3.5" />
@@ -4252,36 +4218,68 @@ export default function App() {
                   );
                 })()}
 
-                {filteredCatalog.length === 0 ? (
+                {isInitialProductsLoading && products.length === 0 ? (
+                  <div
+                    aria-busy="true"
+                    aria-label="Memuat katalog produk"
+                    className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-x-3 sm:gap-x-5 lg:gap-x-6 gap-y-6 sm:gap-y-8 lg:gap-y-10"
+                  >
+                    {Array.from({ length: 12 }).map((_, idx) => (
+                      <div key={`catalog-skeleton-${idx}`} className="flex flex-col w-full animate-pulse">
+                        <div className="flex items-center gap-2 sm:gap-2.5 mb-1.5 sm:mb-2 py-0.5">
+                          <div className="w-6 h-6 sm:w-8 sm:h-8 rounded-full bg-neutral-200 shrink-0" />
+                          <div className="flex-1 min-w-0 space-y-1">
+                            <div className="h-3 w-24 bg-neutral-200 rounded" />
+                            <div className="h-2.5 w-14 bg-neutral-100 rounded" />
+                          </div>
+                        </div>
+                        <div className="aspect-[4/5] w-full bg-neutral-200/80 rounded-xl sm:rounded-2xl mb-2 sm:mb-2.5" />
+                        <div className="space-y-1.5 px-0.5">
+                          <div className="h-3.5 w-11/12 bg-neutral-200 rounded" />
+                          <div className="h-3.5 w-3/5 bg-neutral-200 rounded" />
+                          <div className="h-4 w-24 bg-neutral-200 rounded mt-1" />
+                          <div className="h-3 w-28 bg-neutral-100 rounded" />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : filteredCatalog.length === 0 ? (
                   (() => {
+                    const isOfflineEmpty = !isOnline && products.length === 0;
                     const isCatalogTrulyEmpty =
                       !isWishlistOnly &&
                       !isFollowingOnly &&
                       products.every((p) => p.isActive === false);
                     return (
-                      <div className="p-12 text-center bg-white rounded-3xl border border-neutral-200/80 space-y-3">
+                      <div className="p-10 sm:p-12 text-center bg-white rounded-3xl border border-neutral-200/80 space-y-3">
                         <ShoppingBag className="w-10 h-10 text-neutral-300 mx-auto" />
                         <p className="text-sm font-semibold text-neutral-800">
-                          {isWishlistOnly
-                            ? 'Belum ada pakaian di daftar impian (Wishlist) Anda'
-                            : isFollowingOnly
-                              ? 'Belum ada listing dari lapak yang Anda ikuti'
-                              : isCatalogTrulyEmpty
-                                ? 'Belum ada barang di katalog'
-                                : 'Tidak ada produk yang cocok dengan pencarian Anda'}
+                          {isOfflineEmpty
+                            ? 'Koneksi Terputus'
+                            : isWishlistOnly
+                              ? 'Belum ada pakaian di daftar impian (Wishlist) Anda'
+                              : isFollowingOnly
+                                ? 'Belum ada listing dari lapak yang Anda ikuti'
+                                : isCatalogTrulyEmpty
+                                  ? 'Belum ada barang di katalog'
+                                  : 'Tidak ada produk yang cocok dengan pencarian Anda'}
                         </p>
                         <p className="text-xs text-neutral-500 max-w-sm mx-auto">
-                          {isWishlistOnly
-                            ? 'Ketuk ikon hati pada produk apa pun untuk menyimpannya ke wishlist Anda.'
-                            : isFollowingOnly
-                              ? 'Jelajahi toko & pengguna lain dan ikuti lapak favorit Anda untuk melihat koleksinya di sini.'
-                              : isCatalogTrulyEmpty
-                                ? 'Mulai jual pakaian atau item kurasi Anda sekarang agar tampil di katalog AROOS.'
-                                : 'Coba ubah kata kunci pencarian atau atur ulang filter kategori, ukuran, harga, kondisi, dan kota.'}
+                          {isOfflineEmpty
+                            ? 'Periksa koneksi internet Anda lalu muat ulang katalog AROOS.'
+                            : isWishlistOnly
+                              ? 'Ketuk ikon hati pada produk apa pun untuk menyimpannya ke wishlist Anda.'
+                              : isFollowingOnly
+                                ? 'Jelajahi toko & pengguna lain dan ikuti lapak favorit Anda untuk melihat koleksinya di sini.'
+                                : isCatalogTrulyEmpty
+                                  ? 'Mulai jual pakaian atau item kurasi Anda sekarang agar tampil di katalog AROOS.'
+                                  : 'Coba ubah kata kunci pencarian atau atur ulang filter kategori, ukuran, harga, kondisi, dan kota.'}
                         </p>
                         <button
                           onClick={() => {
-                            if (isWishlistOnly) {
+                            if (isOfflineEmpty) {
+                              window.location.reload();
+                            } else if (isWishlistOnly) {
                               setIsWishlistOnly(false);
                             } else if (isFollowingOnly) {
                               setIsFollowingOnly(false);
@@ -4294,11 +4292,13 @@ export default function App() {
                           }}
                           className="px-5 py-2.5 bg-neutral-900 text-white text-xs font-semibold rounded-full hover:bg-black transition-all duration-200 active:scale-[0.96] cursor-pointer"
                         >
-                          {isWishlistOnly || isFollowingOnly
-                            ? 'Lihat Semua Katalog'
-                            : isCatalogTrulyEmpty
-                              ? '+ Jual Barang'
-                              : 'Reset Pencarian & Filter'}
+                          {isOfflineEmpty
+                            ? 'Muat Ulang'
+                            : isWishlistOnly || isFollowingOnly
+                              ? 'Lihat Semua Katalog'
+                              : isCatalogTrulyEmpty
+                                ? '+ Jual Barang'
+                                : 'Reset Pencarian & Filter'}
                         </button>
                       </div>
                     );
@@ -4351,7 +4351,7 @@ export default function App() {
             >
               <Suspense
                 fallback={
-                  <div className="max-w-[1840px] mx-auto px-4 py-12 text-center text-xs text-neutral-400">
+                  <div className="max-w-[1840px] mx-auto px-4 py-12 text-center text-xs text-neutral-600">
                     Memuat studio lapak...
                   </div>
                 }
@@ -4498,27 +4498,31 @@ export default function App() {
         </AnimatePresence>
       </Suspense>
 
-      {/* Unified User Auth Modal (Single Login & Register) */}
-      <UserAuthModal
-        isOpen={isUserAuthOpen}
-        onClose={() => {
-          setIsUserAuthOpen(false);
-          setPendingAuthIntent(null);
-        }}
-        initialMode={authMode}
-        onSuccess={handleAuthSuccess}
-        onAdminSuccess={(sess) => {
-          setIsUserAuthOpen(false);
-          setPendingAuthIntent(null);
-          handleSetAdminSession({
-            token: sess.token,
-            expiresAt: sess.expiresAt,
-            name: 'Superadmin',
-          });
-          triggerToast('Superadmin Aktif', 'Selamat datang di panel Superadmin AROOS.', 'system', false);
-        }}
-        onGoHome={handleGoHome}
-      />
+      {/* Unified User Auth Modal (Single Login & Register, code-split on demand) */}
+      {hasMountedUserAuth && (
+        <Suspense fallback={null}>
+          <UserAuthModal
+            isOpen={isUserAuthOpen}
+            onClose={() => {
+              setIsUserAuthOpen(false);
+              setPendingAuthIntent(null);
+            }}
+            initialMode={authMode}
+            onSuccess={handleAuthSuccess}
+            onAdminSuccess={(sess) => {
+              setIsUserAuthOpen(false);
+              setPendingAuthIntent(null);
+              handleSetAdminSession({
+                token: sess.token,
+                expiresAt: sess.expiresAt,
+                name: 'Superadmin',
+              });
+              triggerToast('Superadmin Aktif', 'Selamat datang di panel Superadmin AROOS.', 'system', false);
+            }}
+            onGoHome={handleGoHome}
+          />
+        </Suspense>
+      )}
 
       {/* Search & Browse Other Users / Stores Directory Modal */}
       {hasMountedSellerDirectory && (
@@ -4771,12 +4775,15 @@ export default function App() {
             >
               AROOS
             </button>
-            <span className="text-neutral-400 text-[11px]">
+            <span className="text-neutral-600 text-[11px] font-medium">
               © 2026 AROOS Indonesia.
             </span>
           </div>
         </footer>
       )}
+
+      {/* Offline Fallback Banner */}
+      <OfflineIndicator />
 
     </div>
     </ErrorBoundary>
