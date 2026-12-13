@@ -7,7 +7,6 @@ import {
 } from 'lucide-react';
 import { NotificationItem, UserProfile } from '../types';
 import { useConfirm } from './ConfirmDialogContext';
-import { PWAInstallButton } from './PWAInstallButton';
 import { AROOS_DROPDOWN_TRANSITION, AROOS_DROPDOWN_VARIANTS } from '../utils/motionPresets';
 
 interface NavbarProps {
@@ -102,7 +101,6 @@ export const Navbar: React.FC<NavbarProps> = ({
 
             {/* Right Action Zone */}
             <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-              <PWAInstallButton />
               
               {/* High-contrast Solid Dark Neutral Sell Button */}
               <button

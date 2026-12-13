@@ -128,6 +128,7 @@ export async function compressImageForUpload(
       [Math.min(initialDim, 740), Math.min(initialQuality, 0.68)],
       [Math.min(initialDim, 580), Math.min(initialQuality, 0.56)],
       [Math.min(initialDim, 440), Math.min(initialQuality, 0.46)],
+      [320, 0.38],
     ];
 
     let result = '';
@@ -138,13 +139,11 @@ export async function compressImageForUpload(
       }
     }
 
-    if (result.length <= maxDataUrlLength) {
+    if (result) {
       return result;
     }
 
-    throw new Error(
-      'Ukuran foto masih terlalu besar setelah kompresi. Gunakan foto lain yang lebih ringan.'
-    );
+    throw new Error('Gagal memproses gambar. Coba pilih foto lain.');
   } finally {
     decoded.cleanup();
   }
@@ -259,7 +258,12 @@ export async function compressImageToWebPDataUrl(
       [Math.min(maxWidth, 920), Math.min(initialQuality, 0.8)],
       [Math.min(maxWidth, 760), Math.min(initialQuality, 0.72)],
       [Math.min(maxWidth, 600), Math.min(initialQuality, 0.62)],
+      [480, 0.52],
+      [360, 0.42],
+      [280, 0.35],
     ];
+
+    let lastValidDataUrl = '';
 
     for (const [targetMaxW, q] of passes) {
       const safeW = Math.max(1, decoded.width);
@@ -273,7 +277,7 @@ export async function compressImageToWebPDataUrl(
       canvas.height = targetHeight;
       const ctx = canvas.getContext('2d');
       if (!ctx) {
-        throw new Error('Browser gagal memproses gambar.');
+        continue;
       }
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, targetWidth, targetHeight);
@@ -286,12 +290,17 @@ export async function compressImageToWebPDataUrl(
       if (!blob) continue;
 
       const dataUrl = await blobToDataUrl(blob);
+      lastValidDataUrl = dataUrl;
       if (dataUrl.length <= maxDataUrlLength) {
         return dataUrl;
       }
     }
 
-    throw new Error('Ukuran foto masih terlalu besar. Pilih foto lain yang lebih ringan.');
+    if (lastValidDataUrl) {
+      return lastValidDataUrl;
+    }
+
+    throw new Error('Gagal memproses gambar. Coba pilih foto lain.');
   } finally {
     decoded.cleanup();
   }
