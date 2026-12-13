@@ -522,29 +522,34 @@ export function getStoreFollowingList(params: {
 
   const userById = new Map(users.map((u) => [u.id, u]));
 
-  return rawList.map((rawKey) => {
-    const key = normalizeFollowingEntryKey(rawKey);
-    const idPart = key.startsWith('id:') ? key.slice(3) : undefined;
-    const seller = sellerByKey.get(key) || sellerByNameKey.get(key);
-    const userRec = idPart ? userById.get(idPart) : undefined;
-    const displayStoreName =
-      seller?.brandName ||
-      userRec?.sellerProfile?.brandName ||
-      userRec?.name ||
-      (idPart ? 'Lapak Terdaftar' : key);
-    const ownerName = seller?.ownerName || userRec?.name || displayStoreName;
-    return {
-      id: seller?.sellerId || userRec?.id || `following-${key}`,
-      sellerId: seller?.sellerId || userRec?.id,
-      displayName: ownerName,
-      handle: toHandle(ownerName),
-      city: seller?.city || userRec?.sellerProfile?.brandCity || userRec?.buyerProfile?.city || 'Indonesia',
-      avatarUrl: seller?.avatarUrl || userRec?.avatarUrl,
-      storeName: displayStoreName,
-      isVerified: Boolean(seller?.verified ?? userRec?.sellerProfile?.verifiedBrand),
-      followedAtLabel: 'Diikuti',
-    };
-  });
+  return rawList
+    .map((rawKey) => {
+      const key = normalizeFollowingEntryKey(rawKey);
+      const idPart = key.startsWith('id:') ? key.slice(3) : undefined;
+      const seller = sellerByKey.get(key) || sellerByNameKey.get(key);
+      const userRec = idPart ? userById.get(idPart) : undefined;
+      if (!seller && !userRec) {
+        return null;
+      }
+      const displayStoreName =
+        seller?.brandName ||
+        userRec?.sellerProfile?.brandName ||
+        userRec?.name ||
+        key;
+      const ownerName = seller?.ownerName || userRec?.name || displayStoreName;
+      return {
+        id: seller?.sellerId || userRec?.id || `following-${key}`,
+        sellerId: seller?.sellerId || userRec?.id,
+        displayName: ownerName,
+        handle: toHandle(ownerName),
+        city: seller?.city || userRec?.sellerProfile?.brandCity || userRec?.buyerProfile?.city || 'Indonesia',
+        avatarUrl: seller?.avatarUrl || userRec?.avatarUrl,
+        storeName: displayStoreName,
+        isVerified: Boolean(seller?.verified ?? userRec?.sellerProfile?.verifiedBrand),
+        followedAtLabel: 'Diikuti',
+      } as StoreFollower;
+    })
+    .filter((item): item is StoreFollower => item !== null);
 }
 
 export async function copyTextToClipboard(text: string): Promise<boolean> {

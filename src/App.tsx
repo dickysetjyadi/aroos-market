@@ -29,6 +29,7 @@ import { completeGoogleUserSignIn, saveUserToFirestore, subscribeToCurrentUserAc
 import { isProductOwnedByUser, isStoreOwnedByUser } from './utils/ownership';
 import { safeReadStorageArray, safeWriteStorageJson } from './utils/safeStorage';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { PWAInstallFooterButton } from './components/PWAInstallFooterButton';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import {
   buildSellerDirectory,
@@ -542,7 +543,8 @@ export default function App() {
   // Social Follow & Recently Viewed States
   const [followingStores, setFollowingStores] = useState<string[]>(() => {
     const remote = currentUserAccount?.buyerProfile?.followingStores;
-    return Array.isArray(remote) ? remote : loadFollowingStores(currentUserAccount?.id);
+    const raw = Array.isArray(remote) ? remote : loadFollowingStores(currentUserAccount?.id);
+    return raw.filter((k) => typeof k === 'string' && !k.toLowerCase().includes('lapakterdaftar'));
   });
   const [isFollowingOnly, setIsFollowingOnly] = useState<boolean>(false);
   const [recentlyViewedIds, setRecentlyViewedIds] = useState<string[]>(() => {
@@ -4767,14 +4769,17 @@ export default function App() {
       {!isChatOpen && (
         <footer className="bg-white border-t border-neutral-200 mt-auto py-2.5 pb-16 md:py-4 md:pb-5">
           <div className="w-full max-w-[1840px] mx-auto px-3.5 sm:px-6 lg:px-8 xl:px-10 flex items-center justify-between gap-3 text-xs text-neutral-500">
-            <button
-              type="button"
-              onClick={handleGoHome}
-              className="font-black text-[#6e6e6e] hover:text-neutral-900 transition-colors tracking-[-0.05em] text-sm sm:text-base uppercase font-sans cursor-pointer active:scale-95"
-              aria-label="AROOS Homepage"
-            >
-              AROOS
-            </button>
+            <div className="flex items-center gap-4">
+              <button
+                type="button"
+                onClick={handleGoHome}
+                className="font-black text-[#6e6e6e] hover:text-neutral-900 transition-colors tracking-[-0.05em] text-sm sm:text-base uppercase font-sans cursor-pointer active:scale-95"
+                aria-label="AROOS Homepage"
+              >
+                AROOS
+              </button>
+              <PWAInstallFooterButton />
+            </div>
             <span className="text-neutral-600 text-[11px] font-medium">
               © 2026 AROOS Indonesia.
             </span>
