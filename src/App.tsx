@@ -243,6 +243,7 @@ function buildSavedSearchLabel(input: {
 
 import { 
   subscribeToLiveProducts, 
+  refreshLiveProducts,
   saveProductToFirestore, 
   toggleProductActiveStatus, 
   deleteProductFromFirestore, 
@@ -1053,7 +1054,7 @@ export default function App() {
       currentUserAccount.id,
       (remoteAccount, meta) => {
         if (!remoteAccount) {
-          if (meta && !meta.exists && !meta.fromCache) {
+          if (!isFirestoreQuotaExhausted() && meta && !meta.exists && !meta.fromCache) {
             handleLogout();
             triggerToast(
               'Sesi Akun Tidak Ditemukan',
@@ -4277,31 +4278,48 @@ export default function App() {
                                   ? 'Mulai jual pakaian atau item kurasi Anda sekarang agar tampil di katalog AROOS.'
                                   : 'Coba ubah kata kunci pencarian atau atur ulang filter kategori, ukuran, harga, kondisi, dan kota.'}
                         </p>
-                        <button
-                          onClick={() => {
-                            if (isOfflineEmpty) {
-                              window.location.reload();
-                            } else if (isWishlistOnly) {
-                              setIsWishlistOnly(false);
-                            } else if (isFollowingOnly) {
-                              setIsFollowingOnly(false);
-                            } else if (isCatalogTrulyEmpty) {
-                              handleOpenSellFlow();
-                            } else {
-                              setCatalogSearch('');
-                              handleResetCatalogFilters();
-                            }
-                          }}
-                          className="px-5 py-2.5 bg-neutral-900 text-white text-xs font-semibold rounded-full hover:bg-black transition-all duration-200 active:scale-[0.96] cursor-pointer"
-                        >
-                          {isOfflineEmpty
-                            ? 'Muat Ulang'
-                            : isWishlistOnly || isFollowingOnly
-                              ? 'Lihat Semua Katalog'
-                              : isCatalogTrulyEmpty
-                                ? '+ Jual Barang'
-                                : 'Reset Pencarian & Filter'}
-                        </button>
+                        <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                          {isCatalogTrulyEmpty && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsInitialProductsLoading(true);
+                                void refreshLiveProducts(true)
+                                  .then((list) => setProducts(list))
+                                  .catch(() => {})
+                                  .finally(() => setIsInitialProductsLoading(false));
+                              }}
+                              className="px-5 py-2.5 bg-white hover:bg-neutral-50 text-neutral-800 border border-neutral-300 text-xs font-semibold rounded-full transition-all duration-200 active:scale-[0.96] cursor-pointer"
+                            >
+                              Segarkan Katalog
+                            </button>
+                          )}
+                          <button
+                            onClick={() => {
+                              if (isOfflineEmpty) {
+                                window.location.reload();
+                              } else if (isWishlistOnly) {
+                                setIsWishlistOnly(false);
+                              } else if (isFollowingOnly) {
+                                setIsFollowingOnly(false);
+                              } else if (isCatalogTrulyEmpty) {
+                                handleOpenSellFlow();
+                              } else {
+                                setCatalogSearch('');
+                                handleResetCatalogFilters();
+                              }
+                            }}
+                            className="px-5 py-2.5 bg-neutral-900 text-white text-xs font-semibold rounded-full hover:bg-black transition-all duration-200 active:scale-[0.96] cursor-pointer"
+                          >
+                            {isOfflineEmpty
+                              ? 'Muat Ulang'
+                              : isWishlistOnly || isFollowingOnly
+                                ? 'Lihat Semua Katalog'
+                                : isCatalogTrulyEmpty
+                                  ? '+ Jual Barang'
+                                  : 'Reset Pencarian & Filter'}
+                          </button>
+                        </div>
                       </div>
                     );
                   })()

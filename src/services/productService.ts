@@ -2,11 +2,11 @@ import {
   collection,
   doc,
   getDoc,
-  onSnapshot,
-  runTransaction,
-  query,
-  where,
   getDocs,
+  limit,
+  query,
+  runTransaction,
+  where,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { Product } from '../types';
@@ -15,9 +15,10 @@ import {
   firestoreDeleteDoc,
   firestoreSetDoc,
   firestoreUpdateDoc,
+  handleFirestoreQuotaError,
+  handleFirestoreWriteError,
   isFirestoreQuotaExhausted,
   safeFirestoreWrite,
-  handleFirestoreWriteError,
 } from '../utils/firestoreGuard';
 import { INITIAL_PRODUCTS } from '../data/mockData';
 import {
@@ -32,11 +33,20 @@ import {
   safeWriteStorageJson,
 } from '../utils/safeStorage';
 import {
+  readIndexedDbCache,
+  writeIndexedDbCache,
+} from '../utils/indexedDbCache';
+import {
   fitHdGalleryImagesToBudget,
   recompressImageDataUrlToWebP,
 } from '../utils/imageCompression';
 
 const STORAGE_KEY = 'nura_products';
+const IDB_PRODUCTS_KEY = 'aroos_products_idb_v1';
+const PRODUCTS_TTL_STORAGE_KEY = 'aroos_products_last_fetch_v1';
+const PRODUCTS_CACHE_TTL_MS = 3 * 60 * 1000;
+const PRODUCTS_QUERY_LIMIT = 80;
+const PRODUCTS_LOCAL_SYNC_EVENT = 'aroos:products-local-sync';
 const DELETED_IDS_KEY = 'nura_deleted_products';
 const DELETED_BASE_SKU = 'DELETED_BASE';
 const MAX_FIRESTORE_DOC_BYTES = 820_000;
@@ -47,6 +57,18 @@ const CATALOG_THUMBNAIL_QUALITY = 0.8;
 const MAX_CATALOG_CAROUSEL_THUMBS = 3;
 
 const hdGalleryMemoryCache = new Map<string, string[]>();
+let inMemoryProductsCache: Product[] | null = null;
+let lastProductsFetchAt = 0;
+let inFlightProductsFetch: Promise<Product[]> | null = null;
+
+try {
+  if (typeof sessionStorage !== 'undefined') {
+    const rawTs = Number(sessionStorage.getItem(PRODUCTS_TTL_STORAGE_KEY) || '0');
+    if (Number.isFinite(rawTs) && rawTs > 0) {
+      lastProductsFetchAt = rawTs;
+    }
+  }
+} catch {}
 
 export interface ProductHdGalleryDoc {
   productId: string;
@@ -188,6 +210,9 @@ function isTestOrDiagnosticProduct(product: Product): boolean {
  * Get locally cached products for initial optimistic paint or offline fallback
  */
 export function getLocalProducts(): Product[] {
+  if (inMemoryProductsCache && inMemoryProductsCache.length > 0) {
+    return inMemoryProductsCache;
+  }
   const parsed = safeReadStorageArray<Product>(
     STORAGE_KEY,
     (p): p is Product =>
@@ -195,17 +220,63 @@ export function getLocalProducts(): Product[] {
   );
   if (parsed.length > 0) {
     const merged = mergeWithBaseCatalog(parsed);
-    saveLocalProducts(merged);
+    inMemoryProductsCache = merged;
     return merged;
   }
   return [];
 }
 
 /**
- * Save products to local storage cache
+ * Restore full catalog from IndexedDB if localStorage was empty or exceeded 5MB quota
+ */
+export async function hydrateLocalProductsFromIndexedDb(): Promise<Product[]> {
+  const idbCached = await readIndexedDbCache<Product[]>(IDB_PRODUCTS_KEY);
+  if (!Array.isArray(idbCached) || idbCached.length === 0) {
+    return getLocalProducts();
+  }
+  const valid = idbCached.filter(
+    (p): p is Product =>
+      Boolean(p && typeof p === 'object' && typeof p.id === 'string' && typeof p.name === 'string')
+  );
+  if (valid.length === 0) return getLocalProducts();
+  const merged = mergeWithBaseCatalog(valid);
+  inMemoryProductsCache = merged;
+  return merged;
+}
+
+function notifyLocalProductsUpdated(products: Product[]): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(PRODUCTS_LOCAL_SYNC_EVENT, { detail: products }));
+  }
+}
+
+/**
+ * Save products to IndexedDB (full) and localStorage (with compact fallback if >5MB)
  */
 export function saveLocalProducts(products: Product[]): void {
-  safeWriteStorageJson(STORAGE_KEY, products);
+  inMemoryProductsCache = products;
+  void writeIndexedDbCache(IDB_PRODUCTS_KEY, products);
+  notifyLocalProductsUpdated(products);
+
+  if (safeWriteStorageJson(STORAGE_KEY, products)) {
+    return;
+  }
+
+  // Fallback for 5MB localStorage limit: keep primary thumbnail & omit secondary gallery arrays
+  const compact = products.slice(0, 60).map((p) => ({
+    ...p,
+    images: p.image ? [p.image] : undefined,
+    sellerAvatar: undefined,
+  }));
+  if (!safeWriteStorageJson(STORAGE_KEY, compact)) {
+    // Ultra-compact fallback without inline base64 strings
+    const metaOnly = compact.slice(0, 30).map((p) => ({
+      ...p,
+      image: p.image?.startsWith('data:') ? '' : p.image,
+      images: undefined,
+    }));
+    safeWriteStorageJson(STORAGE_KEY, metaOnly);
+  }
 }
 
 function getUtf8ByteLength(value: unknown): number {
@@ -281,46 +352,126 @@ function mergeWithBaseCatalog(firestoreProducts: Product[]): Product[] {
   return allItems;
 }
 
+function markProductsFetchedNow(): void {
+  lastProductsFetchAt = Date.now();
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(PRODUCTS_TTL_STORAGE_KEY, String(lastProductsFetchAt));
+    }
+  } catch {}
+}
+
 /**
- * Subscribe in real-time to all products from Cloud Firestore.
- * Firestore snapshot is always authoritative so all devices/browsers see the exact same catalog.
+ * Fetch bounded catalog products from Cloud Firestore (with single-flight dedup & IndexedDB fallback).
+ */
+export async function refreshLiveProducts(force: boolean = false): Promise<Product[]> {
+  const localNow = getLocalProducts();
+  const isFresh =
+    !force &&
+    localNow.length > 0 &&
+    lastProductsFetchAt > 0 &&
+    Date.now() - lastProductsFetchAt < PRODUCTS_CACHE_TTL_MS;
+
+  if (isFresh || isFirestoreQuotaExhausted()) {
+    return localNow.length > 0 ? localNow : hydrateLocalProductsFromIndexedDb();
+  }
+
+  if (inFlightProductsFetch) {
+    return inFlightProductsFetch;
+  }
+
+  inFlightProductsFetch = (async () => {
+    try {
+      const productsQuery = query(collection(db, 'products'), limit(PRODUCTS_QUERY_LIMIT));
+      const snapshot = await getDocs(productsQuery);
+      const firestoreList: Product[] = [];
+      snapshot.forEach((docSnap) => {
+        const data = docSnap.data() as Product;
+        firestoreList.push({
+          ...data,
+          id: docSnap.id,
+        });
+      });
+
+      const merged = mergeWithBaseCatalog(firestoreList);
+      saveLocalProducts(merged);
+      markProductsFetchedNow();
+      notifyLocalProductsUpdated(merged);
+      return merged;
+    } catch (err) {
+      handleFirestoreQuotaError(err);
+      const idbFallback = await hydrateLocalProductsFromIndexedDb();
+      if (idbFallback.length > 0) {
+        notifyLocalProductsUpdated(idbFallback);
+        return idbFallback;
+      }
+      throw err;
+    } finally {
+      inFlightProductsFetch = null;
+    }
+  })();
+
+  return inFlightProductsFetch;
+}
+
+/**
+ * Subscribe to catalog products using cache-first bounded Firestore reads + IndexedDB persistence
+ * so reloads do not re-download every listing from scratch or burn daily read units.
  */
 export function subscribeToLiveProducts(
   onUpdate: (products: Product[]) => void,
   onError?: (err: Error) => void
 ): () => void {
-  try {
-    const productsCol = collection(db, 'products');
+  let active = true;
 
-    const unsubscribe = onSnapshot(
-      productsCol,
-      (snapshot) => {
-        const firestoreList: Product[] = [];
-        snapshot.forEach((docSnap) => {
-          const data = docSnap.data() as Product;
-          firestoreList.push({
-            ...data,
-            id: docSnap.id,
-          });
-        });
-
-        const merged = mergeWithBaseCatalog(firestoreList);
-        saveLocalProducts(merged);
-        onUpdate(merged);
-      },
-      (err) => {
-        console.warn('Firestore live products subscription fallback to local:', err);
-        if (onError) onError(err);
-        onUpdate(getLocalProducts());
-      }
-    );
-
-    return unsubscribe;
-  } catch (err: any) {
-    console.warn('Could not initialize snapshot listener:', err);
-    onUpdate(getLocalProducts());
-    return () => {};
+  const initialLocal = getLocalProducts();
+  if (initialLocal.length > 0) {
+    onUpdate(initialLocal);
   }
+
+  const handleLocalSync = (evt: Event) => {
+    if (!active) return;
+    const detail = (evt as CustomEvent<Product[]>).detail;
+    if (Array.isArray(detail)) {
+      onUpdate(detail);
+    } else {
+      onUpdate(getLocalProducts());
+    }
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener(PRODUCTS_LOCAL_SYNC_EVENT, handleLocalSync);
+  }
+
+  void (async () => {
+    const idbList = initialLocal.length > 0 ? initialLocal : await hydrateLocalProductsFromIndexedDb();
+    if (!active) return;
+    if (idbList.length > 0) {
+      onUpdate(idbList);
+    }
+
+    try {
+      const freshList = await refreshLiveProducts(false);
+      if (active) {
+        onUpdate(freshList);
+      }
+    } catch (err) {
+      if (!active) return;
+      console.warn('Firestore products fetch fallback to local/IndexedDB:', err);
+      const fallback = idbList.length > 0 ? idbList : getLocalProducts();
+      onUpdate(fallback);
+      if (onError) {
+        onError(err instanceof Error ? err : new Error(String(err || 'Gagal memuat katalog')));
+      }
+    }
+  })();
+
+  return () => {
+    active = false;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(PRODUCTS_LOCAL_SYNC_EVENT, handleLocalSync);
+    }
+  };
 }
 
 function stripUndefined<T extends Record<string, unknown>>(obj: T): Partial<T> {

@@ -1186,7 +1186,7 @@ export const InventoryManager: React.FC<InventoryManagerProps> = ({
                       {isProcessingPhoto ? 'Mengompres WebP & mengunggah...' : 'Unggah Foto Barang Asli'}
                     </p>
                     <p className="text-[11px] text-neutral-500 mt-0.5">
-                      Otomatis diubah ke WebP ringan · Maks. 10 foto
+                      Maks. 10 foto
                     </p>
                   </div>
                 </button>

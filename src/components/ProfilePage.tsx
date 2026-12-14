@@ -727,9 +727,6 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 <h3 className="text-sm font-bold text-neutral-900 font-mono">
                   Pengaturan Profil &amp; Alamat Pengiriman Wajib
                 </h3>
-                <p className="text-xs text-neutral-500 mt-0.5">
-                  Nomor HP, Kota/Kabupaten, Alamat Lengkap, dan Kode Pos wajib diisi secara lengkap untuk kelancaran transaksi langsung di chat.
-                </p>
               </div>
 
               {errorMessage && (

@@ -19,6 +19,7 @@ import {
   firestoreSetDoc,
   firestoreUpdateDoc,
   isFirestoreQuotaExhausted,
+  handleFirestoreQuotaError,
   handleFirestoreWriteError,
   clearFirestoreQuotaBackoff,
 } from '../utils/firestoreGuard';
@@ -569,7 +570,7 @@ export function subscribeToLiveOrders(
 ): () => void {
   try {
     const ordersCol = collection(db, 'orders');
-    let targetQuery: ReturnType<typeof query> | typeof ordersCol = ordersCol;
+    let targetQuery: ReturnType<typeof query> = query(ordersCol, limit(80));
 
     if (!scope?.isAdmin) {
       const filters: QueryFieldFilterConstraint[] = [];
@@ -594,8 +595,8 @@ export function subscribeToLiveOrders(
 
       targetQuery =
         filters.length === 1
-          ? query(ordersCol, filters[0])
-          : query(ordersCol, or(...filters));
+          ? query(ordersCol, filters[0], limit(80))
+          : query(ordersCol, or(...filters), limit(80));
     }
 
     return onSnapshot(
@@ -619,6 +620,7 @@ export function subscribeToLiveOrders(
         onUpdate(sorted);
       },
       (error) => {
+        handleFirestoreQuotaError(error);
         try {
           handleFirestoreError(error, OperationType.LIST, 'orders');
         } catch (wrappedErr) {
@@ -680,7 +682,7 @@ export function subscribeToLiveNotifications(
 ): () => void {
   try {
     const notifsCol = collection(db, 'notifications');
-    let targetQuery: ReturnType<typeof query> | typeof notifsCol = notifsCol;
+    let targetQuery: ReturnType<typeof query> = query(notifsCol, limit(80));
 
     if (!scope?.isAdmin) {
       const filters: QueryFieldFilterConstraint[] = [];
@@ -701,8 +703,8 @@ export function subscribeToLiveNotifications(
 
       targetQuery =
         filters.length === 1
-          ? query(notifsCol, filters[0])
-          : query(notifsCol, or(...filters));
+          ? query(notifsCol, filters[0], limit(80))
+          : query(notifsCol, or(...filters), limit(80));
     }
 
     return onSnapshot(
@@ -726,6 +728,7 @@ export function subscribeToLiveNotifications(
         onUpdate(sorted);
       },
       (error) => {
+        handleFirestoreQuotaError(error);
         try {
           handleFirestoreError(error, OperationType.LIST, 'notifications');
         } catch (wrappedErr) {

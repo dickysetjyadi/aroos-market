@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   X, ArrowRight, LogIn, ArrowLeft,
-  Eye, EyeOff, Check, Loader2, ShieldCheck, KeyRound,
+  Eye, EyeOff, Check, Loader2, ShieldCheck, KeyRound, ExternalLink,
 } from 'lucide-react';
 import { UserAccount } from '../types';
 import {
@@ -96,6 +96,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
   const [registerError, setRegisterError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
+  const [googleOpenInNewTab, setGoogleOpenInNewTab] = useState(false);
 
   const transitionTimersRef = useRef<number[]>([]);
 
@@ -119,6 +120,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
       setForgotError('');
       setForgotSuccess('');
       setClaimError('');
+      setGoogleOpenInNewTab(false);
       setForgotIdentifier('');
       setForgotPhone('');
       setForgotNewPassword('');
@@ -155,6 +157,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
   const handleGoogleAuth = async () => {
     setLoginError('');
     setRegisterError('');
+    setGoogleOpenInNewTab(false);
     setIsGoogleLoading(true);
     try {
       const { signInWithGoogle } = await import('../lib/firebaseAuth');
@@ -184,6 +187,7 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
       if (formatted.isCancelled) {
         return;
       }
+      setGoogleOpenInNewTab(Boolean(formatted.offerOpenInNewTab));
       if (mode === 'register') setRegisterError(formatted.message);
       else setLoginError(formatted.message);
     } finally {
@@ -664,8 +668,19 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                     </div>
 
                     {loginError && (
-                      <div className="p-2.5 bg-red-50 border border-red-200 rounded-2xl text-xs text-red-600">
-                        {loginError}
+                      <div className="p-2.5 bg-red-50 border border-red-200 rounded-2xl text-xs text-red-600 space-y-2">
+                        <p>{loginError}</p>
+                        {googleOpenInNewTab && typeof window !== 'undefined' && (
+                          <a
+                            href={window.location.href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-neutral-900 text-white rounded-xl text-[11px] font-semibold hover:bg-black transition-colors"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            <span>Buka AROOS di Tab Browser</span>
+                          </a>
+                        )}
                       </div>
                     )}
 
@@ -1002,8 +1017,19 @@ export const UserAuthModal: React.FC<UserAuthModalProps> = ({
                     </div>
 
                     {registerError && (
-                      <div className="p-2.5 bg-red-50 border border-red-200 rounded-2xl text-xs text-red-600">
-                        {registerError}
+                      <div className="p-2.5 bg-red-50 border border-red-200 rounded-2xl text-xs text-red-600 space-y-2">
+                        <p>{registerError}</p>
+                        {googleOpenInNewTab && typeof window !== 'undefined' && (
+                          <a
+                            href={window.location.href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-neutral-900 text-white rounded-xl text-[11px] font-semibold hover:bg-black transition-colors"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            <span>Buka AROOS di Tab Browser</span>
+                          </a>
+                        )}
                       </div>
                     )}
 

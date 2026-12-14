@@ -4,7 +4,8 @@ import {
   X, Star, Check,
   Plus, ChevronDown, ChevronLeft, ChevronRight,
   MessageSquare, Camera, Maximize2, Sparkles, Search,
-  Share2, UserPlus, UserCheck, Heart, Flag, ExternalLink, Tag
+  Share2, UserPlus, UserCheck, Heart, Flag, ExternalLink, Tag,
+  ZoomIn, ZoomOut, RotateCcw
 } from 'lucide-react';
 import { Product, Review, ChatProductContext } from '../types';
 import { ReportTarget } from './ReportModal';
@@ -22,7 +23,6 @@ import {
   AROOS_MODAL_VARIANTS,
 } from '../utils/motionPresets';
 import { useBodyScrollLock } from '../utils/useBodyScrollLock';
-import { ProductPhotoZoomModal } from './ProductPhotoZoomModal';
 import { HelpfulReviewButton } from './HelpfulReviewButton';
 import { getProductHdGallery } from '../services/productService';
 
@@ -133,12 +133,51 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
     userStats?: string;
   } | null>(null);
 
-  const [isPhotoZoomOpen, setIsPhotoZoomOpen] = useState<boolean>(false);
+  const [zoomScale, setZoomScale] = useState<number>(1);
+  const [panOffset, setPanOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [copiedShareLink, setCopiedShareLink] = useState(false);
   const reviewFileInputRef = useRef<HTMLInputElement>(null);
+  const galleryViewportRef = useRef<HTMLDivElement>(null);
   const touchStartXRef = useRef<number | null>(null);
   const touchStartYRef = useRef<number | null>(null);
   const touchSwipedRef = useRef<boolean>(false);
+  const pinchStartDistanceRef = useRef<number | null>(null);
+  const pinchStartScaleRef = useRef<number>(1);
+  const panDragRef = useRef<{
+    active: boolean;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+    moved: boolean;
+  } | null>(null);
+
+  const clampPan = (x: number, y: number, scale: number) => {
+    if (scale <= 1) return { x: 0, y: 0 };
+    const rect = galleryViewportRef.current?.getBoundingClientRect();
+    const maxX = rect ? ((scale - 1) * rect.width) / 2 : 160 * (scale - 1);
+    const maxY = rect ? ((scale - 1) * rect.height) / 2 : 160 * (scale - 1);
+    return {
+      x: Math.max(-maxX, Math.min(maxX, x)),
+      y: Math.max(-maxY, Math.min(maxY, y)),
+    };
+  };
+
+  const resetInlineZoom = () => {
+    setZoomScale(1);
+    setPanOffset({ x: 0, y: 0 });
+  };
+
+  const applyZoomScale = (nextScale: number) => {
+    const clamped = Math.max(1, Math.min(3.5, Math.round(nextScale * 100) / 100));
+    setZoomScale(clamped);
+    if (clamped <= 1.01) {
+      setZoomScale(1);
+      setPanOffset({ x: 0, y: 0 });
+    } else {
+      setPanOffset((prev) => clampPan(prev.x, prev.y, clamped));
+    }
+  };
 
   useEffect(() => {
     setSellerAvatarError(false);
@@ -146,7 +185,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
 
   useEffect(() => {
     setActiveImageIndex(0);
-    setIsPhotoZoomOpen(false);
+    resetInlineZoom();
     setFailedImageIndices({});
     setSellerAvatarError(false);
     setShowReviewForm(false);
@@ -158,6 +197,10 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
       setSelectedColor(product.colors[0] || 'Default');
     }
   }, [product?.id]);
+
+  useEffect(() => {
+    resetInlineZoom();
+  }, [activeImageIndex]);
 
   useEffect(() => {
     const targetId = product?.id;
@@ -193,7 +236,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   }, [canWriteReview, isOwnProduct]);
 
   useEffect(() => {
-    if (!product || activeLightbox || isPhotoZoomOpen || galleryImages.length <= 1) return;
+    if (!product || activeLightbox || galleryImages.length <= 1 || zoomScale > 1) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
@@ -207,7 +250,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [product?.id, activeLightbox, isPhotoZoomOpen, galleryImages.length]);
+  }, [product?.id, activeLightbox, galleryImages.length, zoomScale]);
 
   if (!product) return null;
 
@@ -495,15 +538,108 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
             {/* Left: Product Media Gallery - Seamless Multi-Photo Carousel */}
             <div className="md:col-span-7 space-y-2.5 sm:space-y-4">
               <div
-                className="relative aspect-[4/3] sm:aspect-[4/5] w-full rounded-2xl sm:rounded-3xl overflow-hidden bg-[#f0f0f0] border border-neutral-200/90 shadow-sm group"
+                ref={galleryViewportRef}
+                className={`relative aspect-[4/3] sm:aspect-[4/5] w-full rounded-2xl sm:rounded-3xl overflow-hidden bg-[#f0f0f0] border border-neutral-200/90 shadow-sm group ${
+                  zoomScale > 1 ? 'touch-none select-none' : ''
+                }`}
+                onWheel={(e) => {
+                  if (failedImageIndices[activeImageIndex]) return;
+                  if (e.ctrlKey || zoomScale > 1) {
+                    e.preventDefault();
+                    const delta = e.deltaY < 0 ? 0.25 : -0.25;
+                    applyZoomScale(zoomScale + delta);
+                  }
+                }}
+                onMouseDown={(e) => {
+                  if (zoomScale <= 1 || e.button !== 0) return;
+                  e.preventDefault();
+                  panDragRef.current = {
+                    active: true,
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    originX: panOffset.x,
+                    originY: panOffset.y,
+                    moved: false,
+                  };
+                }}
+                onMouseMove={(e) => {
+                  const drag = panDragRef.current;
+                  if (!drag?.active || zoomScale <= 1) return;
+                  const dx = e.clientX - drag.startX;
+                  const dy = e.clientY - drag.startY;
+                  if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+                    drag.moved = true;
+                  }
+                  setPanOffset(clampPan(drag.originX + dx, drag.originY + dy, zoomScale));
+                }}
+                onMouseUp={() => {
+                  if (panDragRef.current) {
+                    panDragRef.current.active = false;
+                  }
+                }}
+                onMouseLeave={() => {
+                  if (panDragRef.current) {
+                    panDragRef.current.active = false;
+                  }
+                }}
                 onTouchStart={(e) => {
                   touchSwipedRef.current = false;
+                  if (e.touches.length === 2) {
+                    const dx = e.touches[0].clientX - e.touches[1].clientX;
+                    const dy = e.touches[0].clientY - e.touches[1].clientY;
+                    pinchStartDistanceRef.current = Math.hypot(dx, dy);
+                    pinchStartScaleRef.current = zoomScale;
+                    touchStartXRef.current = null;
+                    touchStartYRef.current = null;
+                    panDragRef.current = null;
+                    return;
+                  }
+                  if (e.touches.length === 1 && zoomScale > 1) {
+                    panDragRef.current = {
+                      active: true,
+                      startX: e.touches[0].clientX,
+                      startY: e.touches[0].clientY,
+                      originX: panOffset.x,
+                      originY: panOffset.y,
+                      moved: false,
+                    };
+                    return;
+                  }
                   if (galleryImages.length <= 1) return;
                   touchStartXRef.current = e.touches[0].clientX;
                   touchStartYRef.current = e.touches[0].clientY;
                 }}
+                onTouchMove={(e) => {
+                  if (e.touches.length === 2 && pinchStartDistanceRef.current) {
+                    const dx = e.touches[0].clientX - e.touches[1].clientX;
+                    const dy = e.touches[0].clientY - e.touches[1].clientY;
+                    const dist = Math.hypot(dx, dy);
+                    if (pinchStartDistanceRef.current > 0) {
+                      const ratio = dist / pinchStartDistanceRef.current;
+                      touchSwipedRef.current = true;
+                      applyZoomScale(pinchStartScaleRef.current * ratio);
+                    }
+                    return;
+                  }
+                  const drag = panDragRef.current;
+                  if (e.touches.length === 1 && drag?.active && zoomScale > 1) {
+                    const dx = e.touches[0].clientX - drag.startX;
+                    const dy = e.touches[0].clientY - drag.startY;
+                    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+                      drag.moved = true;
+                      touchSwipedRef.current = true;
+                    }
+                    setPanOffset(clampPan(drag.originX + dx, drag.originY + dy, zoomScale));
+                  }
+                }}
                 onTouchEnd={(e) => {
-                  if (galleryImages.length <= 1 || touchStartXRef.current === null || touchStartYRef.current === null) {
+                  if (e.touches.length < 2) {
+                    pinchStartDistanceRef.current = null;
+                  }
+                  if (panDragRef.current) {
+                    panDragRef.current.active = false;
+                  }
+                  if (zoomScale > 1 || galleryImages.length <= 1 || touchStartXRef.current === null || touchStartYRef.current === null) {
                     touchStartXRef.current = null;
                     touchStartYRef.current = null;
                     return;
@@ -524,60 +660,129 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   animate={{ x: `-${activeImageIndex * 100}%` }}
                   transition={{ type: 'spring', stiffness: 360, damping: 36, mass: 0.85 }}
                 >
-                  {galleryImages.map((imgUrl, idx) => (
-                    <div key={`slide-${idx}`} className="w-full h-full shrink-0 relative">
-                      {!failedImageIndices[idx] ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (touchSwipedRef.current) {
-                              touchSwipedRef.current = false;
-                              return;
-                            }
-                            setIsPhotoZoomOpen(true);
-                          }}
-                          aria-label={`Perbesar foto ${idx + 1}`}
-                          className="w-full h-full block cursor-zoom-in focus:outline-none"
-                        >
-                          <img
-                            src={imgUrl}
-                            alt={`${product.name} - foto ${idx + 1}`}
-                            onError={() => setFailedImageIndices((prev) => ({ ...prev, [idx]: true }))}
-                            draggable={false}
-                            decoding="async"
-                            className={`w-full h-full object-cover object-center select-none group-hover:scale-[1.015] transition-transform duration-700 ease-out ${
-                              isSoldOut ? 'opacity-60 grayscale-[35%]' : ''
+                  {galleryImages.map((imgUrl, idx) => {
+                    const isActive = idx === activeImageIndex;
+                    return (
+                      <div key={`slide-${idx}`} className="w-full h-full shrink-0 relative overflow-hidden">
+                        {!failedImageIndices[idx] ? (
+                          <div
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => {
+                              if (touchSwipedRef.current) {
+                                touchSwipedRef.current = false;
+                                return;
+                              }
+                              if (panDragRef.current?.moved) {
+                                panDragRef.current.moved = false;
+                                return;
+                              }
+                              if (zoomScale > 1.05) {
+                                resetInlineZoom();
+                              } else {
+                                applyZoomScale(2);
+                              }
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                if (zoomScale > 1.05) resetInlineZoom();
+                                else applyZoomScale(2);
+                              }
+                            }}
+                            aria-label={zoomScale > 1 ? `Perkecil foto ${idx + 1}` : `Perbesar foto ${idx + 1}`}
+                            className={`w-full h-full block focus:outline-none ${
+                              zoomScale > 1
+                                ? 'cursor-grab active:cursor-grabbing'
+                                : 'cursor-zoom-in'
                             }`}
-                            referrerPolicy="no-referrer"
-                          />
-                        </button>
-                      ) : (
-                        <div className="w-full h-full flex flex-col items-center justify-center p-6 bg-gradient-to-b from-[#f5f5f5] to-[#ebebeb] text-neutral-400 font-mono text-center">
-                          <span className="text-2xl font-bold tracking-widest uppercase text-neutral-500 mb-1">
-                            {product.brand}
-                          </span>
-                          <span className="text-xs uppercase tracking-wider text-neutral-400">
-                            {product.category}
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  ))}
+                          >
+                            <img
+                              src={imgUrl}
+                              alt={`${product.name} - foto ${idx + 1}`}
+                              onError={() => setFailedImageIndices((prev) => ({ ...prev, [idx]: true }))}
+                              draggable={false}
+                              decoding="async"
+                              style={
+                                isActive && zoomScale > 1
+                                  ? {
+                                      transform: `translate3d(${panOffset.x}px, ${panOffset.y}px, 0) scale(${zoomScale})`,
+                                      transition: panDragRef.current?.active ? 'none' : 'transform 180ms ease-out',
+                                    }
+                                  : undefined
+                              }
+                              className={`w-full h-full object-cover object-center select-none ${
+                                isActive && zoomScale > 1
+                                  ? ''
+                                  : 'group-hover:scale-[1.015] transition-transform duration-500 ease-out'
+                              } ${isSoldOut ? 'opacity-60 grayscale-[35%]' : ''}`}
+                              referrerPolicy="no-referrer"
+                            />
+                          </div>
+                        ) : (
+                          <div className="w-full h-full flex flex-col items-center justify-center p-6 bg-gradient-to-b from-[#f5f5f5] to-[#ebebeb] text-neutral-400 font-mono text-center">
+                            <span className="text-2xl font-bold tracking-widest uppercase text-neutral-500 mb-1">
+                              {product.brand}
+                            </span>
+                            <span className="text-xs uppercase tracking-wider text-neutral-400">
+                              {product.category}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </motion.div>
 
                 {!failedImageIndices[activeImageIndex] && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setIsPhotoZoomOpen(true);
-                    }}
-                    aria-label="Zoom foto produk"
-                    title="Perbesar foto"
-                    className="absolute bottom-3 right-3 z-10 w-8 h-8 rounded-full bg-black/50 hover:bg-black/75 text-white backdrop-blur-md flex items-center justify-center transition-all active:scale-90 cursor-pointer"
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="absolute bottom-3 right-3 z-10 flex items-center gap-0.5 px-1.5 h-8 rounded-full bg-black/55 backdrop-blur-md text-white shadow-sm"
                   >
-                    <Maximize2 className="w-3.5 h-3.5" />
-                  </button>
+                    <button
+                      type="button"
+                      disabled={zoomScale <= 1}
+                      onClick={() => applyZoomScale(zoomScale - 0.5)}
+                      aria-label="Perkecil foto"
+                      title="Perkecil"
+                      className="w-6 h-6 rounded-full flex items-center justify-center hover:bg-white/15 disabled:opacity-35 transition-colors cursor-pointer disabled:cursor-default"
+                    >
+                      <ZoomOut className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (zoomScale > 1) resetInlineZoom();
+                        else applyZoomScale(2);
+                      }}
+                      aria-label={zoomScale > 1 ? 'Reset zoom foto' : 'Perbesar 2x'}
+                      title={zoomScale > 1 ? 'Reset zoom' : 'Perbesar 2x'}
+                      className="px-1.5 text-[10px] font-semibold tabular-nums hover:bg-white/15 rounded-full h-6 flex items-center justify-center transition-colors cursor-pointer"
+                    >
+                      {Math.round(zoomScale * 100)}%
+                    </button>
+                    <button
+                      type="button"
+                      disabled={zoomScale >= 3.5}
+                      onClick={() => applyZoomScale(zoomScale + 0.5)}
+                      aria-label="Perbesar foto"
+                      title="Perbesar"
+                      className="w-6 h-6 rounded-full flex items-center justify-center hover:bg-white/15 disabled:opacity-35 transition-colors cursor-pointer disabled:cursor-default"
+                    >
+                      <ZoomIn className="w-3.5 h-3.5" />
+                    </button>
+                    {zoomScale > 1 && (
+                      <button
+                        type="button"
+                        onClick={resetInlineZoom}
+                        aria-label="Kembalikan ukuran normal"
+                        title="Reset"
+                        className="w-6 h-6 rounded-full flex items-center justify-center hover:bg-white/15 transition-colors cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
                 )}
 
                 {isSoldOut && (
@@ -607,8 +812,8 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   </button>
                 )}
 
-                {/* Seamless Left / Right Slide Buttons & Pagination Indicator */}
-                {galleryImages.length > 1 && (
+                {/* Seamless Left / Right Slide Buttons & Pagination Indicator (hidden while zoomed in to keep view unobstructed) */}
+                {galleryImages.length > 1 && zoomScale <= 1 && (
                   <>
                     <button
                       type="button"
@@ -627,8 +832,8 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                       <ChevronRight className="w-5 h-5" />
                     </button>
 
-                    <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 px-2.5 py-1 rounded-full bg-black/50 backdrop-blur-md text-white">
-                      <div className="flex items-center gap-1.5">
+                    <div className="absolute bottom-3 left-3 z-10 flex items-center gap-2 px-2.5 h-8 rounded-full bg-black/50 backdrop-blur-md text-white">
+                      <div className="hidden sm:flex items-center gap-1.5">
                         {galleryImages.map((_, idx) => (
                           <button
                             key={idx}
@@ -646,7 +851,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                           />
                         ))}
                       </div>
-                      <span className="text-[10px] font-medium tabular-nums text-white/90 pl-1 border-l border-white/25">
+                      <span className="text-[10px] font-medium tabular-nums text-white/90 sm:pl-1 sm:border-l sm:border-white/25">
                         {activeImageIndex + 1}/{galleryImages.length}
                       </span>
                     </div>
@@ -1511,15 +1716,6 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
             </motion.div>
           )}
         </AnimatePresence>
-
-        <ProductPhotoZoomModal
-          isOpen={isPhotoZoomOpen}
-          images={galleryImages}
-          activeIndex={activeImageIndex}
-          productName={product.name}
-          onChangeIndex={setActiveImageIndex}
-          onClose={() => setIsPhotoZoomOpen(false)}
-        />
 
       </motion.div>
     </motion.div>

@@ -1,7 +1,9 @@
 import {
   collection,
   doc,
-  onSnapshot,
+  getDocs,
+  limit,
+  query,
   runTransaction,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
@@ -11,14 +13,35 @@ import {
   FIRESTORE_TX_TWO_ATTEMPTS,
   firestoreDeleteDoc,
   firestoreSetDoc,
+  handleFirestoreQuotaError,
   handleFirestoreWriteError,
+  isFirestoreQuotaExhausted,
 } from '../utils/firestoreGuard';
 import {
   safeReadStorageArray,
   safeWriteStorageJson,
 } from '../utils/safeStorage';
+import { readIndexedDbCache, writeIndexedDbCache } from '../utils/indexedDbCache';
 
 const LOCAL_REVIEWS_KEY = 'nura_reviews';
+const IDB_REVIEWS_KEY = 'aroos_reviews_idb_v1';
+const REVIEWS_TTL_STORAGE_KEY = 'aroos_reviews_last_fetch_v1';
+const REVIEWS_LOCAL_SYNC_EVENT = 'aroos:reviews-local-sync';
+const REVIEWS_CACHE_TTL_MS = 5 * 60 * 1000;
+const REVIEWS_QUERY_LIMIT = 80;
+
+let inMemoryReviewsCache: Review[] | null = null;
+let inFlightReviewsFetch: Promise<Review[]> | null = null;
+let lastReviewsFetchAt = 0;
+
+try {
+  if (typeof sessionStorage !== 'undefined') {
+    const rawTs = Number(sessionStorage.getItem(REVIEWS_TTL_STORAGE_KEY) || '0');
+    if (Number.isFinite(rawTs) && rawTs > 0) {
+      lastReviewsFetchAt = rawTs;
+    }
+  }
+} catch {}
 
 function stripUndefined<T extends Record<string, unknown>>(obj: T): Partial<T> {
   return Object.fromEntries(
@@ -89,22 +112,65 @@ function normalizeReviewImages(review: Review): Review {
   };
 }
 
-export function getLocalReviews(): Review[] {
-  const parsed = safeReadStorageArray<Review>(
-    LOCAL_REVIEWS_KEY,
-    (r): r is Review =>
-      Boolean(r && typeof r === 'object' && typeof (r as Review).id === 'string' && typeof (r as Review).productId === 'string')
+function isValidReviewItem(r: unknown): r is Review {
+  return Boolean(
+    r &&
+      typeof r === 'object' &&
+      typeof (r as Review).id === 'string' &&
+      typeof (r as Review).productId === 'string'
   );
+}
+
+export function getLocalReviews(): Review[] {
+  if (inMemoryReviewsCache && inMemoryReviewsCache.length > 0) {
+    return inMemoryReviewsCache;
+  }
+  const parsed = safeReadStorageArray<Review>(LOCAL_REVIEWS_KEY, isValidReviewItem);
   if (parsed.length === 0) return [];
   const filtered = parsed.filter((r) => !isLegacyMockReview(r)).map(normalizeReviewImages);
+  inMemoryReviewsCache = filtered;
   if (filtered.length !== parsed.length) {
     saveLocalReviews(filtered);
   }
   return filtered;
 }
 
+export async function hydrateLocalReviewsFromIndexedDb(): Promise<Review[]> {
+  const idbCached = await readIndexedDbCache<Review[]>(IDB_REVIEWS_KEY);
+  if (!Array.isArray(idbCached) || idbCached.length === 0) {
+    return getLocalReviews();
+  }
+  const filtered = idbCached
+    .filter(isValidReviewItem)
+    .filter((r) => !isLegacyMockReview(r))
+    .map(normalizeReviewImages);
+  if (filtered.length > 0) {
+    inMemoryReviewsCache = filtered;
+  }
+  return filtered.length > 0 ? filtered : getLocalReviews();
+}
+
+function notifyLocalReviewsUpdated(reviews: Review[]): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(REVIEWS_LOCAL_SYNC_EVENT, { detail: reviews }));
+  }
+}
+
 export function saveLocalReviews(reviews: Review[]): void {
-  safeWriteStorageJson(LOCAL_REVIEWS_KEY, reviews.slice(0, 400));
+  const capped = reviews.slice(0, 200);
+  inMemoryReviewsCache = capped;
+  void writeIndexedDbCache(IDB_REVIEWS_KEY, capped);
+  notifyLocalReviewsUpdated(capped);
+
+  if (safeWriteStorageJson(LOCAL_REVIEWS_KEY, capped)) {
+    return;
+  }
+  const compact = capped.slice(0, 60).map((r) => ({
+    ...r,
+    images: undefined,
+    authorAvatar: r.authorAvatar?.startsWith('data:') ? undefined : r.authorAvatar,
+  }));
+  safeWriteStorageJson(LOCAL_REVIEWS_KEY, compact);
 }
 
 export async function createReviewInFirestore(review: Review): Promise<Review> {
@@ -297,28 +363,82 @@ export function subscribeToLiveReviews(
       (b.createdAtIso || b.id).localeCompare(a.createdAtIso || a.id)
     );
 
-  try {
-    return onSnapshot(
-      collection(db, 'reviews'),
-      (snapshot) => {
-        const list: Review[] = [];
-        snapshot.forEach((docSnap) => {
-          const data = docSnap.data() as Review;
-          const item = { ...data, id: docSnap.id };
-          if (!isLegacyMockReview(item)) {
-            list.push(normalizeReviewImages(item));
-          }
-        });
-        const sorted = sortReviews(list);
-        saveLocalReviews(sorted);
-        onUpdate(sorted);
-      },
-      () => {
-        onUpdate(sortReviews(getLocalReviews()));
-      }
-    );
-  } catch {
-    onUpdate(sortReviews(getLocalReviews()));
-    return () => {};
+  let active = true;
+  const localNow = getLocalReviews();
+  if (localNow.length > 0) {
+    onUpdate(sortReviews(localNow));
   }
+
+  const handleLocalSync = (evt: Event) => {
+    if (!active) return;
+    const detail = (evt as CustomEvent<Review[]>).detail;
+    onUpdate(sortReviews(Array.isArray(detail) ? detail : getLocalReviews()));
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener(REVIEWS_LOCAL_SYNC_EVENT, handleLocalSync);
+  }
+
+  void (async () => {
+    const idbList = localNow.length > 0 ? localNow : await hydrateLocalReviewsFromIndexedDb();
+    if (!active) return;
+    if (idbList.length > 0) {
+      onUpdate(sortReviews(idbList));
+    }
+
+    const isFresh =
+      idbList.length > 0 &&
+      lastReviewsFetchAt > 0 &&
+      Date.now() - lastReviewsFetchAt < REVIEWS_CACHE_TTL_MS;
+    if (isFresh || isFirestoreQuotaExhausted()) {
+      return;
+    }
+
+    try {
+      if (!inFlightReviewsFetch) {
+        inFlightReviewsFetch = (async () => {
+          try {
+            const snapshot = await getDocs(query(collection(db, 'reviews'), limit(REVIEWS_QUERY_LIMIT)));
+            const list: Review[] = [];
+            snapshot.forEach((docSnap) => {
+              const data = docSnap.data() as Review;
+              const item = { ...data, id: docSnap.id };
+              if (!isLegacyMockReview(item)) {
+                list.push(normalizeReviewImages(item));
+              }
+            });
+            const sorted = sortReviews(list);
+            lastReviewsFetchAt = Date.now();
+            try {
+              if (typeof sessionStorage !== 'undefined') {
+                sessionStorage.setItem(REVIEWS_TTL_STORAGE_KEY, String(lastReviewsFetchAt));
+              }
+            } catch {}
+            saveLocalReviews(sorted);
+            return sorted;
+          } catch (err) {
+            handleFirestoreQuotaError(err);
+            return sortReviews(idbList.length > 0 ? idbList : getLocalReviews());
+          } finally {
+            inFlightReviewsFetch = null;
+          }
+        })();
+      }
+      const resolved = await inFlightReviewsFetch;
+      if (active) {
+        onUpdate(resolved);
+      }
+    } catch {
+      if (active) {
+        onUpdate(sortReviews(idbList.length > 0 ? idbList : getLocalReviews()));
+      }
+    }
+  })();
+
+  return () => {
+    active = false;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(REVIEWS_LOCAL_SYNC_EVENT, handleLocalSync);
+    }
+  };
 }

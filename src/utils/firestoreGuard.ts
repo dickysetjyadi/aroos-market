@@ -75,7 +75,7 @@ export function clearFirestoreQuotaBackoff(): void {
   } catch {}
 }
 
-export function handleFirestoreWriteError(err: unknown): boolean {
+export function handleFirestoreQuotaError(err: unknown): boolean {
   if (!isQuotaError(err)) return false;
   const wasActive = isFirestoreQuotaExhausted();
   quotaHitAt = Date.now();
@@ -89,9 +89,13 @@ export function handleFirestoreWriteError(err: unknown): boolean {
     }
   } catch {}
   if (!wasActive) {
-    console.warn('Firestore daily write quota exceeded. Pausing background writes until cooldown/reset.');
+    console.warn('Firestore daily quota exceeded. Switching to local/IndexedDB cache until reset.');
   }
   return true;
+}
+
+export function handleFirestoreWriteError(err: unknown): boolean {
+  return handleFirestoreQuotaError(err);
 }
 
 /**

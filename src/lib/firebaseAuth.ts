@@ -127,6 +127,10 @@ function isStandaloneTopWindow(): boolean {
   }
 }
 
+export function isEmbeddedIframe(): boolean {
+  return !isStandaloneTopWindow();
+}
+
 function isMobileBrowserStandalone(): boolean {
   if (!isStandaloneTopWindow() || typeof navigator === 'undefined') return false;
   return /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobi/i.test(
@@ -192,27 +196,40 @@ export function formatGoogleAuthError(err: unknown): {
   isCancelled: boolean;
   code: string;
   message: string;
+  offerOpenInNewTab?: boolean;
 } {
   const code = (err as { code?: string })?.code || '';
   const rawMsg = err instanceof Error ? err.message : String(err || '');
+  const embedded = isEmbeddedIframe();
 
   if (
     code === 'auth/popup-closed-by-user' ||
-    code === 'auth/cancelled-popup-request' ||
     code === 'auth/user-cancelled' ||
     rawMsg.includes('auth/user-cancelled') ||
     rawMsg.includes('auth/popup-closed-by-user') ||
-    rawMsg.includes('IdP denied access')
+    rawMsg.includes('IdP denied access') ||
+    (code === 'auth/cancelled-popup-request' && !embedded)
   ) {
     return { isCancelled: true, code, message: '' };
+  }
+
+  if (code === 'auth/cancelled-popup-request' && embedded) {
+    return {
+      isCancelled: false,
+      code,
+      offerOpenInNewTab: true,
+      message:
+        'Login Google terhalang oleh pratinjau halaman di browser HP. Buka AROOS di tab browser baru agar login Google berjalan normal.',
+    };
   }
 
   if (code === 'auth/in-app-browser' || rawMsg.includes('disallowed_useragent')) {
     return {
       isCancelled: false,
       code,
+      offerOpenInNewTab: true,
       message:
-        'Browser dalam aplikasi (seperti Instagram atau TikTok) membatasi login Google. Buka link ini di Chrome atau Safari, atau masuk menggunakan Email & Kata Sandi.',
+        'Browser dalam aplikasi membatasi login Google. Buka AROOS di Safari/Chrome atau masuk menggunakan Email & Kata Sandi.',
     };
   }
 
@@ -228,11 +245,17 @@ export function formatGoogleAuthError(err: unknown): {
     };
   }
 
-  if (code === 'auth/popup-blocked') {
+  if (
+    code === 'auth/popup-blocked' ||
+    code === 'auth/operation-not-supported-in-this-environment'
+  ) {
     return {
       isCancelled: false,
       code,
-      message: 'Popup login diblokir oleh browser. Izinkan popup di pengaturan browser lalu coba lagi.',
+      offerOpenInNewTab: embedded,
+      message: embedded
+        ? 'Popup login Google diblokir di mode pratinjau. Buka AROOS di tab browser baru lalu coba masuk dengan Google lagi.'
+        : 'Popup login diblokir oleh browser. Izinkan popup di pengaturan browser lalu coba lagi.',
     };
   }
 
@@ -244,12 +267,18 @@ export function formatGoogleAuthError(err: unknown): {
     };
   }
 
-  if (code === 'auth/web-storage-unsupported' || rawMsg.includes('missing initial state')) {
+  if (
+    code === 'auth/web-storage-unsupported' ||
+    rawMsg.includes('missing initial state') ||
+    (code === 'auth/internal-error' && embedded)
+  ) {
     return {
       isCancelled: false,
       code,
-      message:
-        'Penyimpanan sesi browser diblokir (cookie pihak ketiga atau mode privat). Gunakan browser Chrome/Safari reguler atau masuk menggunakan Email.',
+      offerOpenInNewTab: embedded,
+      message: embedded
+        ? 'Safari/browser memblokir sesi popup Google di dalam pratinjau. Buka AROOS di tab browser baru untuk melanjutkan.'
+        : 'Penyimpanan sesi browser diblokir (cookie pihak ketiga atau mode privat). Gunakan browser Chrome/Safari reguler atau masuk menggunakan Email.',
     };
   }
 
@@ -274,7 +303,10 @@ export function formatGoogleAuthError(err: unknown): {
   return {
     isCancelled: false,
     code,
-    message: `Gagal masuk dengan Google${suffix}. Silakan coba lagi atau gunakan Email & Kata Sandi.`,
+    offerOpenInNewTab: embedded,
+    message: embedded
+      ? `Login Google gagal di dalam pratinjau${suffix}. Coba buka AROOS di tab browser baru atau masuk menggunakan Email & Kata Sandi.`
+      : `Gagal masuk dengan Google${suffix}. Silakan coba lagi atau gunakan Email & Kata Sandi.`,
   };
 }
 

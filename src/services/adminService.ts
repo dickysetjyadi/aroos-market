@@ -30,9 +30,31 @@ import {
   firestoreDeleteDoc,
   firestoreSetDoc,
   firestoreUpdateDoc,
+  handleFirestoreQuotaError,
   isFirestoreQuotaExhausted,
 } from '../utils/firestoreGuard';
 import { safeReadStorageArray, safeWriteStorageJson } from '../utils/safeStorage';
+import { readIndexedDbCache, writeIndexedDbCache } from '../utils/indexedDbCache';
+
+const PUBLIC_PROFILES_STORAGE_KEY = 'aroos_public_profiles_v1';
+const IDB_PUBLIC_PROFILES_KEY = 'aroos_public_profiles_idb_v1';
+const PUBLIC_PROFILES_TTL_KEY = 'aroos_public_profiles_last_fetch_v1';
+const PUBLIC_PROFILES_SYNC_EVENT = 'aroos:public-profiles-sync';
+const PUBLIC_PROFILES_CACHE_TTL_MS = 5 * 60 * 1000;
+const PUBLIC_PROFILES_QUERY_LIMIT = 60;
+
+let inMemoryPublicProfiles: UserAccount[] | null = null;
+let inFlightPublicProfilesFetch: Promise<UserAccount[]> | null = null;
+let lastPublicProfilesFetchAt = 0;
+
+try {
+  if (typeof sessionStorage !== 'undefined') {
+    const rawTs = Number(sessionStorage.getItem(PUBLIC_PROFILES_TTL_KEY) || '0');
+    if (Number.isFinite(rawTs) && rawTs > 0) {
+      lastPublicProfilesFetchAt = rawTs;
+    }
+  }
+} catch {}
 
 export interface AdminLoginResponse {
   token: string;
@@ -191,6 +213,53 @@ function sanitizeUserForClient(
   };
 }
 
+function getCachedPublicProfiles(): UserAccount[] {
+  if (inMemoryPublicProfiles && inMemoryPublicProfiles.length > 0) {
+    return inMemoryPublicProfiles;
+  }
+  const fromDedicated = safeReadStorageArray<UserAccount>(
+    PUBLIC_PROFILES_STORAGE_KEY,
+    (u): u is UserAccount => Boolean(u && typeof u === 'object' && typeof (u as UserAccount).id === 'string')
+  );
+  if (fromDedicated.length > 0) {
+    const cleaned = fromDedicated.map((u) => sanitizeUserForClient(u, false));
+    inMemoryPublicProfiles = cleaned;
+    return cleaned;
+  }
+  const legacyFallback = getAllUsersFromDb().map((u) => sanitizeUserForClient(u, false));
+  if (legacyFallback.length > 0) {
+    inMemoryPublicProfiles = legacyFallback;
+  }
+  return legacyFallback;
+}
+
+function saveCachedPublicProfiles(profiles: UserAccount[]): void {
+  const sanitized = profiles.map((u) => sanitizeUserForClient(u, false));
+  inMemoryPublicProfiles = sanitized;
+  void writeIndexedDbCache(IDB_PUBLIC_PROFILES_KEY, sanitized);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(PUBLIC_PROFILES_SYNC_EVENT, { detail: sanitized }));
+  }
+
+  if (safeWriteStorageJson(PUBLIC_PROFILES_STORAGE_KEY, sanitized.slice(0, 120))) {
+    return;
+  }
+  const compact = sanitized.slice(0, 60).map((u) => ({
+    ...u,
+    avatarUrl: u.avatarUrl?.startsWith('data:') ? '' : u.avatarUrl,
+  }));
+  safeWriteStorageJson(PUBLIC_PROFILES_STORAGE_KEY, compact);
+}
+
+export function invalidatePublicProfilesCache(): void {
+  lastPublicProfilesFetchAt = 0;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem(PUBLIC_PROFILES_TTL_KEY);
+    }
+  } catch {}
+}
+
 export function subscribeToAllUsers(
   onUpdate: (users: UserAccount[]) => void,
   options?: { includePrivatePii?: boolean }
@@ -199,8 +268,8 @@ export function subscribeToAllUsers(
   const sortUsers = (list: UserAccount[]) =>
     [...list].sort((a, b) => (b.createdAt || b.id).localeCompare(a.createdAt || a.id));
 
-  try {
-    if (includePrivatePii) {
+  if (includePrivatePii) {
+    try {
       return onSnapshot(
         query(collection(db, 'users'), limit(200)),
         (snapshot) => {
@@ -213,42 +282,104 @@ export function subscribeToAllUsers(
           });
           onUpdate(sortUsers(list));
         },
-        () => {
+        (err) => {
+          handleFirestoreQuotaError(err);
           onUpdate(
             sortUsers(getAllUsersFromDb().map((u) => sanitizeUserForClient(u, true)))
           );
         }
       );
+    } catch {
+      onUpdate(
+        sortUsers(getAllUsersFromDb().map((u) => sanitizeUserForClient(u, true)))
+      );
+      return () => {};
+    }
+  }
+
+  let active = true;
+  const cachedNow = getCachedPublicProfiles();
+  if (cachedNow.length > 0) {
+    onUpdate(sortUsers(cachedNow));
+  }
+
+  const handleLocalSync = (evt: Event) => {
+    if (!active) return;
+    const detail = (evt as CustomEvent<UserAccount[]>).detail;
+    onUpdate(sortUsers(Array.isArray(detail) ? detail : getCachedPublicProfiles()));
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener(PUBLIC_PROFILES_SYNC_EVENT, handleLocalSync);
+  }
+
+  void (async () => {
+    let baseList = cachedNow;
+    if (baseList.length === 0) {
+      const idb = await readIndexedDbCache<UserAccount[]>(IDB_PUBLIC_PROFILES_KEY);
+      if (Array.isArray(idb) && idb.length > 0) {
+        baseList = idb.map((u) => sanitizeUserForClient(u, false));
+        inMemoryPublicProfiles = baseList;
+        if (active) onUpdate(sortUsers(baseList));
+      }
     }
 
-    return onSnapshot(
-      query(collection(db, 'public_profiles'), limit(300)),
-      (snapshot) => {
-        const list: UserAccount[] = [];
-        snapshot.forEach((docSnap) => {
-          const data = docSnap.data() as UserAccount & { city?: string; followingStores?: string[] };
-          if (data && docSnap.id) {
-            list.push(sanitizeUserForClient({ ...data, id: docSnap.id }, false));
+    const isFresh =
+      baseList.length > 0 &&
+      lastPublicProfilesFetchAt > 0 &&
+      Date.now() - lastPublicProfilesFetchAt < PUBLIC_PROFILES_CACHE_TTL_MS;
+    if (isFresh || isFirestoreQuotaExhausted()) {
+      return;
+    }
+
+    try {
+      if (!inFlightPublicProfilesFetch) {
+        inFlightPublicProfilesFetch = (async () => {
+          try {
+            const snapshot = await getDocs(
+              query(collection(db, 'public_profiles'), limit(PUBLIC_PROFILES_QUERY_LIMIT))
+            );
+            const list: UserAccount[] = [];
+            snapshot.forEach((docSnap) => {
+              const data = docSnap.data() as UserAccount & { city?: string; followingStores?: string[] };
+              if (data && docSnap.id) {
+                list.push(sanitizeUserForClient({ ...data, id: docSnap.id }, false));
+              }
+            });
+            const sorted = sortUsers(list);
+            lastPublicProfilesFetchAt = Date.now();
+            try {
+              if (typeof sessionStorage !== 'undefined') {
+                sessionStorage.setItem(PUBLIC_PROFILES_TTL_KEY, String(lastPublicProfilesFetchAt));
+              }
+            } catch {}
+            saveCachedPublicProfiles(sorted);
+            return sorted;
+          } catch (err) {
+            handleFirestoreQuotaError(err);
+            return sortUsers(baseList.length > 0 ? baseList : getCachedPublicProfiles());
+          } finally {
+            inFlightPublicProfilesFetch = null;
           }
-        });
-        const sorted = sortUsers(list);
-        // Cache strictly non-PII public directory records (never store emails, phones, or password hashes)
-        const sanitizedCache = sorted.map((pub) => sanitizeUserForClient(pub, false));
-        safeWriteStorageJson('nura_users_database', sanitizedCache);
-        onUpdate(sorted);
-      },
-      () => {
-        onUpdate(
-          sortUsers(getAllUsersFromDb().map((u) => sanitizeUserForClient(u, false)))
-        );
+        })();
       }
-    );
-  } catch {
-    onUpdate(
-      sortUsers(getAllUsersFromDb().map((u) => sanitizeUserForClient(u, includePrivatePii)))
-    );
-    return () => {};
-  }
+      const resolved = await inFlightPublicProfilesFetch;
+      if (active) {
+        onUpdate(resolved);
+      }
+    } catch {
+      if (active) {
+        onUpdate(sortUsers(baseList.length > 0 ? baseList : getCachedPublicProfiles()));
+      }
+    }
+  })();
+
+  return () => {
+    active = false;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(PUBLIC_PROFILES_SYNC_EVENT, handleLocalSync);
+    }
+  };
 }
 
 export async function adminCreateUser(params: {

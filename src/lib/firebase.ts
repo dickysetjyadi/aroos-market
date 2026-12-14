@@ -3,6 +3,8 @@ import {
   getFirestore,
   initializeFirestore,
   memoryLocalCache,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   doc,
   getDocFromServer,
   type Firestore,
@@ -16,7 +18,7 @@ try {
   dbInstance = initializeFirestore(
     app,
     {
-      localCache: memoryLocalCache(),
+      localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
       experimentalAutoDetectLongPolling: true,
     },
     firebaseConfig.firestoreDatabaseId
@@ -25,11 +27,25 @@ try {
   try {
     dbInstance = initializeFirestore(
       app,
-      { experimentalAutoDetectLongPolling: true },
+      {
+        localCache: persistentLocalCache(),
+        experimentalAutoDetectLongPolling: true,
+      },
       firebaseConfig.firestoreDatabaseId
     );
   } catch {
-    dbInstance = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    try {
+      dbInstance = initializeFirestore(
+        app,
+        {
+          localCache: memoryLocalCache(),
+          experimentalAutoDetectLongPolling: true,
+        },
+        firebaseConfig.firestoreDatabaseId
+      );
+    } catch {
+      dbInstance = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    }
   }
 }
 

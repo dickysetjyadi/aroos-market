@@ -8,6 +8,7 @@ import {
 
 const USERS_DB_KEY = 'nura_users_database';
 const CURRENT_USER_KEY = 'nura_current_user_account';
+const KNOWN_AUTH_PROFILES_KEY = 'aroos_auth_profiles_v1';
 
 export const normalizeEmail = (email: string): string => email.trim().toLowerCase();
 
@@ -63,6 +64,43 @@ function stripPasswordFromAccount(user: UserAccount): UserAccount {
   };
 }
 
+export const saveKnownAuthProfile = (user: UserAccount): void => {
+  if (!isValidStoredUser(user)) return;
+  const compactAvatar =
+    typeof user.avatarUrl === 'string' && user.avatarUrl.length > 150000 ? '' : user.avatarUrl || '';
+  const safeAccount: UserAccount = {
+    ...stripPasswordFromAccount(user),
+    avatarUrl: compactAvatar,
+  };
+  const existing = safeReadStorageArray<UserAccount>(KNOWN_AUTH_PROFILES_KEY, isValidStoredUser);
+  const filtered = existing.filter(
+    (entry) =>
+      entry.id !== safeAccount.id &&
+      (!safeAccount.email || normalizeEmail(entry.email || '') !== normalizeEmail(safeAccount.email || ''))
+  );
+  safeWriteStorageJson(KNOWN_AUTH_PROFILES_KEY, [safeAccount, ...filtered].slice(0, 15));
+};
+
+export const findKnownAuthProfile = (uid?: string, email?: string): UserAccount | null => {
+  const cleanUid = (uid || '').trim();
+  const cleanEmail = email ? normalizeEmail(email) : '';
+  const current = getCurrentUserAccount();
+  if (current) {
+    if (cleanUid && current.id === cleanUid) return current;
+    if (cleanEmail && normalizeEmail(current.email || '') === cleanEmail) return current;
+  }
+  const list = safeReadStorageArray<UserAccount>(KNOWN_AUTH_PROFILES_KEY, isValidStoredUser);
+  if (cleanUid) {
+    const byId = list.find((u) => u.id === cleanUid);
+    if (byId) return stripPasswordFromAccount(byId);
+  }
+  if (cleanEmail) {
+    const byEmail = list.find((u) => normalizeEmail(u.email || '') === cleanEmail);
+    if (byEmail) return stripPasswordFromAccount(byEmail);
+  }
+  return null;
+};
+
 export const getAllUsersFromDb = (): UserAccount[] => {
   const parsed = safeReadStorageArray<UserAccount>(USERS_DB_KEY, isValidStoredUser);
   const clean = parsed
@@ -78,10 +116,8 @@ export const getAllUsersFromDb = (): UserAccount[] => {
 export const findLocalUserByEmail = (email: string): UserAccount | null => {
   const cleanEmail = normalizeEmail(email);
   if (!cleanEmail) return null;
-  const current = getCurrentUserAccount();
-  if (current && normalizeEmail(current.email || '') === cleanEmail) {
-    return current;
-  }
+  const known = findKnownAuthProfile(undefined, cleanEmail);
+  if (known) return known;
   const users = getAllUsersFromDb();
   return users.find((u) => normalizeEmail(u.email || '') === cleanEmail) || null;
 };
@@ -126,6 +162,7 @@ export const setCurrentUserAccount = (user: UserAccount | null) => {
   if (user) {
     const cleaned = stripPasswordFromAccount(user);
     safeWriteStorageJson(CURRENT_USER_KEY, cleaned);
+    saveKnownAuthProfile(cleaned);
     saveUserToDb(cleaned);
   } else {
     safeRemoveStorageKey(CURRENT_USER_KEY);

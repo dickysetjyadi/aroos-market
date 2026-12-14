@@ -7,7 +7,6 @@ import type {
 import {
   doc,
   getDoc,
-  getDocFromServer,
   collection,
   query,
   where,
@@ -21,6 +20,7 @@ import {
   firestoreDeleteDoc,
   firestoreSetDoc,
   firestoreUpdateDoc,
+  handleFirestoreQuotaError,
   isFirestoreQuotaExhausted,
   safeFirestoreWrite,
 } from '../utils/firestoreGuard';
@@ -29,6 +29,8 @@ import {
   getAllUsersFromDb,
   normalizeEmail,
   findLocalUserByEmail,
+  findKnownAuthProfile,
+  saveKnownAuthProfile,
   setCurrentUserAccount,
 } from '../utils/userDb';
 import { hashPassword, verifyPassword } from '../utils/passwordHash';
@@ -320,34 +322,40 @@ export async function isEmailRegistered(email: string): Promise<boolean> {
   let remoteChecked = false;
 
   // 1. Single-doc lookup in immutable email_registry (1 read)
-  try {
-    const emailKey = await hashEmailKey(cleanEmail);
-    const regRef = doc(db, 'email_registry', emailKey);
-    const regSnap = await getDoc(regRef);
-    remoteChecked = true;
-    if (regSnap.exists()) {
-      return true;
+  if (!isFirestoreQuotaExhausted()) {
+    try {
+      const emailKey = await hashEmailKey(cleanEmail);
+      const regRef = doc(db, 'email_registry', emailKey);
+      const regSnap = await getDoc(regRef);
+      remoteChecked = true;
+      if (regSnap.exists()) {
+        return true;
+      }
+    } catch (err) {
+      if (isQuotaError(err) || handleFirestoreQuotaError(err)) {
+        throw formatFirestoreWriteError(err, 'Gagal memeriksa ketersediaan email.');
+      }
+      console.warn('Could not check Firestore email_registry:', err);
     }
-  } catch (err) {
-    if (isQuotaError(err)) {
-      throw formatFirestoreWriteError(err, 'Gagal memeriksa ketersediaan email.');
-    }
-    console.warn('Could not check Firestore email_registry:', err);
-  }
 
-  // 2. Indexed fallback query on users capped at limit(1) for legacy records
-  try {
-    const q = query(collection(db, 'users'), where('email', '==', cleanEmail), limit(1));
-    const snap = await getDocs(q);
-    remoteChecked = true;
-    if (!snap.empty) {
-      return true;
+    // 2. Indexed fallback query on users capped at limit(1) for legacy records
+    try {
+      const q = query(collection(db, 'users'), where('email', '==', cleanEmail), limit(1));
+      const snap = await getDocs(q);
+      remoteChecked = true;
+      if (!snap.empty) {
+        return true;
+      }
+    } catch (err) {
+      if (isQuotaError(err) || handleFirestoreQuotaError(err)) {
+        throw formatFirestoreWriteError(err, 'Gagal memeriksa ketersediaan email.');
+      }
+      console.warn('Could not query users by email:', err);
     }
-  } catch (err) {
-    if (isQuotaError(err)) {
-      throw formatFirestoreWriteError(err, 'Gagal memeriksa ketersediaan email.');
-    }
-    console.warn('Could not query users by email:', err);
+  } else if (!findLocalUserByEmail(cleanEmail)) {
+    throw new Error(
+      'Batas penggunaan database harian (Spark free tier) tercapai. Kuota akan reset besok atau silakan upgrade paket Firestore.'
+    );
   }
 
   if (!remoteChecked && findLocalUserByEmail(cleanEmail)) {
@@ -496,16 +504,10 @@ export async function syncPublicProfileToFirestore(account: UserAccount): Promis
 
   try {
     const pubRef = doc(db, 'public_profiles', account.id);
-    let existingCreatedAt: string | undefined;
-    try {
-      const existingPub = await getDocFromServer(pubRef);
-      if (existingPub.exists()) {
-        const pubData = existingPub.data() as Record<string, unknown>;
-        if (typeof pubData.createdAt === 'string' && pubData.createdAt.length <= 64) {
-          existingCreatedAt = pubData.createdAt;
-        }
-      }
-    } catch {
+    let existingCreatedAt: string | undefined = account.createdAt
+      ? String(account.createdAt).slice(0, 64)
+      : undefined;
+    if (!existingCreatedAt) {
       try {
         const cachedPub = await getDoc(pubRef);
         if (cachedPub.exists()) {
@@ -514,7 +516,9 @@ export async function syncPublicProfileToFirestore(account: UserAccount): Promis
             existingCreatedAt = pubData.createdAt;
           }
         }
-      } catch {}
+      } catch (err) {
+        handleFirestoreQuotaError(err);
+      }
     }
 
     await safeFirestoreWrite(async () => {
@@ -529,11 +533,12 @@ export async function syncPublicProfileToFirestore(account: UserAccount): Promis
             : 'active',
         sellerProfile: safeSellerProfile || null,
         followingStores,
-        createdAt: existingCreatedAt ?? String(account.createdAt || nowIso).slice(0, 64),
+        createdAt: existingCreatedAt ?? nowIso.slice(0, 64),
         updatedAt: nowIso,
       });
     });
   } catch (err) {
+    handleFirestoreQuotaError(err);
     console.warn('Could not sync public_profiles:', err);
   }
 }
@@ -561,19 +566,14 @@ export async function saveUserToFirestore(
   const userDocRef = doc(db, path, cleanId);
 
   let existingData: Record<string, unknown> | null = null;
-  if (cleanId) {
+  if (cleanId && !isFirestoreQuotaExhausted()) {
     try {
-      const serverSnap = await getDocFromServer(userDocRef);
-      if (serverSnap.exists()) {
-        existingData = serverSnap.data() as Record<string, unknown>;
+      const snap = await getDoc(userDocRef);
+      if (snap.exists()) {
+        existingData = snap.data() as Record<string, unknown>;
       }
-    } catch {
-      try {
-        const cachedSnap = await getDoc(userDocRef);
-        if (cachedSnap.exists()) {
-          existingData = cachedSnap.data() as Record<string, unknown>;
-        }
-      } catch {}
+    } catch (err) {
+      handleFirestoreQuotaError(err);
     }
   }
 
@@ -716,16 +716,21 @@ export async function saveUserToFirestore(
 export async function fetchUserByIdFromFirestore(userId: string): Promise<UserAccount | null> {
   const cleanId = (userId || '').trim();
   if (!cleanId) return null;
+  if (isFirestoreQuotaExhausted()) {
+    return findKnownAuthProfile(cleanId) || getAllUsersFromDb().find((u) => u.id === cleanId) || null;
+  }
   try {
     const snap = await getDoc(doc(db, 'users', cleanId));
     if (snap.exists()) {
       const data = { ...(snap.data() as UserAccount), id: snap.id };
+      saveKnownAuthProfile(data);
       saveUserToDb(data);
       return data;
     }
     return null;
-  } catch {
-    return getAllUsersFromDb().find((u) => u.id === cleanId) || null;
+  } catch (err) {
+    handleFirestoreQuotaError(err);
+    return findKnownAuthProfile(cleanId) || getAllUsersFromDb().find((u) => u.id === cleanId) || null;
   }
 }
 
@@ -734,22 +739,26 @@ export function subscribeToCurrentUserAccount(
   onUpdate: (account: UserAccount | null, meta?: { exists: boolean; fromCache: boolean }) => void
 ): () => void {
   const cleanId = (userId || '').trim();
-  if (!cleanId) return () => {};
+  if (!cleanId || isFirestoreQuotaExhausted()) return () => {};
   try {
     return onSnapshot(
       doc(db, 'users', cleanId),
       (snap) => {
         if (snap.exists()) {
           const data = { ...(snap.data() as UserAccount), id: snap.id };
+          saveKnownAuthProfile(data);
           saveUserToDb(data);
           onUpdate(data, { exists: true, fromCache: snap.metadata.fromCache });
         } else {
           onUpdate(null, { exists: false, fromCache: snap.metadata.fromCache });
         }
       },
-      () => {}
+      (err) => {
+        handleFirestoreQuotaError(err);
+      }
     );
-  } catch {
+  } catch (err) {
+    handleFirestoreQuotaError(err);
     return () => {};
   }
 }
@@ -849,8 +858,14 @@ export async function findUserInDatabase(
   let firestoreSucceeded = false;
   let quotaError: Error | null = null;
 
+  if (isFirestoreQuotaExhausted()) {
+    quotaError = new Error(
+      'Batas penggunaan database harian (Spark free tier) tercapai. Kuota akan reset besok atau silakan upgrade paket Firestore.'
+    );
+  }
+
   // 1. Targeted indexed queries on Cloud Firestore (never full-collection scan)
-  try {
+  if (!quotaError) try {
     if (cleanId.includes('@')) {
       const emailKey = await hashEmailKey(cleanId);
       const regSnap = await getDoc(doc(db, 'email_registry', emailKey));
@@ -980,6 +995,7 @@ export async function findUserInDatabase(
       throw err;
     }
     if (isQuotaError(err)) {
+      handleFirestoreQuotaError(err);
       quotaError = formatFirestoreWriteError(err, 'Batas penggunaan database harian tercapai.');
     }
     console.warn('Could not query Firestore directly, falling back to local cache:', err);
@@ -1187,20 +1203,29 @@ export async function completeGoogleUserSignIn(
   fbUser: FirebaseUser
 ): Promise<GoogleUserSignInResult> {
   const normalizedGoogleEmail = normalizeEmail(fbUser.email || '');
+  const localKnown = findKnownAuthProfile(fbUser.uid, normalizedGoogleEmail);
 
   let existing: UserAccount | null = null;
-  try {
-    existing = await fetchUserByIdFromFirestore(fbUser.uid);
-  } catch {
-    existing = null;
+  if (!isFirestoreQuotaExhausted()) {
+    try {
+      existing = await fetchUserByIdFromFirestore(fbUser.uid);
+    } catch (err) {
+      handleFirestoreQuotaError(err);
+      existing = null;
+    }
+
+    if (!existing && normalizedGoogleEmail && !isFirestoreQuotaExhausted()) {
+      try {
+        existing = await findUserInDatabase(normalizedGoogleEmail);
+      } catch (err) {
+        handleFirestoreQuotaError(err);
+        existing = localKnown || findLocalUserByEmail(normalizedGoogleEmail);
+      }
+    }
   }
 
-  if (!existing && normalizedGoogleEmail) {
-    try {
-      existing = await findUserInDatabase(normalizedGoogleEmail);
-    } catch {
-      existing = findLocalUserByEmail(normalizedGoogleEmail);
-    }
+  if (!existing) {
+    existing = localKnown || (normalizedGoogleEmail ? findLocalUserByEmail(normalizedGoogleEmail) : null);
   }
 
   if (existing) {
@@ -1214,7 +1239,9 @@ export async function completeGoogleUserSignIn(
     let finalExisting = existing;
     if (!finalExisting.avatarUrl && fbUser.photoURL) {
       finalExisting = { ...finalExisting, avatarUrl: fbUser.photoURL };
-      void saveUserToFirestore(finalExisting).catch(() => {});
+      if (!isFirestoreQuotaExhausted()) {
+        void saveUserToFirestore(finalExisting).catch(() => {});
+      }
     }
 
     try {
@@ -1273,14 +1300,19 @@ export async function completeGoogleUserSignIn(
   };
 
   let savedAccount = googleDraft;
-  try {
-    savedAccount = await registerUserWithEmail(googleDraft, { skipEmailCheck: true });
-  } catch {
+  if (!isFirestoreQuotaExhausted()) {
     try {
-      savedAccount = await saveUserToFirestore(googleDraft);
-    } catch {
-      saveUserToDb(googleDraft);
+      savedAccount = await registerUserWithEmail(googleDraft, { skipEmailCheck: true });
+    } catch (err) {
+      handleFirestoreQuotaError(err);
+      try {
+        savedAccount = await saveUserToFirestore(googleDraft);
+      } catch {
+        saveUserToDb(googleDraft);
+      }
     }
+  } else {
+    saveUserToDb(googleDraft);
   }
 
   try {

@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   getDoc,
+  limit,
   onSnapshot,
   query,
   where,
@@ -11,6 +12,7 @@ import { BuyerReview, BuyerReviewOutcome } from '../types';
 import {
   firestoreSetDoc,
   firestoreUpdateDoc,
+  handleFirestoreQuotaError,
 } from '../utils/firestoreGuard';
 import {
   safeReadStorageArray,
@@ -224,7 +226,8 @@ export function subscribeToBuyerReviewsForBuyer(
 
   const q = query(
     collection(db, 'buyer_reviews'),
-    where('buyerId', '==', cleanBuyerId)
+    where('buyerId', '==', cleanBuyerId),
+    limit(50)
   );
 
   return onSnapshot(
@@ -240,6 +243,7 @@ export function subscribeToBuyerReviewsForBuyer(
       onUpdate(sortBuyerReviewsDesc(remoteList));
     },
     (error) => {
+      handleFirestoreQuotaError(error);
       try {
         handleFirestoreError(error, OperationType.LIST, `buyer_reviews?buyerId=${cleanBuyerId}`);
       } catch (err) {
