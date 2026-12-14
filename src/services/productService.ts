@@ -38,7 +38,6 @@ import {
 } from '../utils/indexedDbCache';
 import {
   fitHdGalleryImagesToBudget,
-  recompressImageDataUrlToWebP,
 } from '../utils/imageCompression';
 
 const STORAGE_KEY = 'nura_products';
@@ -52,12 +51,11 @@ const DELETED_BASE_SKU = 'DELETED_BASE';
 const MAX_FIRESTORE_DOC_BYTES = 820_000;
 const HD_GALLERY_COLLECTION = 'product_galleries';
 const MAX_HD_GALLERY_DOC_BYTES = 820_000;
-const CATALOG_THUMBNAIL_MAX_WIDTH = 480;
-const CATALOG_THUMBNAIL_QUALITY = 0.8;
-const MAX_CATALOG_CAROUSEL_THUMBS = 3;
+const CATALOG_GALLERY_BUDGET_BYTES = 520_000;
 
 const hdGalleryMemoryCache = new Map<string, string[]>();
 let inMemoryProductsCache: Product[] | null = null;
+let hasHydratedIndexedDb = false;
 let lastProductsFetchAt = 0;
 let inFlightProductsFetch: Promise<Product[]> | null = null;
 
@@ -230,6 +228,7 @@ export function getLocalProducts(): Product[] {
  * Restore full catalog from IndexedDB if localStorage was empty or exceeded 5MB quota
  */
 export async function hydrateLocalProductsFromIndexedDb(): Promise<Product[]> {
+  hasHydratedIndexedDb = true;
   const idbCached = await readIndexedDbCache<Product[]>(IDB_PRODUCTS_KEY);
   if (!Array.isArray(idbCached) || idbCached.length === 0) {
     return getLocalProducts();
@@ -365,7 +364,9 @@ function markProductsFetchedNow(): void {
  * Fetch bounded catalog products from Cloud Firestore (with single-flight dedup & IndexedDB fallback).
  */
 export async function refreshLiveProducts(force: boolean = false): Promise<Product[]> {
-  const localNow = getLocalProducts();
+  const localNow = hasHydratedIndexedDb
+    ? getLocalProducts()
+    : await hydrateLocalProductsFromIndexedDb();
   const isFresh =
     !force &&
     localNow.length > 0 &&
@@ -373,7 +374,7 @@ export async function refreshLiveProducts(force: boolean = false): Promise<Produ
     Date.now() - lastProductsFetchAt < PRODUCTS_CACHE_TTL_MS;
 
   if (isFresh || isFirestoreQuotaExhausted()) {
-    return localNow.length > 0 ? localNow : hydrateLocalProductsFromIndexedDb();
+    return localNow;
   }
 
   if (inFlightProductsFetch) {
@@ -444,7 +445,9 @@ export function subscribeToLiveProducts(
   }
 
   void (async () => {
-    const idbList = initialLocal.length > 0 ? initialLocal : await hydrateLocalProductsFromIndexedDb();
+    const idbList = hasHydratedIndexedDb
+      ? initialLocal
+      : await hydrateLocalProductsFromIndexedDb();
     if (!active) return;
     if (idbList.length > 0) {
       onUpdate(idbList);
@@ -696,22 +699,34 @@ async function prepareCatalogAndHdGallery(
   );
   const hdImages = validHdImages.length > 0 ? validHdImages : [uniqueRaw[0]];
 
-  const thumbSource = hdImages.slice(0, MAX_CATALOG_CAROUSEL_THUMBS);
-  const catalogThumbs = await Promise.all(
-    thumbSource.map((img) =>
-      img.startsWith('data:image/')
-        ? recompressImageDataUrlToWebP(
-            img,
-            CATALOG_THUMBNAIL_MAX_WIDTH,
-            CATALOG_THUMBNAIL_QUALITY
-          )
-        : Promise.resolve(img)
-    )
+  // Keep ALL uploaded photos (up to 12) crisp inside the catalog document budget
+  // (image field duplicates images[0], so reserve space for images[0] within 740KB).
+  let catalogImages = await fitHdGalleryImagesToBudget(
+    hdImages,
+    CATALOG_GALLERY_BUDGET_BYTES,
+    [
+      [800, 0.82],
+      [680, 0.76],
+      [560, 0.68],
+      [460, 0.6],
+      [380, 0.54],
+    ]
   );
+  const totalWithPrimary =
+    catalogImages.reduce((sum, img) => sum + (img?.length || 0), 0) +
+    (catalogImages[0]?.length || 0);
+  if (totalWithPrimary > 740_000) {
+    catalogImages = await fitHdGalleryImagesToBudget(catalogImages, 420_000, [
+      [640, 0.72],
+      [520, 0.64],
+      [420, 0.56],
+      [340, 0.48],
+    ]);
+  }
 
   return {
-    catalogImage: catalogThumbs[0] || hdImages[0] || '',
-    catalogImages: catalogThumbs.length > 0 ? catalogThumbs : undefined,
+    catalogImage: catalogImages[0] || hdImages[0] || '',
+    catalogImages: catalogImages.length > 0 ? catalogImages : undefined,
     hdImages,
   };
 }
@@ -763,7 +778,7 @@ async function saveProductHdGalleryDoc(
 /**
  * Save new or edited seller product to Cloud Firestore first; throws on failure.
  */
-export async function saveProductToFirestore(product: Product): Promise<void> {
+export async function saveProductToFirestore(product: Product): Promise<Product> {
   clearProductDeleted(product.id);
 
   let authUid = product.sellerAuthUid;
@@ -816,6 +831,7 @@ export async function saveProductToFirestore(product: Product): Promise<void> {
     ? current.map((p) => (p.id === payload.id ? payload : p))
     : [payload, ...current];
   saveLocalProducts(updated);
+  return payload;
 }
 
 /**

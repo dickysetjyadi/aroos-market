@@ -2380,8 +2380,8 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1 shrink-0">
-                    {totalUnreadCount > 0 && (
+                  {totalUnreadCount > 0 && (
+                    <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
                         onClick={handleMarkAllAsRead}
@@ -2389,15 +2389,8 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                       >
                         Baca semua
                       </button>
-                    )}
-                    <button
-                      onClick={onClose}
-                      className="p-1.5 -mr-1 text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100 rounded-full transition-colors cursor-pointer sm:hidden"
-                      aria-label="Tutup"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Search + Role Tabs + Unread Toggle */}
@@ -2467,7 +2460,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                 </div>
 
                 {/* Conversation List */}
-                <div className="flex-1 overflow-y-auto p-2 pb-[calc(0.75rem+env(safe-area-inset-bottom))] md:pb-2 space-y-1.5 relative">
+                <div className="flex-1 overflow-y-auto p-2 space-y-1.5 relative">
                   {filteredConversations.length === 0 ? (
                     <div className="p-8 text-center text-xs text-neutral-400 space-y-2">
                       <p>
@@ -3386,7 +3379,7 @@ export const ChatModal: React.FC<ChatModalProps> = ({
                     </div>
 
                     {/* Bottom Input Composer Bar */}
-                    <div className="px-3 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:p-4 bg-white border-t border-neutral-200/80 flex items-center gap-2.5 shrink-0">
+                    <div className="p-3 sm:p-4 bg-white border-t border-neutral-200/80 flex items-center gap-2.5 shrink-0">
                       <input
                         type="file"
                         ref={fileInputRef}
@@ -3531,6 +3524,19 @@ export const ChatModal: React.FC<ChatModalProps> = ({
               </AnimatePresence>
             </>
           )}
+        </div>
+
+        {/* Minimalist Bottom Close Bar */}
+        <div className="shrink-0 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] border-t border-neutral-100 bg-white flex items-center justify-center">
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-9 h-9 rounded-full border border-neutral-200/90 bg-neutral-50/80 hover:bg-neutral-100 active:scale-95 text-neutral-500 hover:text-neutral-900 flex items-center justify-center transition-all cursor-pointer"
+            aria-label="Tutup Chat"
+            title="Tutup Chat"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
 
             {/* MAKE OFFER MODAL DIALOG (BUYER) */}

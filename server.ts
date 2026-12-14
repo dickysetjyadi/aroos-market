@@ -26,9 +26,11 @@ import {
   clearChatSessionCookie,
   requireChatAuth,
   resolveChatUserFromTokenOrCookie,
+  sendOfficialFirebasePasswordReset,
   setChatSessionCookie,
   signChatSessionToken,
   verifyFirebaseIdTokenToChatUser,
+  verifyLegacyAccountCredentials,
   verifyPasswordAgainstFirestoreUser,
   type AuthenticatedChatRequest,
 } from './src/middleware/auth.ts';
@@ -108,6 +110,23 @@ const chatAuthLimiter = createRateLimiter({
   maxRequests: 25,
   message: 'Terlalu banyak percobaan verifikasi chat. Coba lagi dalam 1 menit.',
 });
+
+const legacyLoginLimiter = createRateLimiter({
+  windowMs: 5 * 60_000,
+  maxRequests: 15,
+  message: 'Terlalu banyak percobaan login. Tunggu beberapa menit sebelum mencoba lagi.',
+});
+
+const passwordResetIpLimiter = createRateLimiter({
+  windowMs: 10 * 60_000,
+  maxRequests: 8,
+  message: 'Terlalu banyak permintaan atur ulang kata sandi dari perangkat Anda. Coba lagi dalam 10 menit.',
+});
+
+const passwordResetEmailBuckets = new Map<string, number[]>();
+const PASSWORD_RESET_COOLDOWN_MS = 60_000;
+const PASSWORD_RESET_EMAIL_WINDOW_MS = 15 * 60_000;
+const PASSWORD_RESET_EMAIL_MAX_REQUESTS = 3;
 
 const VALID_OFFER_STATUSES = new Set<OfferStatus>(['accepted', 'pending', 'rejected', 'countered']);
 
@@ -398,6 +417,84 @@ async function startServer() {
   app.post('/api/chat/logout', (req: Request, res: Response) => {
     clearChatSessionCookie(req, res);
     res.json({ ok: true });
+  });
+
+  // ── Official Firebase Auth Password Reset & Legacy Migration Routes ─────
+  app.post('/api/auth/request-password-reset', passwordResetIpLimiter, async (req: Request, res: Response) => {
+    const body = (req.body || {}) as { email?: unknown };
+    const cleanEmail = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      res.status(400).json({ error: 'Masukkan alamat email yang valid.' });
+      return;
+    }
+
+    const now = Date.now();
+    const cutoff = now - PASSWORD_RESET_EMAIL_WINDOW_MS;
+    const recent = (passwordResetEmailBuckets.get(cleanEmail) || []).filter((ts) => ts > cutoff);
+
+    const lastSentAt = recent.length > 0 ? recent[recent.length - 1] : 0;
+    if (lastSentAt > 0 && now - lastSentAt < PASSWORD_RESET_COOLDOWN_MS) {
+      const waitSeconds = Math.max(
+        1,
+        Math.ceil((PASSWORD_RESET_COOLDOWN_MS - (now - lastSentAt)) / 1000)
+      );
+      res.status(429).json({
+        error: `Tunggu ${waitSeconds} detik sebelum mengirim ulang link reset.`,
+        cooldownSeconds: waitSeconds,
+      });
+      return;
+    }
+
+    if (recent.length >= PASSWORD_RESET_EMAIL_MAX_REQUESTS) {
+      res.status(429).json({
+        error: 'Batas percobaan reset untuk email ini tercapai (maks. 3x dalam 15 menit). Silakan coba lagi nanti.',
+      });
+      return;
+    }
+
+    const result = await sendOfficialFirebasePasswordReset(cleanEmail);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error, code: result.code });
+      return;
+    }
+
+    recent.push(now);
+    passwordResetEmailBuckets.set(cleanEmail, recent);
+    if (passwordResetEmailBuckets.size > 500) {
+      for (const [key, timestamps] of passwordResetEmailBuckets.entries()) {
+        if (timestamps.every((t) => t <= cutoff)) {
+          passwordResetEmailBuckets.delete(key);
+        }
+      }
+    }
+
+    res.json({
+      ok: true,
+      cooldownSeconds: Math.floor(PASSWORD_RESET_COOLDOWN_MS / 1000),
+      message: 'Link reset dikirim. Periksa kotak masuk atau folder spam email Anda.',
+    });
+  });
+
+  app.post('/api/auth/verify-legacy-login', legacyLoginLimiter, async (req: Request, res: Response) => {
+    const body = (req.body || {}) as { identifier?: unknown; password?: unknown };
+    const identifier = typeof body.identifier === 'string' ? body.identifier : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+
+    const result = await verifyLegacyAccountCredentials(identifier, password);
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, error: result.error });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      userId: result.userId,
+      email: result.email,
+      name: result.name,
+      brandName: result.brandName,
+      alreadyAuthLinked: result.alreadyAuthLinked,
+    });
   });
 
   // ── Cloud SQL Chat REST API (PostgreSQL + Real-Time WebSocket Broadcast) ─

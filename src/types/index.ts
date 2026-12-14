@@ -338,6 +338,7 @@ export interface SellerProfile {
 
 export interface UserAccount {
   id: string;
+  authUid?: string;
   name: string;
   email: string;
   avatarUrl?: string;

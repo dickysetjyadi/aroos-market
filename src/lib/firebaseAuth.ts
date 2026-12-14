@@ -1,14 +1,23 @@
 import {
+  createUserWithEmailAndPassword,
+  EmailAuthProvider,
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
+  reauthenticateWithCredential,
   RecaptchaVerifier,
+  reload,
+  sendEmailVerification,
+  sendPasswordResetEmail,
   signInAnonymously,
+  signInWithEmailAndPassword,
   signInWithPhoneNumber,
   signInWithPopup,
   signInWithRedirect,
   signOut,
+  updatePassword,
+  updateProfile,
   type Auth,
   type ConfirmationResult,
   type User,
@@ -332,4 +341,136 @@ export async function sendPhoneOtpWithFirebase(
   verifier: RecaptchaVerifier
 ): Promise<ConfirmationResult> {
   return signInWithPhoneNumber(getFirebaseAuth(), e164Phone, verifier);
+}
+
+export async function registerWithEmailPassword(
+  email: string,
+  password: string,
+  displayName?: string
+): Promise<UserCredential> {
+  const auth = getFirebaseAuth();
+  const cred = await createUserWithEmailAndPassword(auth, email.trim().toLowerCase(), password);
+  if (displayName && displayName.trim()) {
+    await updateProfile(cred.user, { displayName: displayName.trim().slice(0, 80) }).catch(() => {});
+  }
+  await sendEmailVerification(cred.user);
+  return cred;
+}
+
+export async function signInWithEmailPassword(
+  email: string,
+  password: string
+): Promise<UserCredential> {
+  const auth = getFirebaseAuth();
+  return signInWithEmailAndPassword(auth, email.trim().toLowerCase(), password);
+}
+
+export async function sendVerificationEmailToCurrentUser(): Promise<void> {
+  const user = getCurrentFirebaseUser();
+  if (!user) {
+    throw new Error('Sesi autentikasi tidak ditemukan. Silakan masuk ulang.');
+  }
+  await sendEmailVerification(user);
+}
+
+export async function reloadCurrentFirebaseUser(): Promise<User | null> {
+  const auth = getFirebaseAuth();
+  if (!auth.currentUser) return null;
+  await reload(auth.currentUser);
+  return auth.currentUser;
+}
+
+export async function sendPasswordResetViaFirebaseClient(email: string): Promise<void> {
+  const auth = getFirebaseAuth();
+  await sendPasswordResetEmail(auth, email.trim().toLowerCase());
+}
+
+export async function reauthenticateWithPassword(currentPassword: string): Promise<void> {
+  const user = getCurrentFirebaseUser();
+  if (!user || !user.email) {
+    throw new Error('Sesi autentikasi email tidak ditemukan.');
+  }
+  const cred = EmailAuthProvider.credential(user.email, currentPassword);
+  await reauthenticateWithCredential(user, cred);
+}
+
+export async function updateFirebaseUserPassword(
+  newPassword: string,
+  currentPasswordForReauth?: string
+): Promise<void> {
+  const user = getCurrentFirebaseUser();
+  if (!user || user.isAnonymous) {
+    throw new Error('Sesi akun tidak ditemukan. Silakan masuk ulang.');
+  }
+  if (currentPasswordForReauth && user.email) {
+    const cred = EmailAuthProvider.credential(user.email, currentPasswordForReauth);
+    await reauthenticateWithCredential(user, cred);
+  }
+  await updatePassword(user, newPassword);
+}
+
+export function formatEmailAuthError(err: unknown): {
+  code: string;
+  message: string;
+  requiresRecentLogin?: boolean;
+} {
+  const code = (err as { code?: string })?.code || '';
+  if (code === 'auth/operation-not-allowed') {
+    return {
+      code,
+      message:
+        'Login Email/Password belum diaktifkan di Firebase Console (Authentication > Sign-in method).',
+    };
+  }
+  if (code === 'auth/invalid-email') {
+    return { code, message: 'Format alamat email tidak valid.' };
+  }
+  if (code === 'auth/email-already-in-use') {
+    return {
+      code,
+      message:
+        'Email ini sudah terdaftar. Silakan masuk, gunakan Google, atau klik Lupa Kata Sandi.',
+    };
+  }
+  if (code === 'auth/weak-password') {
+    return { code, message: 'Kata sandi terlalu lemah. Gunakan minimal 8 karakter.' };
+  }
+  if (
+    code === 'auth/invalid-credential' ||
+    code === 'auth/wrong-password' ||
+    code === 'auth/user-not-found'
+  ) {
+    return {
+      code,
+      message:
+        'Email atau kata sandi salah. Jika akun terdaftar lewat Google, gunakan Lanjutkan dengan Google.',
+    };
+  }
+  if (code === 'auth/too-many-requests') {
+    return {
+      code,
+      message: 'Terlalu banyak percobaan. Silakan tunggu beberapa menit lalu coba lagi.',
+    };
+  }
+  if (code === 'auth/network-request-failed') {
+    return {
+      code,
+      message: 'Koneksi internet bermasalah. Periksa jaringan Anda lalu coba lagi.',
+    };
+  }
+  if (code === 'auth/requires-recent-login') {
+    return {
+      code,
+      requiresRecentLogin: true,
+      message: 'Masukkan kata sandi saat ini untuk mengonfirmasi perubahan keamanan.',
+    };
+  }
+  if (code === 'auth/user-disabled') {
+    return { code, message: 'Akun ini telah dinonaktifkan.' };
+  }
+  const raw = err instanceof Error ? err.message : '';
+  return {
+    code,
+    message: raw || 'Terjadi kesalahan autentikasi. Silakan coba lagi.',
+  };
 }

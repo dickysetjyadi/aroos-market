@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   X, Search, MapPin, Star, Package, UserPlus, UserCheck,
-  Store, Users, ShieldCheck, ArrowRight
+  Store, Users, ArrowRight
 } from 'lucide-react';
 import {
   SellerDirectoryEntry,
@@ -292,9 +292,6 @@ export const SellerDirectoryModal: React.FC<SellerDirectoryModalProps> = ({
                                   <h3 className="text-sm font-bold text-neutral-900 truncate">
                                     {seller.brandName}
                                   </h3>
-                                  {seller.verified && (
-                                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                                  )}
                                 </div>
                                 {seller.ownerName && (
                                   <p className="text-[11px] text-neutral-500 truncate">

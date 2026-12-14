@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
-  X, Camera, Check, Eye, EyeOff, Loader2, MapPin, ShieldCheck, Mail, Trash2
+  X, Camera, Check, Eye, EyeOff, Loader2, MapPin, Mail, Trash2
 } from 'lucide-react';
 import { UserAccount, UserProfile } from '../types';
 import { setCurrentUserAccount, getCurrentUserAccount } from '../utils/userDb';
@@ -24,6 +24,11 @@ import {
 } from '../utils/motionPresets';
 import { useBodyScrollLock } from '../utils/useBodyScrollLock';
 import { sanitizeMultiLineInput, sanitizeSingleLineInput } from '../utils/sanitizeInput';
+import {
+  formatEmailAuthError,
+  getCurrentFirebaseUser,
+  updateFirebaseUserPassword,
+} from '../lib/firebaseAuth';
 
 interface ProfileSettingsModalProps {
   isOpen: boolean;
@@ -68,6 +73,8 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
   const [avatarUrl, setAvatarUrl] = useState(currentUserAccount?.avatarUrl || userProfile.avatarUrl || '');
   const [newPassword, setNewPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [currentPasswordForChange, setCurrentPasswordForChange] = useState('');
+  const [needsCurrentPasswordForChange, setNeedsCurrentPasswordForChange] = useState(false);
 
   const [isSaving, setIsSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
@@ -124,6 +131,8 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
     setAvatarUrl(currentUserAccount?.avatarUrl || userProfile.avatarUrl || '');
     setAvatarError(false);
     setNewPassword('');
+    setCurrentPasswordForChange('');
+    setNeedsCurrentPasswordForChange(false);
     setErrorMessage('');
     setSuccessMessage('');
     setShowOtpBox(false);
@@ -302,8 +311,12 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
       return;
     }
 
-    if (newPassword && newPassword.length < 4) {
-      setErrorMessage('Kata sandi baru minimal 4 karakter.');
+    if (newPassword && newPassword.length < 8) {
+      setErrorMessage('Kata sandi baru minimal 8 karakter.');
+      return;
+    }
+    if (newPassword && needsCurrentPasswordForChange && !currentPasswordForChange) {
+      setErrorMessage('Masukkan kata sandi saat ini untuk mengonfirmasi perubahan kata sandi.');
       return;
     }
 
@@ -319,6 +332,29 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
       const currentAcc = currentUserAccount || getCurrentUserAccount();
       if (!currentAcc) {
         throw new Error('Akun pengguna tidak ditemukan.');
+      }
+
+      const fbUser = getCurrentFirebaseUser();
+      const hasFirebaseEmailSession = Boolean(fbUser && !fbUser.isAnonymous && fbUser.email);
+      let clearLegacyPassword = false;
+
+      if (newPassword && hasFirebaseEmailSession) {
+        try {
+          await updateFirebaseUserPassword(
+            newPassword,
+            currentPasswordForChange || undefined
+          );
+          clearLegacyPassword = true;
+        } catch (pwErr) {
+          const formatted = formatEmailAuthError(pwErr);
+          if (formatted.requiresRecentLogin) {
+            setNeedsCurrentPasswordForChange(true);
+            setErrorMessage(formatted.message);
+            setIsSaving(false);
+            return;
+          }
+          throw new Error(formatted.message);
+        }
       }
 
       const trimmedCity = sanitizeSingleLineInput(
@@ -337,9 +373,10 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
           ? [trimmedAddress, ...existingSavedAddresses].slice(0, 5)
           : existingSavedAddresses;
 
-      const nextPassword = newPassword
-        ? (await hashPassword(newPassword)).slice(0, 200)
-        : '';
+      const nextPassword =
+        newPassword && !hasFirebaseEmailSession
+          ? (await hashPassword(newPassword)).slice(0, 200)
+          : '';
 
       const phoneChanged =
         phone.trim().replace(/\D/g, '') !== (currentAcc.phone || '').replace(/\D/g, '');
@@ -369,7 +406,9 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
         },
       };
 
-      const savedAccount = await saveUserToFirestore(updatedAccount);
+      const savedAccount = await saveUserToFirestore(updatedAccount, {
+        clearLegacyPassword,
+      });
       setCurrentUserAccount(savedAccount);
       onProfileUpdated(savedAccount);
       void syncSellerProfileToConversationsInFirestore(savedAccount.id, {
@@ -379,6 +418,8 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
 
       setSuccessMessage('Profil & alamat berhasil disimpan.');
       setNewPassword('');
+      setCurrentPasswordForChange('');
+      setNeedsCurrentPasswordForChange(false);
       setTimeout(() => {
         setSuccessMessage('');
         onClose();
@@ -633,8 +674,7 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
                       Nomor HP / WhatsApp
                     </label>
                     {isPhoneVerified ? (
-                      <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-emerald-700">
-                        <ShieldCheck className="w-3 h-3" />
+                      <span className="text-[10px] font-semibold text-emerald-700">
                         Terverifikasi
                       </span>
                     ) : (
@@ -729,30 +769,48 @@ export const ProfileSettingsModal: React.FC<ProfileSettingsModalProps> = ({
             </div>
 
             {/* New Password (Optional) */}
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="font-semibold text-neutral-700">
-                  Kata Sandi Baru
-                </label>
-                <span className="text-[10px] text-neutral-400">Kosongkan jika tidak diubah</span>
+            <div className="space-y-2.5">
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="font-semibold text-neutral-700">
+                    Kata Sandi Baru
+                  </label>
+                  <span className="text-[10px] text-neutral-400">Minimal 8 karakter</span>
+                </div>
+                <div className="relative">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    maxLength={128}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Kosongkan jika tidak diubah"
+                    className="w-full pl-3.5 pr-10 py-2.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-400/40 transition-all"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(!showPassword)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-600 p-1 cursor-pointer"
+                  >
+                    {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
               </div>
-              <div className="relative">
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  maxLength={128}
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full pl-3.5 pr-10 py-2.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-400/40 transition-all"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-600 p-1 cursor-pointer"
-                >
-                  {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                </button>
-              </div>
+
+              {newPassword && needsCurrentPasswordForChange && (
+                <div>
+                  <label className="font-semibold text-neutral-700 block mb-1">
+                    Kata Sandi Saat Ini
+                  </label>
+                  <input
+                    type="password"
+                    maxLength={128}
+                    value={currentPasswordForChange}
+                    onChange={(e) => setCurrentPasswordForChange(e.target.value)}
+                    placeholder="Masukkan kata sandi saat ini"
+                    className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-400/40 transition-all"
+                  />
+                </div>
+              )}
             </div>
 
             {/* Save Button */}

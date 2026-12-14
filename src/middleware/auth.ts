@@ -373,12 +373,234 @@ export async function verifyPasswordAgainstFirestoreUser(
   }
 }
 
+export async function verifyLegacyAccountCredentials(
+  identifier: string,
+  password: string
+): Promise<
+  | {
+      ok: true;
+      userId: string;
+      email: string;
+      name: string;
+      brandName: string;
+      alreadyAuthLinked: boolean;
+    }
+  | { ok: false; status: number; error: string }
+> {
+  const trimmed = identifier.trim();
+  const cleanLower = trimmed.toLowerCase();
+  if (!trimmed || !password) {
+    return { ok: false, status: 400, error: 'Email dan kata sandi wajib diisi.' };
+  }
+
+  try {
+    const candidatesById = new Map<string, Record<string, unknown>>();
+
+    if (cleanLower.includes('@')) {
+      const emailHash = crypto.createHash('sha256').update(cleanLower).digest('hex');
+      const regDoc = await getFirestoreDocByPath('email_registry', emailHash);
+      if (regDoc && typeof regDoc.userId === 'string' && regDoc.userId) {
+        const userDoc = await getFirestoreDocByPath('users', regDoc.userId);
+        if (userDoc && typeof userDoc.id === 'string') {
+          candidatesById.set(userDoc.id, userDoc);
+        }
+      }
+      if (candidatesById.size === 0) {
+        const emailMatches = await queryFirestoreUsers('email', cleanLower, 3);
+        for (const u of emailMatches) {
+          if (typeof u.id === 'string') candidatesById.set(u.id, u);
+        }
+      }
+    } else {
+      const [nameMatches, brandMatches] = await Promise.all([
+        queryFirestoreUsers('name', trimmed, 5),
+        queryFirestoreUsers('sellerProfile.brandName', trimmed, 5),
+      ]);
+      for (const u of [...nameMatches, ...brandMatches]) {
+        if (typeof u.id === 'string') candidatesById.set(u.id, u);
+      }
+    }
+
+    const candidates = Array.from(candidatesById.values());
+    if (candidates.length === 0) {
+      return { ok: false, status: 401, error: 'Email atau kata sandi tidak valid.' };
+    }
+
+    const matched = candidates.filter((u) => verifyStoredPasswordNode(password, u.password));
+    if (matched.length !== 1) {
+      return { ok: false, status: 401, error: 'Email atau kata sandi tidak valid.' };
+    }
+
+    const account = matched[0];
+    if (account.accountStatus === 'blocked' || account.accountStatus === 'banned') {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Akun Anda sedang dibatasi oleh admin.',
+      };
+    }
+
+    const sellerProfile =
+      account.sellerProfile && typeof account.sellerProfile === 'object'
+        ? (account.sellerProfile as Record<string, unknown>)
+        : null;
+
+    return {
+      ok: true,
+      userId: String(account.id || ''),
+      email: typeof account.email === 'string' ? account.email : '',
+      name: typeof account.name === 'string' ? account.name : '',
+      brandName:
+        sellerProfile && typeof sellerProfile.brandName === 'string'
+          ? sellerProfile.brandName
+          : '',
+      alreadyAuthLinked: Boolean(typeof account.authUid === 'string' && account.authUid.trim()),
+    };
+  } catch (err) {
+    console.error('[Auth] verifyLegacyAccountCredentials error:', err);
+    return {
+      ok: false,
+      status: 500,
+      error: 'Gagal memeriksa akun di server. Silakan coba lagi.',
+    };
+  }
+}
+
+export async function sendOfficialFirebasePasswordReset(
+  rawEmail: string
+): Promise<
+  | { ok: true }
+  | { ok: false; status: number; code?: string; error: string }
+> {
+  const email = rawEmail.trim().toLowerCase();
+  const apiKey = firebaseConfig.apiKey;
+  const sendOobUrl = `https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=${encodeURIComponent(
+    apiKey
+  )}`;
+
+  const callSendOob = async () => {
+    const resp = await fetch(sendOobUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        requestType: 'PASSWORD_RESET',
+        email,
+      }),
+    });
+    const json = (await resp.json().catch(() => ({}))) as {
+      error?: { message?: string };
+    };
+    return { ok: resp.ok, status: resp.status, errorMsg: json?.error?.message || '' };
+  };
+
+  try {
+    const firstAttempt = await callSendOob();
+    if (firstAttempt.ok) {
+      return { ok: true };
+    }
+
+    if (firstAttempt.errorMsg.includes('TOO_MANY_ATTEMPTS_TRY_LATER')) {
+      return {
+        ok: false,
+        status: 429,
+        code: 'TOO_MANY_ATTEMPTS_TRY_LATER',
+        error: 'Terlalu banyak permintaan reset ke server email. Silakan tunggu beberapa menit.',
+      };
+    }
+
+    if (firstAttempt.errorMsg.includes('OPERATION_NOT_ALLOWED')) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'EMAIL_PROVIDER_DISABLED',
+        error:
+          'Autentikasi Email/Password belum diaktifkan di Firebase Console (Authentication > Sign-in method).',
+      };
+    }
+
+    if (firstAttempt.errorMsg.includes('EMAIL_NOT_FOUND')) {
+      // Check if this email belongs to a legacy Firestore user who has not yet been bridged to Firebase Auth
+      const emailHash = crypto.createHash('sha256').update(email).digest('hex');
+      const regDoc = await getFirestoreDocByPath('email_registry', emailHash).catch(() => null);
+      let legacyUserDoc: Record<string, unknown> | null = null;
+      if (regDoc && typeof regDoc.userId === 'string' && regDoc.userId) {
+        legacyUserDoc = await getFirestoreDocByPath('users', regDoc.userId).catch(() => null);
+      }
+      if (!legacyUserDoc) {
+        const matches = await queryFirestoreUsers('email', email, 1).catch(() => []);
+        legacyUserDoc = matches[0] || null;
+      }
+
+      if (legacyUserDoc && legacyUserDoc.accountStatus !== 'banned') {
+        // Provision Firebase Auth account with a discarded 256-bit cryptographically random password
+        // so the user can immediately receive an official Firebase Auth password reset link.
+        const discardedRandomSecret = `${crypto.randomBytes(32).toString('hex')}Aa1!`;
+        const signUpUrl = `https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${encodeURIComponent(
+          apiKey
+        )}`;
+        const signUpResp = await fetch(signUpUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email,
+            password: discardedRandomSecret,
+            returnSecureToken: false,
+          }),
+        });
+        if (signUpResp.ok) {
+          const secondAttempt = await callSendOob();
+          if (secondAttempt.ok) {
+            return { ok: true };
+          }
+        }
+      }
+
+      // Uniform anti-enumeration success even when email is not registered
+      return { ok: true };
+    }
+
+    if (firstAttempt.errorMsg.includes('INVALID_EMAIL')) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_EMAIL',
+        error: 'Format alamat email tidak valid.',
+      };
+    }
+
+    // Do not leak whether an address exists on unknown client errors
+    return { ok: true };
+  } catch (err) {
+    console.error('[Auth] sendOfficialFirebasePasswordReset error:', err);
+    return {
+      ok: false,
+      status: 500,
+      error: 'Gagal menghubungi server verifikasi email. Silakan coba lagi.',
+    };
+  }
+}
+
 export async function verifyFirebaseIdTokenToChatUser(
   idToken: string,
   hints?: { name?: string; brandName?: string }
 ): Promise<ChatUserIdentity> {
   const decoded = await adminAuth.verifyIdToken(idToken);
-  const existingDoc = await getFirestoreDocByPath('users', decoded.uid).catch(() => null);
+  let existingDoc = await getFirestoreDocByPath('users', decoded.uid).catch(() => null);
+
+  if (!existingDoc) {
+    const authMatches = await queryFirestoreUsers('authUid', decoded.uid, 1).catch(() => []);
+    if (authMatches[0]) {
+      existingDoc = authMatches[0];
+    } else if (decoded.email) {
+      const cleanEmail = decoded.email.trim().toLowerCase();
+      const emailHash = crypto.createHash('sha256').update(cleanEmail).digest('hex');
+      const regDoc = await getFirestoreDocByPath('email_registry', emailHash).catch(() => null);
+      if (regDoc && typeof regDoc.userId === 'string' && regDoc.userId) {
+        existingDoc = await getFirestoreDocByPath('users', regDoc.userId).catch(() => null);
+      }
+    }
+  }
+
   const sellerProfile =
     existingDoc?.sellerProfile && typeof existingDoc.sellerProfile === 'object'
       ? (existingDoc.sellerProfile as Record<string, unknown>)
@@ -388,8 +610,13 @@ export async function verifyFirebaseIdTokenToChatUser(
     throw new Error('ACCOUNT_RESTRICTED');
   }
 
+  const resolvedUid =
+    existingDoc && typeof existingDoc.id === 'string' && existingDoc.id.trim()
+      ? existingDoc.id.trim()
+      : decoded.uid;
+
   const user: ChatUserIdentity = {
-    uid: decoded.uid,
+    uid: resolvedUid,
     email:
       decoded.email ||
       (typeof existingDoc?.email === 'string' ? existingDoc.email : '') ||

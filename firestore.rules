@@ -99,11 +99,12 @@ service cloud.firestore {
     function isValidUser(data) {
       return data.keys().hasAll(['id', 'name', 'roles', 'activeRole']) &&
              data.keys().hasOnly([
-               'id', 'name', 'avatarUrl', 'phone', 'password', 'email', 'city',
+               'id', 'authUid', 'name', 'avatarUrl', 'phone', 'password', 'email', 'city',
                'roles', 'activeRole', 'phoneVerified', 'buyerProfile', 'sellerProfile',
                'accountStatus', 'statusReason', 'statusUpdatedAt', 'createdAt', 'updatedAt'
              ]) &&
              data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+             (!('authUid' in data) || (data.authUid is string && data.authUid.size() <= 128)) &&
              data.name is string && data.name.size() > 0 && data.name.size() <= 80 &&
              (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 760000)) &&
              (!('phone' in data) || (data.phone is string && data.phone.size() <= 30)) &&
@@ -500,11 +501,24 @@ service cloud.firestore {
     match /users/{userId} {
       allow get: if isValidId(userId);
       allow list: if request.query.limit != null && request.query.limit <= 200;
-      allow create: if isValidId(userId) && isValidUser(incoming()) && incoming().id == userId;
+      allow create: if isValidId(userId) &&
+                       isValidUser(incoming()) &&
+                       incoming().id == userId &&
+                       (!('authUid' in incoming()) || incoming().authUid == '' || (request.auth != null && incoming().authUid == request.auth.uid));
       allow update: if isValidId(userId) &&
                        isValidUser(incoming()) &&
                        incoming().id == existing().id &&
-                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt);
+                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+                       (
+                         (
+                           ('authUid' in existing()) && existing().authUid != '' &&
+                           ('authUid' in incoming()) && incoming().authUid == existing().authUid
+                         ) ||
+                         (
+                           (!('authUid' in existing()) || existing().authUid == '') &&
+                           (!('authUid' in incoming()) || incoming().authUid == '' || (request.auth != null && incoming().authUid == request.auth.uid))
+                         )
+                       );
       allow delete: if isValidId(userId);
     }
 

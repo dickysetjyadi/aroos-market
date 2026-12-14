@@ -256,8 +256,12 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
       setUserFormError('Nama dan email wajib diisi.');
       return;
     }
-    if (!editingUser && formPassword.trim().length < 4) {
-      setUserFormError('Kata sandi minimal 4 karakter untuk akun baru.');
+    if (!editingUser && formPassword.trim().length < 8) {
+      setUserFormError('Kata sandi minimal 8 karakter untuk akun baru.');
+      return;
+    }
+    if (editingUser && formPassword.trim() && formPassword.trim().length < 8) {
+      setUserFormError('Kata sandi baru minimal 8 karakter.');
       return;
     }
 
@@ -307,7 +311,7 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
 
   const handleSubmitResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!resetTargetUser || newPasswordInput.trim().length < 4) return;
+    if (!resetTargetUser || newPasswordInput.trim().length < 8) return;
     const ok = await confirm({
       title: 'Reset Kata Sandi',
       message: `Perbarui kata sandi untuk akun ${resetTargetUser.name}?`,
@@ -1513,7 +1517,7 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                     type="password"
                     value={formPassword}
                     onChange={(e) => setFormPassword(e.target.value)}
-                    placeholder={editingUser ? 'Biarkan kosong jika tetap' : 'Minimal 4 karakter'}
+                    placeholder={editingUser ? 'Biarkan kosong jika tetap (min. 8)' : 'Minimal 8 karakter'}
                     className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl"
                   />
                 </div>
@@ -1629,10 +1633,10 @@ export const SuperadminPanel: React.FC<SuperadminPanelProps> = ({
                 <input
                   type={showNewPassword ? 'text' : 'password'}
                   required
-                  minLength={4}
+                  minLength={8}
                   value={newPasswordInput}
                   onChange={(e) => setNewPasswordInput(e.target.value)}
-                  placeholder="Kata sandi baru (min. 4 karakter)"
+                  placeholder="Kata sandi baru (min. 8 karakter)"
                   className="w-full pl-3.5 pr-10 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl"
                 />
                 <button

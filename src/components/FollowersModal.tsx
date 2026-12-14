@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
-  X, Search, Users, MapPin, ShieldCheck, UserPlus, UserCheck, Store
+  X, Search, Users, MapPin, UserPlus, UserCheck, Store
 } from 'lucide-react';
 import { StoreFollower, isStoreFollowed } from '../utils/marketplaceSocial';
 import {
@@ -281,9 +281,6 @@ export const FollowersModal: React.FC<FollowersModalProps> = ({
                             <p className="text-xs sm:text-sm font-bold text-neutral-900 truncate">
                               {person.displayName}
                             </p>
-                            {person.isVerified && (
-                              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                            )}
                             {person.isCurrentUser && (
                               <span className="text-[10px] font-semibold text-neutral-500">
                                 · Anda

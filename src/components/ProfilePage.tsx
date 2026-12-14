@@ -20,6 +20,11 @@ import { ProductCard } from './ProductCard';
 import { StoreTestimonialsModal } from './StoreTestimonialsModal';
 import { AROOS_TAB_TRANSITION, AROOS_TAB_VARIANTS } from '../utils/motionPresets';
 import { sanitizeMultiLineInput, sanitizeSingleLineInput } from '../utils/sanitizeInput';
+import {
+  formatEmailAuthError,
+  getCurrentFirebaseUser,
+  updateFirebaseUserPassword,
+} from '../lib/firebaseAuth';
 
 interface StoreTarget {
   brandName: string;
@@ -123,6 +128,8 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   const [avatarUrl, setAvatarUrl] = useState(currentUserAccount?.avatarUrl || userProfile.avatarUrl || '');
   const [newPassword, setNewPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [currentPasswordForChange, setCurrentPasswordForChange] = useState('');
+  const [needsCurrentPasswordForChange, setNeedsCurrentPasswordForChange] = useState(false);
 
   const [isSaving, setIsSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
@@ -320,8 +327,12 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       setErrorMessage('Alamat lengkap wajib diisi.');
       return;
     }
-    if (newPassword && newPassword.length < 4) {
-      setErrorMessage('Kata sandi baru minimal 4 karakter.');
+    if (newPassword && newPassword.length < 8) {
+      setErrorMessage('Kata sandi baru minimal 8 karakter.');
+      return;
+    }
+    if (newPassword && needsCurrentPasswordForChange && !currentPasswordForChange) {
+      setErrorMessage('Masukkan kata sandi saat ini untuk mengonfirmasi perubahan kata sandi.');
       return;
     }
 
@@ -337,6 +348,29 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       const currentAcc = currentUserAccount || getCurrentUserAccount();
       if (!currentAcc) {
         throw new Error('Akun pengguna tidak ditemukan.');
+      }
+
+      const fbUser = getCurrentFirebaseUser();
+      const hasFirebaseEmailSession = Boolean(fbUser && !fbUser.isAnonymous && fbUser.email);
+      let clearLegacyPassword = false;
+
+      if (newPassword && hasFirebaseEmailSession) {
+        try {
+          await updateFirebaseUserPassword(
+            newPassword,
+            currentPasswordForChange || undefined
+          );
+          clearLegacyPassword = true;
+        } catch (pwErr) {
+          const formatted = formatEmailAuthError(pwErr);
+          if (formatted.requiresRecentLogin) {
+            setNeedsCurrentPasswordForChange(true);
+            setErrorMessage(formatted.message);
+            setIsSaving(false);
+            return;
+          }
+          throw new Error(formatted.message);
+        }
       }
 
       const trimmedCity = sanitizeSingleLineInput(
@@ -355,9 +389,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           ? [trimmedAddress, ...existingSavedAddresses].slice(0, 5)
           : existingSavedAddresses;
 
-      const nextPassword = newPassword
-        ? (await hashPassword(newPassword)).slice(0, 200)
-        : '';
+      const nextPassword =
+        newPassword && !hasFirebaseEmailSession
+          ? (await hashPassword(newPassword)).slice(0, 200)
+          : '';
 
       const phoneChanged =
         phone.trim().replace(/\D/g, '') !== (currentAcc.phone || '').replace(/\D/g, '');
@@ -387,12 +422,16 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         },
       };
 
-      const savedAccount = await saveUserToFirestore(updatedAccount);
+      const savedAccount = await saveUserToFirestore(updatedAccount, {
+        clearLegacyPassword,
+      });
       setCurrentUserAccount(savedAccount);
       onProfileUpdated(savedAccount);
 
       setSuccessMessage('Profil & Alamat berhasil diperbarui.');
       setNewPassword('');
+      setCurrentPasswordForChange('');
+      setNeedsCurrentPasswordForChange(false);
       setTimeout(() => setSuccessMessage(''), 3000);
     } catch (err: unknown) {
       console.error('Update profile error:', err);
@@ -880,28 +919,46 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 />
               </div>
 
-              <div className="text-xs">
-                <label className="font-semibold text-neutral-700 block mb-1">
-                  Kata Sandi Baru (Opsional)
-                </label>
-                <div className="relative max-w-sm">
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    maxLength={128}
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="••••••••"
-                    className="w-full pl-3.5 pr-10 py-2.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-400/40"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-600 p-1 cursor-pointer"
-                    aria-label="Tampilkan atau sembunyikan kata sandi"
-                  >
-                    {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                  </button>
+              <div className="text-xs space-y-2.5 max-w-sm">
+                <div>
+                  <label className="font-semibold text-neutral-700 block mb-1">
+                    Kata Sandi Baru (Opsional · Min. 8 karakter)
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      maxLength={128}
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      placeholder="Kosongkan jika tidak diubah"
+                      className="w-full pl-3.5 pr-10 py-2.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-400/40"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword(!showPassword)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-600 p-1 cursor-pointer"
+                      aria-label="Tampilkan atau sembunyikan kata sandi"
+                    >
+                      {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
                 </div>
+
+                {newPassword && needsCurrentPasswordForChange && (
+                  <div>
+                    <label className="font-semibold text-neutral-700 block mb-1">
+                      Kata Sandi Saat Ini
+                    </label>
+                    <input
+                      type="password"
+                      maxLength={128}
+                      value={currentPasswordForChange}
+                      onChange={(e) => setCurrentPasswordForChange(e.target.value)}
+                      placeholder="Masukkan kata sandi saat ini"
+                      className="w-full px-3.5 py-2.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-neutral-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-400/40"
+                    />
+                  </div>
+                )}
               </div>
 
               <div className="pt-2">

@@ -204,7 +204,7 @@ export async function compressImageToWebPBlob(
       ctx.drawImage(decoded.source, 0, 0, targetWidth, targetHeight);
 
       let blob = await canvasToBlob(canvas, 'image/webp', q);
-      if (!blob || blob.size === 0) {
+      if (!blob || blob.size === 0 || blob.type !== 'image/webp') {
         blob = await canvasToBlob(canvas, 'image/jpeg', q);
       }
       if (blob && blob.size <= maxBytes) {
@@ -236,7 +236,7 @@ function blobToDataUrl(blob: Blob): Promise<string> {
 }
 
 /**
- * Compresses an image into a WebP data URL (defaults to HD 1080px @ 0.86)
+ * Compresses an image into a WebP data URL (or crisp JPEG fallback on Safari/iOS)
  * for Starter-Tier Firestore storage without requiring Firebase Blaze Storage.
  */
 export async function compressImageToWebPDataUrl(
@@ -284,7 +284,7 @@ export async function compressImageToWebPDataUrl(
       ctx.drawImage(decoded.source, 0, 0, targetWidth, targetHeight);
 
       let blob = await canvasToBlob(canvas, 'image/webp', q);
-      if (!blob || blob.size === 0) {
+      if (!blob || blob.size === 0 || blob.type !== 'image/webp') {
         blob = await canvasToBlob(canvas, 'image/jpeg', q);
       }
       if (!blob) continue;
@@ -307,13 +307,13 @@ export async function compressImageToWebPDataUrl(
 }
 
 /**
- * Recompresses a Data URL image into crisp WebP with a maximum width & quality.
+ * Recompresses a Data URL image into crisp WebP (or JPEG fallback) with a maximum width & quality.
  * Non-data URLs (https://, /assets/...) are returned unchanged.
  */
 export async function recompressImageDataUrlToWebP(
   rawUrl: string,
-  maxWidth = 480,
-  quality = 0.8
+  maxWidth = 800,
+  quality = 0.82
 ): Promise<string> {
   if (!rawUrl || !rawUrl.startsWith('data:image/')) {
     return rawUrl;
@@ -338,7 +338,7 @@ export async function recompressImageDataUrlToWebP(
     ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
 
     let blob = await canvasToBlob(canvas, 'image/webp', quality);
-    if (!blob || blob.size === 0) {
+    if (!blob || blob.size === 0 || blob.type !== 'image/webp') {
       blob = await canvasToBlob(canvas, 'image/jpeg', quality);
     }
     if (!blob) return rawUrl;
@@ -350,12 +350,12 @@ export async function recompressImageDataUrlToWebP(
 }
 
 /**
- * Fits an array of HD data URLs within Firestore's ~820 KB per-document ceiling
- * while preserving maximum resolution (starting at 1080px @ 0.85).
+ * Fits an array of data URLs within a byte ceiling while preserving maximum resolution.
  */
 export async function fitHdGalleryImagesToBudget(
   images: string[],
-  maxTotalBytes = 760_000
+  maxTotalBytes = 760_000,
+  customPasses?: Array<[number, number]>
 ): Promise<string[]> {
   const estimateTotal = (arr: string[]) =>
     arr.reduce((sum, img) => sum + (img?.length || 0), 0);
@@ -365,11 +365,12 @@ export async function fitHdGalleryImagesToBudget(
     return current;
   }
 
-  const passes: Array<[number, number]> = [
+  const passes: Array<[number, number]> = customPasses || [
     [960, 0.82],
     [840, 0.76],
     [720, 0.70],
     [600, 0.62],
+    [520, 0.56],
   ];
 
   for (const [dim, q] of passes) {

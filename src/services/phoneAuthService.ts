@@ -36,6 +36,12 @@ import {
 import { hashPassword, verifyPassword } from '../utils/passwordHash';
 import { establishFirebaseChatSession } from './chatService';
 import { recordAuthTelemetryLog } from './telemetryService';
+import {
+  formatEmailAuthError,
+  getCurrentFirebaseUser,
+  reauthenticateWithPassword,
+  sendPasswordResetViaFirebaseClient,
+} from '../lib/firebaseAuth';
 
 let activeSessionOtp: { e164Phone: string; code: string; expiresAt: number } | null = null;
 
@@ -549,7 +555,7 @@ export async function syncPublicProfileToFirestore(account: UserAccount): Promis
  */
 export async function saveUserToFirestore(
   account: UserAccount,
-  options?: { skipPublicProfileSync?: boolean }
+  options?: { skipPublicProfileSync?: boolean; clearLegacyPassword?: boolean }
 ): Promise<UserAccount> {
   const path = 'users';
   const nowIso = new Date().toISOString();
@@ -577,11 +583,20 @@ export async function saveUserToFirestore(
     }
   }
 
-  const rawPassword = account.password
-    ? String(account.password)
-    : typeof existingData?.password === 'string'
-      ? existingData.password
-      : '';
+  const resolvedAuthUid =
+    typeof account.authUid === 'string' && account.authUid.trim()
+      ? account.authUid.trim().slice(0, 128)
+      : typeof existingData?.authUid === 'string' && existingData.authUid.trim()
+        ? existingData.authUid.trim().slice(0, 128)
+        : '';
+
+  const rawPassword = options?.clearLegacyPassword
+    ? ''
+    : account.password
+      ? String(account.password)
+      : typeof existingData?.password === 'string'
+        ? existingData.password
+        : '';
 
   const hashedPassword = rawPassword
     ? (await hashPassword(rawPassword)).slice(0, 200)
@@ -637,6 +652,7 @@ export async function saveUserToFirestore(
   const normalizedAccount: UserAccount = {
     ...account,
     id: resolvedId,
+    ...(resolvedAuthUid ? { authUid: resolvedAuthUid } : {}),
     name: String(account.name || existingData?.name || '').trim().slice(0, 80) || 'Pengguna AROOS',
     email: resolvedEmail,
     phone: String(account.phone ?? existingData?.phone ?? '').trim().slice(0, 30),
@@ -668,6 +684,7 @@ export async function saveUserToFirestore(
       await safeFirestoreWrite(async () => {
         await firestoreSetDoc(userDocRef, {
           id: normalizedAccount.id,
+          ...(normalizedAccount.authUid ? { authUid: normalizedAccount.authUid } : {}),
           name: normalizedAccount.name || 'Pengguna AROOS',
           avatarUrl: normalizedAccount.avatarUrl || '',
           phone: normalizedAccount.phone || '',
@@ -1046,47 +1063,340 @@ export async function findUserInDatabase(
   return null;
 }
 
+const RESET_FALLBACK_COOLDOWN_KEY = 'aroos_pw_reset_cooldown_until';
+
 /**
- * Reset password by matching registered email/username AND registered phone digits
+ * Request an official Firebase Auth password reset link via rate-limited server endpoint,
+ * with seamless fallback to Firebase Auth client SDK if the API proxy returns HTML/404.
  */
-export async function resetUserPasswordByIdentity(
+export async function requestOfficialPasswordResetEmail(rawEmail: string): Promise<{
+  message: string;
+  cooldownSeconds: number;
+}> {
+  const cleanEmail = normalizeEmail(rawEmail).slice(0, 120);
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+    throw new Error('Masukkan alamat email yang valid.');
+  }
+
+  let shouldFallbackToClientSdk = false;
+
+  try {
+    const res = await fetch('/api/auth/request-password-reset', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ email: cleanEmail }),
+    });
+
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('text/html') || res.status === 404 || res.status >= 502) {
+      shouldFallbackToClientSdk = true;
+    } else {
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        message?: string;
+        cooldownSeconds?: number;
+        error?: string;
+      };
+
+      if (!res.ok) {
+        throw new Error(
+          data.error || 'Gagal mengirim tautan reset kata sandi. Silakan coba lagi.'
+        );
+      }
+
+      return {
+        message:
+          data.message ||
+          'Link reset dikirim. Periksa kotak masuk atau folder spam email Anda.',
+        cooldownSeconds:
+          typeof data.cooldownSeconds === 'number' && data.cooldownSeconds > 0
+            ? data.cooldownSeconds
+            : 60,
+      };
+    }
+  } catch (err) {
+    if (err instanceof Error && !err.message.toLowerCase().includes('fetch')) {
+      throw err;
+    }
+    shouldFallbackToClientSdk = true;
+  }
+
+  if (shouldFallbackToClientSdk) {
+    try {
+      const until = Number(localStorage.getItem(RESET_FALLBACK_COOLDOWN_KEY) || '0');
+      if (Number.isFinite(until) && until > Date.now()) {
+        const waitSec = Math.max(1, Math.ceil((until - Date.now()) / 1000));
+        throw new Error(`Tunggu ${waitSec} detik sebelum mengirim ulang link reset.`);
+      }
+    } catch (cooldownErr) {
+      if (cooldownErr instanceof Error && cooldownErr.message.startsWith('Tunggu ')) {
+        throw cooldownErr;
+      }
+    }
+
+    try {
+      await sendPasswordResetViaFirebaseClient(cleanEmail);
+      try {
+        localStorage.setItem(RESET_FALLBACK_COOLDOWN_KEY, String(Date.now() + 60_000));
+      } catch {}
+    } catch (fbErr) {
+      const formatted = formatEmailAuthError(fbErr);
+      if (formatted.code !== 'auth/user-not-found') {
+        throw new Error(formatted.message);
+      }
+    }
+
+    return {
+      message: 'Link reset dikirim. Periksa kotak masuk atau folder spam email Anda.',
+      cooldownSeconds: 60,
+    };
+  }
+
+  throw new Error('Gagal mengirim tautan reset kata sandi. Silakan coba lagi.');
+}
+
+async function verifyLegacyLoginClientFallback(
   identifier: string,
-  phoneInput: string,
-  newPassword: string
-): Promise<UserAccount> {
-  const cleanId = identifier.trim();
-  const cleanPhone = normalizePhoneDigits(phoneInput);
-  if (!cleanId) {
-    throw new Error('Masukkan email atau nama akun terlebih dahulu.');
+  password: string
+): Promise<{
+  ok: boolean;
+  userId?: string;
+  email?: string;
+  name?: string;
+  brandName?: string;
+  alreadyAuthLinked?: boolean;
+  error?: string;
+}> {
+  try {
+    const found = await findUserInDatabase(identifier, password);
+    if (!found) {
+      return { ok: false, error: 'Email atau kata sandi tidak valid.' };
+    }
+    if (found.accountStatus === 'blocked' || found.accountStatus === 'banned') {
+      return { ok: false, error: 'Akun Anda sedang dibatasi oleh admin.' };
+    }
+    const matches = found.password ? await verifyPassword(password, found.password) : false;
+    if (!matches) {
+      return { ok: false, error: 'Email atau kata sandi tidak valid.' };
+    }
+    return {
+      ok: true,
+      userId: found.id,
+      email: found.email || '',
+      name: found.name || '',
+      brandName: found.sellerProfile?.brandName || '',
+      alreadyAuthLinked: Boolean(found.authUid),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Email atau kata sandi tidak valid.',
+    };
   }
-  if (cleanPhone.length < 8) {
-    throw new Error('Masukkan nomor HP terdaftar dengan benar.');
+}
+
+/**
+ * Verify a legacy Firestore password on the server (with automatic Firestore client fallback if API route is unreachable).
+ */
+export async function verifyLegacyLoginOnServer(
+  identifier: string,
+  password: string
+): Promise<{
+  ok: boolean;
+  userId?: string;
+  email?: string;
+  name?: string;
+  brandName?: string;
+  alreadyAuthLinked?: boolean;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/auth/verify-legacy-login', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ identifier, password }),
+    });
+
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('text/html') || res.status === 404 || res.status >= 502) {
+      return verifyLegacyLoginClientFallback(identifier, password);
+    }
+
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      userId?: string;
+      email?: string;
+      name?: string;
+      brandName?: string;
+      alreadyAuthLinked?: boolean;
+      error?: string;
+    };
+
+    if (!res.ok || !data.ok) {
+      return {
+        ok: false,
+        error: data.error || 'Email atau kata sandi salah.',
+      };
+    }
+
+    return {
+      ok: true,
+      userId: data.userId,
+      email: data.email,
+      name: data.name,
+      brandName: data.brandName,
+      alreadyAuthLinked: Boolean(data.alreadyAuthLinked),
+    };
+  } catch {
+    return verifyLegacyLoginClientFallback(identifier, password);
   }
-  if (newPassword.trim().length < 6) {
-    throw new Error('Kata sandi baru minimal 6 karakter.');
+}
+
+/**
+ * Link a Firebase Auth UID onto an existing Firestore UserAccount document and optionally clear stale legacy password hash.
+ */
+export async function linkAuthUidToUserDoc(
+  userId: string,
+  authUid: string,
+  options?: { clearLegacyPassword?: boolean }
+): Promise<UserAccount | null> {
+  const cleanUserId = (userId || '').trim();
+  const cleanAuthUid = (authUid || '').trim().slice(0, 128);
+  if (!cleanUserId || !cleanAuthUid) return null;
+
+  const existing = await fetchUserByIdFromFirestore(cleanUserId);
+  if (!existing) return null;
+
+  if (existing.authUid === cleanAuthUid && (!options?.clearLegacyPassword || !existing.password)) {
+    return existing;
   }
 
-  const found = await findUserInDatabase(cleanId);
+  return saveUserToFirestore(
+    {
+      ...existing,
+      authUid: cleanAuthUid,
+      ...(options?.clearLegacyPassword ? { password: '' } : {}),
+    },
+    {
+      skipPublicProfileSync: true,
+      clearLegacyPassword: Boolean(options?.clearLegacyPassword),
+    }
+  );
+}
+
+/**
+ * Resolve and auto-link a UserAccount document for an authenticated Firebase user.
+ */
+export async function resolveUserAccountForFirebaseUser(
+  fbUser: FirebaseUser
+): Promise<UserAccount | null> {
+  const cleanEmail = normalizeEmail(fbUser.email || '');
+  let found: UserAccount | null = null;
+
+  if (!isFirestoreQuotaExhausted()) {
+    try {
+      found = await fetchUserByIdFromFirestore(fbUser.uid);
+    } catch (err) {
+      handleFirestoreQuotaError(err);
+    }
+
+    if (!found && !isFirestoreQuotaExhausted()) {
+      try {
+        const authSnap = await getDocs(
+          query(collection(db, 'users'), where('authUid', '==', fbUser.uid), limit(1))
+        );
+        if (!authSnap.empty) {
+          found = { ...(authSnap.docs[0].data() as UserAccount), id: authSnap.docs[0].id };
+          saveUserToDb(found);
+        }
+      } catch (err) {
+        handleFirestoreQuotaError(err);
+      }
+    }
+
+    if (!found && cleanEmail && !isFirestoreQuotaExhausted()) {
+      try {
+        found = await findUserInDatabase(cleanEmail);
+      } catch (err) {
+        handleFirestoreQuotaError(err);
+      }
+    }
+  }
+
   if (!found) {
-    throw new Error('Akun tidak ditemukan. Periksa email atau nama Anda.');
-  }
-  if (found.accountStatus === 'banned') {
-    throw new Error('Akun ini telah dibanned permanen dan tidak dapat diatur ulang.');
-  }
-
-  const storedPhone = normalizePhoneDigits(found.phone);
-  if (!storedPhone || storedPhone !== cleanPhone) {
-    throw new Error('Nomor HP tidak cocok dengan nomor HP yang terdaftar pada akun ini.');
+    found =
+      findKnownAuthProfile(fbUser.uid, cleanEmail) ||
+      (cleanEmail ? findLocalUserByEmail(cleanEmail) : null);
   }
 
-  const hashedPassword = (await hashPassword(newPassword.trim())).slice(0, 200);
-  const updatedAccount: UserAccount = {
-    ...found,
-    password: hashedPassword,
-    updatedAt: new Date().toISOString(),
-  };
+  if (!found) {
+    return null;
+  }
 
-  return saveUserToFirestore(updatedAccount);
+  const hasPasswordProvider = fbUser.providerData.some((p) => p.providerId === 'password');
+  const needsAuthUidLink = found.authUid !== fbUser.uid;
+  const shouldClearLegacyHash = hasPasswordProvider && Boolean(found.password);
+
+  if (
+    found.accountStatus !== 'blocked' &&
+    found.accountStatus !== 'banned' &&
+    (needsAuthUidLink || shouldClearLegacyHash)
+  ) {
+    try {
+      found = await saveUserToFirestore(
+        {
+          ...found,
+          authUid: fbUser.uid,
+          ...(shouldClearLegacyHash ? { password: '' } : {}),
+        },
+        {
+          skipPublicProfileSync: true,
+          clearLegacyPassword: shouldClearLegacyHash,
+        }
+      );
+    } catch {
+      found = {
+        ...found,
+        authUid: fbUser.uid,
+        ...(shouldClearLegacyHash ? { password: '' } : {}),
+      };
+      saveUserToDb(found);
+    }
+  }
+
+  return found;
+}
+
+async function verifyCurrentPasswordForSensitiveAction(
+  latestRemote: UserAccount,
+  currentPassword: string
+): Promise<void> {
+  if (latestRemote.password) {
+    const legacyMatch = await verifyPassword(currentPassword, latestRemote.password);
+    if (legacyMatch) return;
+  }
+
+  const fbUser = getCurrentFirebaseUser();
+  const hasPasswordProvider = Boolean(
+    fbUser && !fbUser.isAnonymous && fbUser.providerData.some((p) => p.providerId === 'password')
+  );
+  if (hasPasswordProvider) {
+    try {
+      await reauthenticateWithPassword(currentPassword);
+      return;
+    } catch (err) {
+      const formatted = formatEmailAuthError(err);
+      throw new Error(formatted.message || 'Kata sandi saat ini salah.');
+    }
+  }
+
+  throw new Error('Kata sandi saat ini salah.');
 }
 
 /**
@@ -1110,10 +1420,7 @@ export async function updateUserEmailWithRegistry(
   }
 
   const latestRemote = (await fetchUserByIdFromFirestore(account.id)) || account;
-  const isPasswordValid = await verifyPassword(currentPassword, latestRemote.password);
-  if (!isPasswordValid) {
-    throw new Error('Kata sandi saat ini salah.');
-  }
+  await verifyCurrentPasswordForSensitiveAction(latestRemote, currentPassword);
 
   const taken = await isEmailRegistered(cleanNewEmail);
   if (taken) {
@@ -1154,10 +1461,7 @@ export async function deleteOwnUserAccount(
   }
 
   const latestRemote = (await fetchUserByIdFromFirestore(account.id)) || account;
-  const isPasswordValid = await verifyPassword(currentPassword, latestRemote.password);
-  if (!isPasswordValid) {
-    throw new Error('Kata sandi tidak cocok. Penghapusan akun dibatalkan.');
-  }
+  await verifyCurrentPasswordForSensitiveAction(latestRemote, currentPassword);
 
   // Deactivate seller's active listings cleanly so buyer order references stay intact
   try {
@@ -1189,6 +1493,11 @@ export async function deleteOwnUserAccount(
     const remaining = getAllUsersFromDb().filter((u) => u.id !== latestRemote.id);
     localStorage.setItem('nura_users_database', JSON.stringify(remaining));
   } catch {}
+
+  const fbUser = getCurrentFirebaseUser();
+  if (fbUser && !fbUser.isAnonymous && fbUser.uid === (latestRemote.authUid || latestRemote.id)) {
+    await fbUser.delete().catch(() => {});
+  }
 }
 
 export type GoogleUserSignInResult =
@@ -1237,10 +1546,16 @@ export async function completeGoogleUserSignIn(
     }
 
     let finalExisting = existing;
-    if (!finalExisting.avatarUrl && fbUser.photoURL) {
-      finalExisting = { ...finalExisting, avatarUrl: fbUser.photoURL };
+    const needsAuthUid = finalExisting.authUid !== fbUser.uid;
+    const needsAvatar = !finalExisting.avatarUrl && Boolean(fbUser.photoURL);
+    if (needsAuthUid || needsAvatar) {
+      finalExisting = {
+        ...finalExisting,
+        authUid: fbUser.uid,
+        ...(needsAvatar && fbUser.photoURL ? { avatarUrl: fbUser.photoURL } : {}),
+      };
       if (!isFirestoreQuotaExhausted()) {
-        void saveUserToFirestore(finalExisting).catch(() => {});
+        void saveUserToFirestore(finalExisting, { skipPublicProfileSync: !needsAvatar }).catch(() => {});
       }
     }
 
@@ -1277,6 +1592,7 @@ export async function completeGoogleUserSignIn(
 
   const googleDraft: UserAccount = {
     id: fbUser.uid,
+    authUid: fbUser.uid,
     name: fallbackName,
     email: normalizedGoogleEmail.slice(0, 120),
     phone: (fbUser.phoneNumber || '').slice(0, 30),

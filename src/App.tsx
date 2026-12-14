@@ -1013,8 +1013,18 @@ export default function App() {
       (liveList) => {
         setIsInitialProductsLoading(false);
         setProducts((prev) => {
-          const prevKeys = prev.map((p) => `${p.id}:${p.price}:${p.listingStatus}:${p.isActive !== false}`).join('|');
-          const nextKeys = liveList.map((p) => `${p.id}:${p.price}:${p.listingStatus}:${p.isActive !== false}`).join('|');
+          const prevKeys = prev
+            .map(
+              (p) =>
+                `${p.id}:${p.price}:${p.listingStatus}:${p.isActive !== false}:${p.images?.length || 0}:${p.image?.length || 0}:${p.updatedAt || ''}`
+            )
+            .join('|');
+          const nextKeys = liveList
+            .map(
+              (p) =>
+                `${p.id}:${p.price}:${p.listingStatus}:${p.isActive !== false}:${p.images?.length || 0}:${p.image?.length || 0}:${p.updatedAt || ''}`
+            )
+            .join('|');
           if (prevKeys === nextKeys) {
             return prev;
           }
@@ -1594,6 +1604,9 @@ export default function App() {
     triggerToast('Sudah Keluar', 'Anda telah keluar dari akun.', 'system', false);
   };
 
+  const handleLogoutRef = useRef(handleLogout);
+  handleLogoutRef.current = handleLogout;
+
   // Toast Dispatcher Helper
   const triggerToast = (
     title: string, 
@@ -1812,6 +1825,34 @@ export default function App() {
       active = false;
     };
   }, []);
+
+  // Guard restored sessions: never keep an unverified Firebase Auth email/password session active
+  useEffect(() => {
+    if (!currentUserAccount?.id) return;
+    let active = true;
+
+    void import('./lib/firebaseAuth')
+      .then(async ({ waitForFirebaseAuthUser, logOut }) => {
+        const fbUser = await waitForFirebaseAuthUser();
+        if (!active || !fbUser) return;
+        if (!fbUser.isAnonymous && fbUser.email && !fbUser.emailVerified) {
+          await logOut().catch(() => {});
+          if (!active) return;
+          handleLogoutRef.current();
+          triggerToastRef.current(
+            'Verifikasi Email Diperlukan',
+            'Silakan buka kotak masuk email Anda dan klik tautan verifikasi sebelum masuk.',
+            'system',
+            false
+          );
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [currentUserAccount?.id]);
 
   const handleToggleWishlist = useCallback(async (product: Product, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -2711,19 +2752,21 @@ export default function App() {
   }, [products, syncUrlParams]);
 
   const handleAddProduct = async (newProduct: Product) => {
-    await saveProductToFirestore(newProduct);
-    setProducts(prev =>
-      prev.some(p => p.id === newProduct.id) ? prev : [newProduct, ...prev]
+    const savedProduct = await saveProductToFirestore(newProduct);
+    setProducts((prev) =>
+      prev.some((p) => p.id === savedProduct.id)
+        ? prev.map((p) => (p.id === savedProduct.id ? savedProduct : p))
+        : [savedProduct, ...prev]
     );
 
-    if (newProduct.isActive !== false) {
+    if (savedProduct.isActive !== false) {
       setCatalogSearch('');
       handleResetCatalogFilters();
       setIsWishlistOnly(false);
       setIsFollowingOnly(false);
       setSelectedStoreTarget(null);
       setActiveMode('shopper');
-      handleSelectProduct(newProduct);
+      handleSelectProduct(savedProduct);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };

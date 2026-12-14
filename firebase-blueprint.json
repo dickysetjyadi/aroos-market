@@ -10,6 +10,11 @@
           "description": "Unique user ID matching Firebase Auth UID or generated user ID",
           "maxLength": 128
         },
+        "authUid": {
+          "type": "string",
+          "description": "Linked Firebase Auth UID for verified email/Google account ownership",
+          "maxLength": 128
+        },
         "name": {
           "type": "string",
           "description": "Full legal or display name of user",
